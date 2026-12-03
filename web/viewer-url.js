@@ -1,7 +1,6 @@
 const viewer = document.querySelector('#viewer');
 const openLink = document.querySelector('#viewer-open');
 const closeButton = document.querySelector('#viewer-close');
-const viewerContext = document.querySelector('#viewer-context');
 const VIEWER_STATE = 'mochimonoViewer';
 
 if ('scrollRestoration' in history) history.scrollRestoration = 'manual';
@@ -24,7 +23,7 @@ const viewerState = value => ({ ...(history.state || {}), [VIEWER_STATE]: value 
 const finishRestore = () => document.documentElement.classList.remove('viewer-restore-pending');
 
 const initialHash = fileParam();
-if (initialHash) {
+if (initialHash && !history.state?.[VIEWER_STATE]) {
   const viewerUrl = new URL(location.href);
   const baseUrl = new URL(viewerUrl);
   baseUrl.searchParams.delete('file');
@@ -65,10 +64,11 @@ const viewerObserver = new MutationObserver(syncUrl);
 viewerObserver.observe(viewer, { attributes: true, attributeFilter: ['hidden'] });
 viewerObserver.observe(openLink, { attributes: true, attributeFilter: ['href'] });
 
-viewerContext?.addEventListener('click', event => {
-  if (viewer.hidden || !event.target.closest('[data-context-kind]') || !history.state?.[VIEWER_STATE]) return;
-  history.pushState(viewerState(false), '', fileUrl(''));
-}, true);
+export function closeViewerForNavigation() {
+  if (viewer.hidden) return;
+  closingFromHistory = wasOpen;
+  window.mochimonoCloseViewer?.({ reveal:false });
+}
 
 async function directFile(hash) {
   const response = await fetch(`/api/files/${encodeURIComponent(hash)}/details`);
@@ -83,7 +83,7 @@ async function directFile(hash) {
     ...details.object,
     filename: source.filename || hash,
     originalPath: source.path || '',
-    fileDate: source.mtime || details.object.createdAt
+    fileDate: details.date?.fileDate || details.object.createdAt
   };
 }
 
@@ -143,8 +143,9 @@ window.addEventListener('popstate', () => {
   if (!hash) {
     finishRestore();
     if (!viewer.hidden) {
-      closingFromHistory = true;
-      closeButton.click();
+      const folder = new URL(location.href).searchParams.get('inFolder') || '';
+      if (folder !== (document.documentElement.dataset.exactFolder || '')) closeViewerForNavigation();
+      else { closingFromHistory = true; closeButton.click(); }
     }
     return;
   }

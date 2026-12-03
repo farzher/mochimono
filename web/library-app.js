@@ -36,6 +36,7 @@ let importId = '';
 let collectionHashes = null;
 let locationFilter = '';
 let sourcePath = '';
+let exactFolderFiles = null;
 const normalizedPath = value => String(value || '').replaceAll('\\', '/').replace(/\/+$/, '').toLowerCase();
 let locationHashes = null;
 let protectionFilter = '';
@@ -212,13 +213,20 @@ function rebuildIndexes() {
 
 function catalogFile(hash) {
   const index = catalogIndex.get(String(hash || ''));
-  return Number.isInteger(index) ? catalog[index] : null;
+  return Number.isInteger(index) ? catalog[index] : exactFolderFiles?.get(hash) || null;
 }
 
 function renderFileCount(count = filtered.length) {
   const element = $('#fileCount');
   if (!element) return;
-  element.textContent = `${Number(count).toLocaleString()} / ${catalog.length.toLocaleString()} files`;
+  if (exactFolderFiles) {
+    element.textContent = `${Number(count).toLocaleString()} ${count === 1 ? 'image' : 'images'}`;
+    element.title = 'Images directly in this folder';
+    return;
+  }
+  element.textContent = CLIENT && count === catalog.length
+    ? `${Number(count).toLocaleString()} ${count === 1 ? 'file' : 'files'}`
+    : `${Number(count).toLocaleString()} / ${catalog.length.toLocaleString()} files`;
   element.title = `${Number(count).toLocaleString()} in this view · ${catalog.length.toLocaleString()} total`;
 }
 
@@ -235,14 +243,15 @@ const dayLabel = file => timelineMs(file) ? timelineDate(file).toLocaleDateStrin
 function gridModel() {
   return {
     version:catalogVersion,
-    sort,
+    sort:exactFolderFiles ? 'date-desc' : sort,
+    exactFolder:Boolean(exactFolderFiles),
     items:filtered.map(file => [
       String(file.hash || ''),
       String(file.filename || ''),
       kind(file),
       Number(file.width) || 0,
       Number(file.height) || 0,
-      timelineMs(file),
+      exactFolderFiles ? file.dateMs : timelineMs(file),
       Number(file.size) || 0,
       backupBadgeState(file),
       file.previewReady === true,
@@ -254,7 +263,15 @@ function gridModel() {
 function publishGridModel(preserveAnchor = false) {
   const snapshot = { ...gridModel(), preserveAnchor };
   window.mochimonoGridModel = snapshot;
-  window.mochimonoStableGrid?.setModel?.(snapshot);
+  const grid = window.mochimonoStableGrid;
+  if (snapshot.exactFolder) grid?.setBaseModel(snapshot);
+  else {
+    const leavingFolder = grid?.currentModel()?.exactFolder;
+    grid?.setModel(snapshot);
+    // Owned visual sorts may keep their prior model instead of installing the
+    // base grid. It needs to be mounted again after visiting a folder.
+    if (leavingFolder && window.mochimonoGridModel !== snapshot) grid.setBaseModel(window.mochimonoGridModel);
+  }
   window.dispatchEvent(new CustomEvent('mochimono:grid-model', { detail:snapshot }));
 }
 
@@ -498,11 +515,13 @@ function sortFiles(items) {
 
 function applyFilters(reset = true, preserve = false, keepHash = '') {
   if (view === 'folders') return;
-  const terms = queryTerms($('#search').value, $('#source').options);
+  const terms = exactFolderFiles ? [] : queryTerms($('#search').value, $('#source').options);
   if (terms.length) ensureSearchIndex();
   const sourceId = Number(importId) || 0;
   const folderHashes = folderImportId && folderPath && folderData ? new Set(folderData.files.map(file => file.hash)) : null;
-  filtered = sortFiles(catalog.filter(file => {
+  filtered = exactFolderFiles
+    ? [...exactFolderFiles.values()].map(file => catalogFile(file.hash) || file).sort((a, b) => b.dateMs - a.dateMs || a.hash.localeCompare(b.hash))
+    : sortFiles(catalog.filter(file => {
     if (sourcePath && ![file.rootPath, ...(file.localRoots || [])].some(path => normalizedPath(path) === sourcePath)) return false;
     if (!matchesType(file) || !matchesLocation(file) || !matchesProtection(file) || (collectionHashes && !collectionHashes.has(file.hash))) return false;
     if (sourceId && !file.importIds.includes(sourceId)) return false;
@@ -675,22 +694,6 @@ async function loadStats() {
   $('#stats').innerHTML = `<span>${formatBytes(stats.bytes)} <small>of ${formatBytes(stats.capacityBytes)}</small></span><i><b style="width:${stats.bytes ? `max(2px, ${percent}%)` : '0'}"></b></i>`;
 }
 
-async function correctFileDates(files) {
-  if (CLIENT) return files;
-  for (let offset = 0; offset < files.length; offset += 5000) {
-    const batch = files.slice(offset, offset + 5000);
-    try {
-      const data = await request('/api/file-dates', { method: 'POST', body: { hashes: batch.map(file => file.hash) } });
-      const byHash = new Map((data.dates || []).map(item => [item.hash, item]));
-      for (const file of batch) {
-        const date = byHash.get(file.hash);
-        if (date) Object.assign(file, { fileDate: date.fileDate, dateSource: date.dateSource, capturedAt: date.capturedAt });
-      }
-    } catch (error) { console.warn('Could not load canonical file dates.', error); }
-  }
-  return files;
-}
-
 async function fetchCatalog() {
   let latest;
   for (let attempt = 0; attempt < 2; attempt++) {
@@ -703,7 +706,6 @@ async function fetchCatalog() {
       raw.push(...(page.files || []));
       after = page.nextAfter || '';
     } while (after);
-    if (!CLIENT) await correctFileDates(raw);
     const [importsData, end] = await Promise.all([importsPromise, request('/api/catalog/version')]);
     latest = { version: String(end.version || ''), imports: importsData.imports || [], files: raw.map(normalizeFile) };
     if (String(start.version || '') === latest.version) break;
@@ -953,7 +955,10 @@ function openViewer(hash, fallback = null) {
   selected = catalogFile(hash) || folderData?.files?.find(file => file.hash === hash) || fallback;
   if (!selected) return false;
   if (!catalogFile(selected.hash) && !folderData?.files?.includes(selected)) selected = normalizeFile(selected);
-  if ($('#viewer').hidden) viewerScrollY = window.scrollY;
+  if ($('#viewer').hidden) {
+    const returning = history.state?.mochimonoFolderReturn;
+    viewerScrollY = returning?.viewer && returning.url === location.href && returning.hash === hash ? returning.scroll : window.scrollY;
+  }
   $('#viewer').hidden = false;
   renderViewerState();
   return true;
@@ -984,7 +989,7 @@ function revealViewerHash(hash) {
   }));
 }
 
-function closeViewer() {
+function closeViewer({ reveal = true } = {}) {
   if ($('#viewer').hidden) return;
   const returnHash = selected?.hash || '';
   $('#viewer').hidden = true;
@@ -998,8 +1003,9 @@ function closeViewer() {
     if (view === 'folders') Promise.resolve(window.mochimonoFolderTree?.refresh?.()).catch(console.error);
     else applyFilters(false, true, returnHash);
   }
-  revealViewerHash(returnHash);
+  if (reveal) revealViewerHash(returnHash);
 }
+window.mochimonoCloseViewer = closeViewer;
 
 function navigateViewer(step) {
   const items = viewerItems();
@@ -1069,6 +1075,11 @@ window.mochimonoLibrary = {
   },
   setSort(value) { sort = String(value || 'date-desc'); $('#sort').value = sort; applyFilters(true); },
   setSourcePath(path) { sourcePath = normalizedPath(path); applyFilters(true); },
+  setExactFolder(files) {
+    exactFolderFiles = files ? new Map(files.filter(file => kind(file) === 'image' && !excludedLibraryPath(file))
+      .map(file => [file.hash, normalizeFile(file)])) : null;
+    applyFilters(true);
+  },
   finishLoading:finishBoot,
   saveCache(options = {}) { return window.mochimonoCatalogCache?.save?.(catalog.slice(), { version:catalogVersion || 'agent-local', imports, ...options }).catch(error => console.warn('Could not save library cache.', error)); },
   setLocationFilter(mode, hashes = null) {
@@ -1130,6 +1141,11 @@ window.mochimonoLibrary = {
         }
         const incoming={...raw};
         incoming.localId ||= current.localId || (current.hash !== hash ? current.hash : '');
+        if (current.capturedAt && !incoming.capturedAt) {
+          incoming.fileDate = current.fileDate;
+          incoming.dateSource = current.dateSource;
+          incoming.capturedAt = current.capturedAt;
+        }
         if (!(Number(incoming.width) > 0 && Number(incoming.height) > 0) && current.width > 0 && current.height > 0) {
           incoming.width = current.width;
           incoming.height = current.height;

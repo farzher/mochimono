@@ -178,9 +178,6 @@ body .rail-hover-label span { background: var(--surface3); color: var(--text); t
 body .rail-hover-label { transition: none; }
 body .grid-hover-info, body .file-context-menu { background: var(--surface); border-color: #ffffff20; box-shadow: 0 16px 48px #0006; backdrop-filter: none; }
 body .file-context-menu button:hover { background: var(--surface2); }
-body .client-library-empty { min-height: 48vh; }
-body .client-library-empty button { min-height: 44px; padding: 0 20px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); color: var(--text); font-size: 13px; font-weight: 500; text-decoration: none; }
-body .client-library-empty button:hover { background: var(--surface2); }
 
 /* Sources: previews first, details second, controls last. */
 body #storagePane { width: min(1220px, calc(100% - 64px)); padding: 40px 0 80px; gap: 32px; }

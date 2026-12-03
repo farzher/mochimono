@@ -4,6 +4,7 @@ const type = document.querySelector('#typeFilter');
 const sort = document.querySelector('#sort');
 const where = document.querySelector('#locationFilter');
 const views = document.querySelector('#views');
+const CLIENT = document.documentElement.classList.contains('client-library');
 
 let restoring = false;
 let searchEditing = false;
@@ -40,7 +41,7 @@ function targetUrl() {
 
   // Media is the Grid's implicit default. Keep the canonical home URL clean;
   // only serialize type when the user has selected a non-default type.
-  if (kind && !(kind === 'media' && currentViewFromUrl(url) === 'grid')) url.searchParams.set('type', kind);
+  if (kind && !(!CLIENT && kind === 'media' && currentViewFromUrl(url) === 'grid')) url.searchParams.set('type', kind);
   else url.searchParams.delete('type');
 
   if (order && order !== 'date-desc') url.searchParams.set('sort', order); else url.searchParams.delete('sort');
@@ -116,7 +117,7 @@ function restoreFilters(preserveInitialOwnedSort = false) {
     restoreSource(url);
 
     const explicitType = url.searchParams.get('type');
-    const wantedType = explicitType == null && currentViewFromUrl(url) === 'grid' ? 'media' : (explicitType || '');
+    const wantedType = explicitType == null && !CLIENT && currentViewFromUrl(url) === 'grid' ? 'media' : (explicitType || '');
     const safeType = type?.querySelector(`option[value="${CSS.escape(wantedType)}"]`) ? wantedType : '';
     dispatchIfChanged(type, safeType);
 

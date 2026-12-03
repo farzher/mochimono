@@ -2,6 +2,12 @@
 .client-primary-nav button{padding:8px 13px;border:0;border-radius:9px;background:transparent;color:#a99e9b;font-size:13px;font-weight:700}
 .client-primary-nav button.active{background:#2b252a;color:#f2e9e5}
 .client-primary-nav button:hover{background:#211d22;color:#fff}
+body .client-header{width:min(1320px,calc(100% - 40px))}
+body .client-header h1{font-size:19px;letter-spacing:-.035em}
+body .client-add-folders{display:flex;align-items:center;gap:6px;min-height:36px;padding:0 12px;white-space:nowrap;font-size:12px}
+.client-add-folders span:first-child{font-size:17px;line-height:1}
+.client-menu-popover .client-storage{width:auto;margin:6px 9px 9px}
+@media(max-width:560px){body .client-header{width:calc(100% - 20px)}body .client-header h1{display:none}.client-add-folders span:nth-child(2){display:none}body .client-add-folders{justify-content:center;width:36px;padding:0}}
 
 /* A quiet overview; the folders, not the dashboard, own the page. */
 .backup-overview{width:100%;grid-column:1/-1;display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:8px 18px;padding-bottom:12px;border-bottom:1px solid var(--line)}
@@ -88,10 +94,18 @@ body #storagePane{gap:24px;padding-top:14px}
 
 .folder-review-dialog{width:min(760px,calc(100vw - 28px));max-height:calc(100dvh - 28px);overflow:auto;padding:23px}
 .folder-review-row{padding:17px 0;border-bottom:1px solid #302930}
-.folder-review-row>strong{display:block;font-size:14px;overflow-wrap:anywhere}
+.folder-review-row>strong{display:block;font-size:16px;overflow-wrap:anywhere}
+.folder-review-path{margin-top:3px;color:var(--muted);font-size:12px;overflow-wrap:anywhere}
+body .folder-intake{width:min(420px,calc(100% - 32px));padding:22px}
+.folder-intake .dialog-head{margin-bottom:12px}
+.intake-folders{display:grid;gap:5px;max-height:35vh;overflow:auto;list-style:none;margin:0;padding:0}
+.intake-folders li{padding:10px 12px;border:1px solid var(--line);border-radius:8px;background:var(--surface2);font-weight:600;overflow-wrap:anywhere}
+.intake-note,.intake-warning{margin:10px 0 0;font-size:13px;color:var(--muted)}
+.intake-warning{color:#e6b57d}
+.intake-actions{display:flex;justify-content:flex-end;gap:8px;margin-top:18px}
 .folder-review-row>p{margin:7px 0;color:#b0a29c;font-size:12px}
 .folder-review-row>small{display:block;margin-bottom:12px;color:#968b87;font-size:11px}
-.folder-review-dialog .dialog-actions{position:sticky;bottom:-23px;background:#171518;padding:14px 0;margin-bottom:0}
+.folder-review-dialog .dialog-actions{position:sticky;bottom:-23px;background:var(--surface);padding:14px 0;margin-bottom:0}
 @media(hover:none){#storagePane .folder-item .source-action-menu>summary{opacity:1}}
 @media(max-width:760px){.backup-status-strip{gap:12px}.backup-coverage-track{display:none}.backup-status-chips{margin-left:0}.backup-status-main{flex-wrap:wrap}.backup-status-count{font-size:11px}#storagePane .storage-folders-section{grid-template-columns:repeat(auto-fill,minmax(280px,1fr));gap:16px}}
 @media(max-width:620px){.client-primary-nav{margin-left:0;gap:2px}.client-primary-nav button{padding:7px 9px;font-size:12px}.client-header h1{font-size:19px}.client-storage{display:none!important}.client-header{gap:8px}.client-head-actions{gap:4px}.backup-fields{grid-template-columns:1fr}.backup-overview{gap:8px 10px}.backup-status-strip{gap:8px}.backup-status-main strong{font-size:12px}.backup-status-icon{width:22px;height:22px}.backup-head-actions{gap:5px}.backup-head-actions .primary{padding:9px 12px;font-size:12px}.folder-review-dialog{padding:17px}body #storagePane{padding-top:10px;gap:20px}#storagePane .storage-folders-section{grid-template-columns:1fr}#storagePane .folder-item .storage-copy{padding:15px 16px;min-height:110px}#storagePane .folder-item .storage-folder-samples{display:grid!important}}

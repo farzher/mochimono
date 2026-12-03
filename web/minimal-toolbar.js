@@ -1,3 +1,4 @@
+const CLIENT = document.documentElement.classList.contains('client-library');
 const search = document.querySelector('#search');
 const fileCount = document.querySelector('#fileCount');
 const mediaSizes = document.querySelector('#mediaSizeControl');
@@ -16,14 +17,14 @@ const controls = [
 ].filter(Boolean);
 
 function activeCount() {
-  let count = new URL(location.href).searchParams.has('folder') ? 1 : 0;
+  let count = !CLIENT && new URL(location.href).searchParams.has('folder') ? 1 : 0;
   const gridView = (views?.querySelector('[data-view].active')?.dataset.view || 'grid') === 'grid';
   for (const control of controls) {
-    if (control.hidden) continue;
+    if (control.hidden || (CLIENT && control.id === 'source')) continue;
     if (control.id === 'sort') {
       if (control.value && control.value !== 'date-desc') count++;
     } else if (control.id === 'typeFilter') {
-      if (control.value && !(gridView && control.value === 'media')) count++;
+      if (control.value && (CLIENT || !(gridView && control.value === 'media'))) count++;
     } else if (control.value) count++;
   }
   return count;

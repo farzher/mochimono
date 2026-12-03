@@ -663,6 +663,7 @@ function currentViewerHash() {
 }
 
 function navigateViewer(step) {
+  if (document.documentElement.dataset.exactFolder) return false;
   if (!active || viewer?.hidden !== false) return false;
   const index = ordered.indexOf(currentViewerHash());
   const hash = ordered[index + step];

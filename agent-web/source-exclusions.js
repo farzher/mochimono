@@ -16,16 +16,17 @@ document.head.append(style);
 
 const dialog = document.createElement('dialog');
 dialog.className = 'source-ignore-dialog';
+dialog.setAttribute('closedby', 'closerequest');
 dialog.innerHTML = `
-  <div class="dialog-head"><div><h3>Ignored paths & patterns</h3><div class="picker-path" data-ignore-root></div></div><button class="icon" data-ignore-close aria-label="Close">×</button></div>
-  <p class="source-ignore-copy">Ignored files and folders are <strong>skipped before scanning, hashing, or uploading</strong>. Patterns support <code>*</code>, <code>?</code>, and <code>**</code>, for example <code>**/node_modules</code> or <code>**/*.tmp</code>. Existing Cloud copies are kept.</p>
+  <div class="dialog-head"><div><h3 data-ignore-title></h3><div class="picker-path" data-ignore-root></div></div><button class="icon" data-ignore-close aria-label="Close">×</button></div>
+  <p class="source-ignore-copy" data-ignore-copy></p>
   <div class="source-ignore-list" data-ignore-list></div>
   <div class="source-ignore-add">
-    <input data-ignore-input placeholder="Path or pattern, e.g. **/node_modules">
+    <input data-ignore-input aria-label="Path to ignore">
     <button type="button" data-ignore-choose>Choose folder</button>
     <button type="button" class="primary" data-ignore-add>Ignore</button>
   </div>
-  <div class="source-ignore-status" data-ignore-status></div>`;
+  <div class="source-ignore-status" data-ignore-status role="status"></div>`;
 document.body.append(dialog);
 
 const rootNode = dialog.querySelector('[data-ignore-root]');
@@ -59,23 +60,28 @@ function escapeHtml(value) {
 }
 
 function render() {
+  dialog.querySelector('[data-ignore-title]').textContent = activeRoot ? 'Ignored paths & patterns' : 'Ignored folders';
+  dialog.querySelector('[data-ignore-copy]').textContent = activeRoot
+    ? 'Use a path or pattern such as **/node_modules. Existing Cloud copies are kept.'
+    : 'Skipped across all local sources. Existing Cloud copies are kept.';
+  input.placeholder = activeRoot ? 'Path or pattern' : 'Full folder path';
+  rootNode.hidden = !activeRoot;
   rootNode.textContent = activeRoot;
   rootNode.title = activeRoot;
   listNode.innerHTML = exclusions.length
     ? exclusions.map(path => `<div class="source-ignore-item"><code title="${escapeHtml(path)}">${escapeHtml(path)}</code><button type="button" data-include-path="${escapeHtml(path)}" title="Include again" aria-label="Include again">×</button></div>`).join('')
-    : '<div class="source-ignore-empty">Nothing ignored in this source.</div>';
+    : '<div class="source-ignore-empty">Nothing ignored yet.</div>';
 }
 
 async function load(root) {
   status.textContent = 'Loading…';
-  const data = await json(`/api/source-exclusions?path=${encodeURIComponent(root)}`);
-  activeRoot = data.path;
+  const data = await json(root ? `/api/source-exclusions?path=${encodeURIComponent(root)}` : '/api/ignored-folders');
   exclusions = data.exclusions || [];
   render();
   status.textContent = '';
 }
 
-async function open(root) {
+async function open(root = '') {
   activeRoot = root;
   input.value = '';
   exclusions = [];
@@ -102,9 +108,15 @@ function installButtons() {
 
 new MutationObserver(installButtons).observe(folders, { childList:true, subtree:true });
 installButtons();
+document.querySelector('#showIgnoredFolders').addEventListener('click', () => open());
 
 dialog.querySelector('[data-ignore-close]').addEventListener('click', () => dialog.close());
-dialog.addEventListener('click', event => { if (event.target === dialog) dialog.close(); });
+
+function updateExclusions(change) {
+  return activeRoot
+    ? json('/api/source-exclusions', { method:'POST', body:{ path:activeRoot, ...change } })
+    : json('/api/ignored-folders', { method:'POST', body:change });
+}
 
 dialog.querySelector('[data-ignore-choose]').addEventListener('click', async () => {
   try {
@@ -115,15 +127,14 @@ dialog.querySelector('[data-ignore-choose]').addEventListener('click', async () 
 
 dialog.querySelector('[data-ignore-add]').addEventListener('click', async () => {
   const target = input.value.trim();
-  if (!target || !activeRoot) return;
-  status.textContent = 'Updating source…';
+  if (!target) return;
+  status.textContent = 'Updating…';
   try {
-    const data = await json('/api/source-exclusions', { method:'POST', body:{ path:activeRoot, exclude:target } });
+    const data = await updateExclusions({ exclude:target });
     exclusions = data.exclusions || [];
     input.value = '';
     render();
-    status.textContent = 'Ignored. Mochimono is refreshing this source.';
-    toast('Ignored from source');
+    status.textContent = 'Ignored.';
   } catch (error) { status.textContent = error.message; }
 });
 input.addEventListener('keydown', event => {
@@ -132,14 +143,13 @@ input.addEventListener('keydown', event => {
 
 listNode.addEventListener('click', async event => {
   const button = event.target.closest('[data-include-path]');
-  if (!button || !activeRoot) return;
+  if (!button) return;
   const path = button.dataset.includePath;
-  status.textContent = 'Updating source…';
+  status.textContent = 'Updating…';
   try {
-    const data = await json('/api/source-exclusions', { method:'POST', body:{ path:activeRoot, include:path } });
+    const data = await updateExclusions({ include:path });
     exclusions = data.exclusions || [];
     render();
-    status.textContent = 'Included again. Mochimono is refreshing this source.';
-    toast('Included in source');
+    status.textContent = 'Removed from the ignore list.';
   } catch (error) { status.textContent = error.message; }
 });

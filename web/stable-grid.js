@@ -610,7 +610,7 @@ function installLayout(nextLayout) {
   }
 
   const oldRows = renderedRows;
-  const cards = [...oldRows.values()].flatMap(row => [...row.children]);
+  const cards = [...oldRows.values()].flatMap(row => [...row.querySelectorAll(':scope > .file-card')]);
   const anchorCard = buildConfig.model.preserveAnchor ? cards.find(card => {
     const rect = card.getBoundingClientRect();
     return rect.bottom > viewportTop && rect.top < innerHeight;
@@ -743,9 +743,10 @@ function syncRenderedMetadata() {
   for(const [rowId,row] of renderedRows){
     const start=Number(layout.rowStarts[rowId]);
     const count=Number(layout.rowCounts[rowId]);
+    const cards = row.querySelectorAll(':scope > .file-card');
     for(let offset=0;offset<count;offset++){
       const item=model.items[start+offset];
-      const card=row.children[offset];
+      const card=cards[offset];
       if(!item||!card)continue;
       window.mochimonoThumbnails?.retarget?.(card, item[0]);
       card.dataset.localId = item[9] || item[0];
@@ -765,6 +766,7 @@ function syncRenderedMetadata() {
 }
 
 function setModel(snapshot) {
+  if (document.documentElement.dataset.exactFolder && !snapshot?.exactFolder) return false;
   if (!snapshot || !Array.isArray(snapshot.items)) {
     release();
     return false;
@@ -993,8 +995,11 @@ if (typeof ResizeObserver === 'function' && files) {
 
 window.mochimonoStableGrid = {
   setModel,
+  setBaseModel:setModel,
+  currentModel:() => model,
   release,
   active:() => owned,
+  hasModel:snapshot => owned && !building && model === snapshot,
   owns:() => owned,
   count:() => layout?.count || 0,
   ensureIndex,

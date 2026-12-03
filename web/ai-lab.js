@@ -6,7 +6,7 @@ const viewer = document.querySelector('#viewer');
 const viewerOpen = document.querySelector('#viewer-open');
 const viewerName = document.querySelector('#viewer-name');
 const viewerMenu = document.querySelector('#viewer-menu > div');
-const viewerInfoButton = document.querySelector('#viewer-info-button');
+const viewerInfoButton = viewerMenu?.querySelector('#viewer-info-button');
 
 if (commandbar && files) {
   const style = document.createElement('style');

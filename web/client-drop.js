@@ -1,16 +1,17 @@
 import './client-bridge.js';
+import { readDropItems } from './folder-drop-items.js';
 
 if (location.pathname.startsWith('/files')) {
   const style = document.createElement('style');
   style.textContent = `
-    .client-drop-target{position:fixed;inset:12px;z-index:80;display:grid;place-items:center;border:2px dashed rgba(239,160,154,.55);border-radius:18px;background:rgba(13,12,14,.92);color:#f4eeea;opacity:0;pointer-events:none;transition:opacity .12s}.client-drop-target.show{opacity:1}.client-drop-target div{text-align:center}.client-drop-target strong{display:block;font:750 22px/1.2 Inter,system-ui,sans-serif}.client-drop-target span{display:block;margin-top:6px;color:#a79e9b;font:500 11px/1.3 Inter,system-ui,sans-serif}
     .client-import-result{position:fixed;z-index:81;right:18px;bottom:18px;width:min(430px,calc(100vw - 36px));padding:13px 14px;border:1px solid #302b30;border-radius:12px;background:#171518;color:#f4eeea;box-shadow:0 18px 60px rgba(0,0,0,.5);font:12px/1.4 Inter,system-ui,sans-serif}.client-import-result[hidden]{display:none!important}.client-import-head{display:flex;align-items:center;justify-content:space-between;gap:12px}.client-import-head strong{font-size:13px}.client-import-close{border:0;background:transparent;color:#8f8583;font-size:18px;cursor:pointer}.client-import-progress{height:4px;margin:9px 0 6px;border-radius:999px;background:#292529;overflow:hidden}.client-import-progress i{display:block;height:100%;background:#efa09a;transition:width .15s}.client-import-meta{color:#aaa19e}.client-import-note{margin-top:3px;color:#746d6c;font-size:10px}.client-import-dupes{max-height:150px;margin-top:8px;overflow:auto}.client-import-examples{padding:5px 0;color:#817876;font-size:10px;font-weight:700;text-transform:uppercase;letter-spacing:.04em}.client-import-dupe{padding:6px 0;border-top:1px solid #262326}.client-import-dupe b{display:block;color:#e7dfdc;font-weight:650}.client-import-dupe span{display:block;color:#8f8583;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
   `;
   document.head.append(style);
 
   const target = document.createElement('div');
   target.className = 'client-drop-target';
-  target.innerHTML = '<div><strong>Drop into Mochimono</strong><span>Folders stay local · files add once</span></div>';
+  target.setAttribute('aria-hidden', 'true');
+  target.innerHTML = `<div><svg viewBox="0 0 32 32"><path d="M4 9h9l3 3h12v13H4z"/><path d="M16 15.5v6m-3-3h6"/></svg><strong>Drop into your library</strong><span>Folders stay on this device</span></div>`;
   document.body.append(target);
 
   const result = document.createElement('div');
@@ -28,75 +29,13 @@ if (location.pathname.startsWith('/files')) {
   const esc = value => String(value ?? '').replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[char]));
   const normalizePath = value => String(value || '').replaceAll('\\', '/').replace(/^\/+/, '');
 
-  async function droppedItems(dataTransfer) {
-    const folders = [];
-    const files = [];
-    let unsupportedFolder = false;
-    const items = [...(dataTransfer.items || [])].filter(item => item.kind === 'file');
-
-    for (const item of items) {
-      let handled = false;
-      if (item.getAsFileSystemHandle) {
-        try {
-          const handle = await item.getAsFileSystemHandle();
-          if (handle?.kind === 'directory') folders.push(handle);
-          else if (handle?.kind === 'file') {
-            const file = await handle.getFile();
-            files.push({ file, path:file.name });
-          }
-          if (handle) handled = true;
-        } catch {}
-      }
-      if (handled) continue;
-
-      try {
-        const entry = item.webkitGetAsEntry?.();
-        if (entry?.isDirectory) {
-          unsupportedFolder = true;
-          continue;
-        }
-      } catch {}
-      const file = item.getAsFile?.();
-      if (file) files.push({ file, path:file.webkitRelativePath || file.name });
-    }
-
-    if (!items.length) {
-      for (const file of dataTransfer.files || []) files.push({ file, path:file.webkitRelativePath || file.name });
-    }
-
+  function uniqueFiles(files) {
     const unique = new Map();
-    for (const item of files) unique.set(`${normalizePath(item.path)}\0${item.file.size}\0${item.file.lastModified}`, item);
-    return { folders, files:[...unique.values()], unsupportedFolder };
-  }
-
-  async function browserFoldersApi() {
-    if (window.mochimonoBrowserFolders?.addHandles) return window.mochimonoBrowserFolders;
-    try {
-      const parentApi = await window.parent?.mochimonoBrowserFolderShell?.activate?.();
-      if (parentApi?.addHandles) return parentApi;
-    } catch {}
-    for (let attempt = 0; attempt < 80; attempt++) {
-      if (window.mochimonoBrowserFolders?.addHandles) return window.mochimonoBrowserFolders;
-      await new Promise(resolve => setTimeout(resolve, 25));
+    for (const file of files) {
+      const path = file.webkitRelativePath || file.name;
+      unique.set(`${normalizePath(path)}\0${file.size}\0${file.lastModified}`, { file,path });
     }
-    throw new Error('Local folder support is still loading.');
-  }
-
-  async function addDroppedFolders(handles) {
-    if (!handles.length) return;
-    result.hidden = false;
-    result.querySelector('[data-import-title]').textContent = handles.length === 1 ? 'Adding local folder' : 'Adding local folders';
-    result.querySelector('[data-import-bar]').style.width = '34%';
-    result.querySelector('[data-import-meta]').textContent = handles.map(handle => handle.name).join(' · ');
-    result.querySelector('[data-import-note]').textContent = 'Local · Media · not uploaded';
-    result.querySelector('[data-import-dupes]').replaceChildren();
-
-    const api = await browserFoldersApi();
-    const added = await api.addHandles(handles, 'all', { sync:true });
-    result.querySelector('[data-import-title]').textContent = added.length === 1 ? 'Local folder added' : `${added.length.toLocaleString()} local folders added`;
-    result.querySelector('[data-import-bar]').style.width = '100%';
-    result.querySelector('[data-import-meta]').textContent = added.map(source => source.name).join(' · ');
-    result.querySelector('[data-import-note]').textContent = 'Indexing in background · manage it from Sources.';
+    return [...unique.values()];
   }
 
   async function request(path, options = {}) {
@@ -153,7 +92,7 @@ if (location.pathname.startsWith('/files')) {
       ...base,
       size: data.size,
       mime: item.file.type || 'application/octet-stream',
-      fileDate: new Date(item.file.lastModified || Date.now()).toISOString(),
+      ...data.date,
       createdAt: addedAt,
       importIds: [importId],
       reviewed: false,
@@ -279,12 +218,13 @@ if (location.pathname.startsWith('/files')) {
     dragDepth = 0;
     target.classList.remove('show');
     try {
-      const dropped = await droppedItems(event.dataTransfer);
-      if (dropped.unsupportedFolder && !dropped.folders.length) {
-        throw new Error('This browser cannot keep a dropped folder local. Add it from Sources instead.');
-      }
-      if (dropped.folders.length) await addDroppedFolders(dropped.folders);
-      if (dropped.files.length) await importDropped(dropped.files);
+      const picker = window.parent.mochimonoFolderDrop;
+      const paths = picker?.paths(event.dataTransfer) || [];
+      const dropped = await readDropItems(event.dataTransfer);
+      if (dropped.folders.length || dropped.inaccessible) {
+        if (!picker) throw new Error('Open the Agent to add folders.');
+        await picker.open(dropped, paths);
+      } else if (dropped.files.length) await importDropped(uniqueFiles(dropped.files));
     } catch (error) {
       flushLive();
       result.hidden = false;

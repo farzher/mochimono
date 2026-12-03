@@ -1,3 +1,5 @@
+import { chooseFolder } from './exact-folder.js';
+
 const files = document.querySelector('#files');
 const CLIENT = document.documentElement.classList.contains('client-library');
 
@@ -91,6 +93,7 @@ if (files) {
     <div class="file-context-actions">
       <div class="file-context-standard-actions">
         <button type="button" class="file-context-action" data-context-action="open"><i>${viewIcon}</i><span class="file-context-action-text"><span>Open</span></span></button>
+        <button type="button" class="file-context-action" data-context-action="browse-folder"><i>${folderIcon}</i><span class="file-context-action-text"><span>Browse folder</span></span></button>
         <button type="button" class="file-context-action" data-context-action="reveal"><i>${folderIcon}</i><span class="file-context-action-text"><span>Show in Explorer</span><small data-context-reveal-note></small></span></button>
         <button type="button" class="file-context-action" data-context-action="tab"><i>${openIcon}</i><span class="file-context-action-text"><span>Open in new tab</span></span></button>
         <button type="button" class="file-context-action" data-context-action="save"><i>${saveIcon}</i><span class="file-context-action-text"><span>Save a copy</span></span></button>
@@ -281,7 +284,7 @@ if (files) {
     active.filename = source.filename || object.filename || active.filename;
     active.path = local || active.path || sourcePath;
     active.local = Boolean(local || localPath(hash));
-    active.date = source.mtime || object.fileDate || object.createdAt || active.date;
+    active.date = details?.date?.fileDate || active.date || object.createdAt;
     active.size = Number(object.size) || Number(head?.headers?.get?.('content-length')) || active.size;
     if (active.filename !== previousFilename) previewFallbackNode.textContent = fileType(active.filename);
     render();
@@ -304,6 +307,7 @@ if (files) {
     };
     setStatus();
     setPreview(hash, filename);
+    menu.querySelector('[data-context-action="browse-folder"]').disabled = false;
     render();
     place(x, y);
     enrich(hash, mine).catch(() => {});
@@ -334,6 +338,17 @@ if (files) {
     if (action === 'open') {
       close();
       snapshot.card?.click();
+      return;
+    }
+    if (action === 'browse-folder') {
+      button.disabled = true;
+      setStatus('Loading source folders…');
+      const folders = await window.mochimonoFileInfo.foldersFor(snapshot.hash).catch(() => []);
+      if (active?.card !== snapshot.card || active?.hash !== snapshot.hash) return;
+      button.disabled = false;
+      if (!folders.length) return setStatus('No known source folder');
+      chooseFolder(button, folders, snapshot.hash);
+      close();
       return;
     }
     if (action === 'tab') {

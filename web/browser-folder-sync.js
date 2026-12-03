@@ -286,50 +286,33 @@ async function sameHandle(left, right) {
   return left.name === right.name;
 }
 
-async function addHandle(handle, scope = 'all') {
-  if (!handle || handle.kind !== 'directory') throw new Error('Drop a folder to sync it');
+async function addBrowseHandles(handles) {
   const sources = await sourceList();
-  for (const existing of sources) {
-    if (await sameHandle(existing.handle, handle)) {
-      existing.handle = handle;
-      existing.name = handle.name;
-      existing.scope = scope === 'all' ? 'all' : 'media';
-      if (!existing.rootPath) existing.rootPath = handle.name;
-      await saveSource(existing);
-      return existing;
+  const results = [];
+  for (const handle of handles) {
+    if (await permission(handle,true) !== 'granted') {
+      results.push({ handle,status:'blocked' });
+      continue;
     }
-  }
-  return saveSource({
-    id:crypto.randomUUID(),
-    handle,
-    name:handle.name,
-    importId:0,
-    rootPath:handle.name,
-    scope:scope === 'all' ? 'all' : 'media',
-    cloud:false,
-    createdAt:new Date().toISOString(),
-    lastSynced:'',
-    lastError:''
-  });
-}
-
-async function addHandles(handles, scope = 'all', { sync = true } = {}) {
-  const added = [];
-  for (const handle of handles || []) {
-    if (handle?.kind !== 'directory') continue;
-    const access=await permission(handle,true);
-    const source=await addHandle(handle,scope);
-    if(access!=='granted'){
-      source.lastError='Permission required';
-      await saveSource(source);
-    }else if(source.lastError==='Permission required'){
-      source.lastError='';
-      await saveSource(source);
+    let existing;
+    for (const source of sources) {
+      if (await sameHandle(source.handle, handle)) { existing = source; break; }
     }
-    added.push(source);
+    if (existing) {
+      await saveSource({ ...existing,handle,lastError:existing.lastError === 'Permission required' ? '' : existing.lastError });
+      if (!existing.cloud && !existing.lastSynced) queueSourceSync(existing.id,existing.name);
+      results.push({ handle,status:'existing' });
+      continue;
+    }
+    const source = await saveSource({
+      id:crypto.randomUUID(), handle, name:handle.name, rootPath:handle.name,
+      importId:0, scope:'all', cloud:false, createdAt:new Date().toISOString(), lastSynced:'', lastError:''
+    });
+    sources.push(source);
+    queueSourceSync(source.id,source.name);
+    results.push({ handle,status:'added' });
   }
-  if(sync)for(const source of added)if(source.lastError!=='Permission required')queueSourceSync(source.id,source.name);
-  return added;
+  return results;
 }
 
 function libraryFile(row, source) {
@@ -358,7 +341,17 @@ function libraryFile(row, source) {
 
 async function publishSource(source, rows = null) {
   const manifest = rows || [...(await manifestFor(source.id)).values()];
-  for (const row of manifest) if (row.hash) fileLocations.set(String(row.hash), { source, row });
+  for (const row of manifest) {
+    if (!row.hash) continue;
+    const hash = String(row.hash);
+    const entries = fileLocations.get(hash);
+    if (!entries) fileLocations.set(hash, [{ source, row }]);
+    else {
+      const index = entries.findIndex(entry => entry.source.id === source.id && entry.row.path === row.path);
+      if (index >= 0) entries[index] = { source, row };
+      else entries.push({ source, row });
+    }
+  }
   const files = manifest.filter(row => /^[a-f0-9]{64}$/.test(String(row.hash || ''))).map(row => libraryFile(row, source));
   if (files.length) window.mochimonoLibrary?.upsertMany?.(files);
   return files;
@@ -586,7 +579,11 @@ async function removeSource(id) {
   const source = await sourceById(id);
   if (!source) return false;
   pendingSyncs.delete(String(id));
-  for (const [hash, entry] of fileLocations) if (entry.source.id === id) fileLocations.delete(hash);
+  for (const [hash, entries] of fileLocations) {
+    const remaining = entries.filter(entry => entry.source.id !== id);
+    if (remaining.length) fileLocations.set(hash, remaining);
+    else fileLocations.delete(hash);
+  }
   await transaction([SOURCES], 'readwrite', ({ sources }) => sources.delete(String(id)));
   await replaceManifest(String(id), []);
   if (source.cloud) await publishProtectionIntents();
@@ -640,12 +637,13 @@ function rootParts(source) {
   return ['Browser', ...cleanParts(raw || source.name)];
 }
 
-async function browserTree(path = '') {
+async function browserTree(path = '', sourceId = '') {
   const wanted = cleanRelative(path);
   const folders = new Map();
   const files = [];
   const seenFiles = new Set();
   for (const source of await sourceList()) {
+    if (sourceId && source.id !== sourceId) continue;
     const root = rootParts(source);
     for (const row of (await manifestFor(source.id)).values()) {
       if (!row.hash) continue;
@@ -688,7 +686,7 @@ async function fileAtPath(root, relative) {
 }
 
 async function browserFileForHash(hash) {
-  const known = fileLocations.get(String(hash));
+  const known = fileLocations.get(String(hash))?.at(-1);
   if (known && await permission(known.source.handle, false) === 'granted') {
     try {
       const file = await fileAtPath(known.source.handle, known.row.path);
@@ -801,9 +799,9 @@ setTimeout(() => restoreBrowserFiles().catch(() => {}), 100);
 installViewerBridge();
 
 window.mochimonoBrowserFolders = {
-  addHandles,
+  addBrowseHandles,
   list:describeSources,
-  names:async ()=> (await sourceList()).map(source=>({id:source.id,name:source.name})),
+  names:async ()=> (await sourceList()).map(source=>({id:source.id,name:source.name,rootPath:source.rootPath})),
   sync:async (id,options={})=>{
     if(activeSync){queueSourceSync(id,'',options);return {queued:true};}
     return syncSource(id,options);
@@ -816,6 +814,9 @@ window.mochimonoBrowserFolders = {
   setScope,
   setCloud,
   tree:browserTree,
+  sourcesForHash:hash => (fileLocations.get(hash) || []).map(({ source, row }) => ({
+    rootPath:source.rootPath || source.name, path:row.path, id:source.id
+  })),
   remove:removeSource,
   fileForHash:browserFileForHash,
   permission:async id => {

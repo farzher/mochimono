@@ -65,7 +65,9 @@ function showTab(name) {
     manageButton.textContent = 'Backup';
     manageButton.title = 'Backup';
     manageButton.setAttribute('aria-current',files ? 'false' : 'page');
-    document.querySelector('[data-library-home]')?.classList.toggle('active',files);
+    const libraryButton = $('[data-library-home]');
+    libraryButton?.classList.toggle('active', files);
+    libraryButton?.setAttribute('aria-current', files ? 'page' : 'false');
     manageButton.setAttribute('aria-label', manageButton.title);
   }
   clientMenu?.removeAttribute('open');
@@ -73,6 +75,9 @@ function showTab(name) {
 }
 
 window.mochimonoClientTabs = { show:showTab };
+addEventListener('mochimono:sources-changed', () => {
+  if (libraryLoaded) frame.contentWindow?.postMessage({ type:'mochimono-sources-changed' }, location.origin);
+});
 manageButton?.addEventListener('click', () => showTab('storage'));
 document.querySelector('[data-library-home]')?.addEventListener('click',() => brand?.click());
 brand?.addEventListener('click', () => showTab('files'));
@@ -148,7 +153,9 @@ function unauthorized(state) {
 function renderServerStorage(state) {
   const hasToken = Boolean(state?.settings?.hasToken);
   const stats = state?.server?.online ? state.server.stats : null;
-  connectMenuButton.hidden = hasToken;
+  const expired = hasToken && unauthorized(state);
+  connectMenuButton.hidden = hasToken && !expired;
+  connectMenuButton.textContent = expired ? 'Reconnect Cloud' : 'Connect Cloud';
   logoutButton.hidden = !hasToken;
   if (!stats) {
     serverStorage.hidden = true;
@@ -163,19 +170,10 @@ function renderServerStorage(state) {
   serverStorage.hidden = false;
 }
 
-async function hasOfflineLibrary(state) {
-  if (state?.settings?.folders?.length) return true;
-  try { return Boolean((await json('/api/backups')).backups?.length); }
-  catch { return false; }
-}
-
-async function refreshShellState(showLogin = false) {
+async function refreshShellState() {
   try {
     const state = await json('/api/state');
     renderServerStorage(state);
-    const noServer = !state.settings?.hasToken || unauthorized(state);
-    const canBrowseOffline = noServer && await hasOfflineLibrary(state);
-    if (noServer && !canBrowseOffline && showLogin && !connection.open) connection.showModal();
     return state;
   } catch {
     serverStorage.hidden = true;
@@ -231,7 +229,6 @@ logoutButton.addEventListener('click', async () => {
   logoutButton.disabled = false;
   syncShellFileUrl('');
   if (libraryLoaded) loadLibrary(`/files/?offline=${Date.now()}`);
-  openConnection();
   notify('Logged out');
 });
 
@@ -277,7 +274,7 @@ async function chooseLocalFolder(mode, hint = '') {
 window.addEventListener('message', event => {
   if (event.source !== frame.contentWindow) return;
   if (event.data?.type === 'mochimono-auth-required') {
-    refreshShellState(true);
+    refreshShellState();
     return;
   }
   if (event.data?.type === 'mochimono-folder-intent') {
@@ -295,7 +292,7 @@ window.addEventListener('message', event => {
   }
 });
 
-refreshShellState(true);
+refreshShellState();
 setInterval(() => {
   if (document.visibilityState === 'visible') refreshShellState();
 }, 5000);

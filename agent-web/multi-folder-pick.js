@@ -1,4 +1,6 @@
 import { reviewFolders } from './folder-review.js';
+import { chooseLibraryFolder, reviewIntake } from './folder-intake.js';
+import { readDropItems } from '/files/folder-drop-items.js';
 
 const input = document.querySelector('#importPath');
 const choose = document.querySelector('#chooseImport');
@@ -46,7 +48,7 @@ if (addToggle) {
 
   const dropOverlay = document.createElement('div');
   dropOverlay.className = 'folder-drop-overlay';
-  dropOverlay.innerHTML = '<div class="folder-drop-copy"><strong>Drop folders into Mochimono</strong><span>Review contents before starting backup.</span></div>';
+  dropOverlay.innerHTML = '<div class="folder-drop-copy"><strong>Drop folders to add to your library</strong><span>No automatic upload</span></div>';
   document.body.append(dropOverlay);
 
   const browserTitle = browser.querySelector('[data-browser-title]');
@@ -141,8 +143,8 @@ if (addToggle) {
     } catch { return ''; }
   }
 
-  function droppedPaths(event) {
-    const transfer = event.dataTransfer, values = [];
+  function droppedPaths(transfer) {
+    const values = [];
     for (const file of transfer?.files || []) if (file.path && absolutePath(file.path)) values.push(file.path);
     for (const line of String(transfer?.getData('text/uri-list') || '').split(/\r?\n/)) { const path = line && !line.startsWith('#') ? uriPath(line) : ''; if (path) values.push(path); }
     for (const line of String(transfer?.getData('text/plain') || '').split(/\r?\n/)) if (absolutePath(line)) values.push(line.trim().replace(/^['"]|['"]$/g, ''));
@@ -151,6 +153,14 @@ if (addToggle) {
   function dragHasFolders(event) { const types = [...(event.dataTransfer?.types || [])]; return types.includes('Files') || types.includes('text/uri-list') || types.includes('text/plain'); }
   function showDrop(show) { dropOverlay.classList.toggle('show', show); folderSection?.classList.toggle('folder-drop-target', show); }
 
+  function openDroppedFolders({ folders, inaccessible, files }, paths) {
+    if (folders.length) return reviewIntake(folders, { inaccessible, looseFiles:files.length });
+    if (!paths.length) toast('This browser couldn’t open the dropped folder. Choose it here instead.');
+    return openBrowser(null, paths);
+  }
+
+  function openLibraryPicker() { return chooseLibraryFolder(() => openBrowser()); }
+  document.querySelector('#clientAddFolders')?.addEventListener('click', openLibraryPicker);
   addToggle.addEventListener('click', openBrowser, true); choose?.addEventListener('click', openBrowser, true);
   browser.addEventListener('change', event => { const checkbox = event.target.closest('[data-select-path]'); if (checkbox) setSelected(checkbox.dataset.selectPath, checkbox.checked); if (event.target === browserCurrent && browserPath) setSelected(browserPath, browserCurrent.checked); });
   browser.addEventListener('click', event => {
@@ -166,14 +176,18 @@ if (addToggle) {
   folderSection?.addEventListener('dragenter', event => { if (!dragHasFolders(event)) return; event.preventDefault(); dragDepth++; showDrop(true); });
   folderSection?.addEventListener('dragover', event => { if (!dragHasFolders(event)) return; event.preventDefault(); if (event.dataTransfer) event.dataTransfer.dropEffect = 'copy'; showDrop(true); });
   folderSection?.addEventListener('dragleave', event => { if (!dragHasFolders(event)) return; dragDepth = Math.max(0, dragDepth - 1); if (!dragDepth) showDrop(false); });
-  folderSection?.addEventListener('drop', event => {
+  folderSection?.addEventListener('drop', async event => {
     if (!dragHasFolders(event)) return;
     event.preventDefault(); dragDepth = 0; showDrop(false);
-    const paths = droppedPaths(event);
-    if (paths.length) void openBrowser(event, paths);
-    else { toast('Your browser hid the native folder path. Choose the folder here instead.'); void openBrowser(event); }
+    const paths = droppedPaths(event.dataTransfer);
+    try {
+      const items = await readDropItems(event.dataTransfer);
+      if (items.folders.length || items.inaccessible || paths.length) await openDroppedFolders(items, paths);
+      else toast('Drop a folder to add it to the library.');
+    } catch (error) { toast(error.message || 'Could not open the dropped folder.'); }
   });
 
-  window.mochimonoAddFolders = paths => openBrowser(null, Array.isArray(paths) ? paths : [paths]);
+  window.mochimonoAddFolders = openLibraryPicker;
+  window.mochimonoFolderDrop = { paths:droppedPaths, open:openDroppedFolders };
   window.addEventListener('mochimono-folder-intent-ui', () => openBrowser());
 }

@@ -40,10 +40,10 @@ if (storagePane && sourceSection && backupSection) {
 
   const heading = document.createElement('div');
   heading.className = 'storage-section-heading';
-  heading.innerHTML = '<h2>Folders</h2>';
+  heading.innerHTML = '<h2>Folders</h2><div class="backup-head-actions"><button type="button" class="secondary" id="showIgnoredFolders">Ignored folders</button></div>';
   sourceSection.prepend(heading);
   const addFolders=document.querySelector('#showFolderAdd');
-  if(addFolders)heading.append(addFolders);
+  if(addFolders)heading.querySelector('.backup-head-actions').append(addFolders);
 
   const section = document.createElement('section');
   section.className = 'managed-storage-section';

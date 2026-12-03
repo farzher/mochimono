@@ -179,7 +179,11 @@ async function pollProgress() {
         metric = `${Number(p.hashed || 0).toLocaleString()} hashed`;
       } else if (working.previewWarming || working.previewQueueActive || working.previewQueueBackground) {
         phase = working.previewPhase === 'waiting' ? 'Waiting to retry thumbnails' : 'Preparing thumbnails';
-        metric = `${Number(working.previewGenerated || 0).toLocaleString()} generated`;
+        const total = Number(working.previewTotal) || 0;
+        const ready = Number(working.previewReady) || 0;
+        metric = working.previewTotalKnown && total > 0
+          ? `${Math.min(ready, total).toLocaleString()} / ${total.toLocaleString()} ready`
+          : `${Number(working.previewGenerated || 0).toLocaleString()} generated`;
       } else {
         phase = 'Content hashes pending';
         metric = `${Number(working.hashPending || 0).toLocaleString()} remaining`;

@@ -15,7 +15,7 @@ function dispatch(control, typeName = 'change') {
 
 function cleanHomeUrl() {
   const url = new URL(location.href);
-  for (const key of ['collection', 'source', 'path', 'folder', 'tree', 'view', 'file', 'q', 'origin', 'type', 'sort', 'where']) {
+  for (const key of ['collection', 'source', 'path', 'folder', 'inFolder', 'tree', 'view', 'file', 'q', 'origin', 'type', 'sort', 'where']) {
     url.searchParams.delete(key);
   }
   return url;
@@ -30,6 +30,7 @@ export function showAllFiles(historyMode = 'push') {
   }
   if (cleanUrl.href !== location.href) history.replaceState(history.state, '', cleanUrl);
 
+  window.mochimonoExactFolder?.sync();
   window.mochimonoSourceFolder?.clear?.({ updateUrl:false });
   window.mochimonoTags?.setFilter?.('');
 

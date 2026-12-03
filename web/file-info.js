@@ -1,13 +1,15 @@
+import { browseFolder, chooseFolder, sourceFolders } from './exact-folder.js';
+
 const CLIENT = document.documentElement.classList.contains('client-library');
 const viewer = document.querySelector('#viewer');
 const viewerOpen = document.querySelector('#viewer-open');
-const viewerClose = document.querySelector('#viewer-close');
 const viewerCollections = document.querySelector('#viewerCollections');
 const viewerContext = document.querySelector('#viewer-context');
 const button = document.querySelector('#viewer-info-button');
 const panel = document.querySelector('#viewerInfo');
 const summaryCache = new Map();
 let generation = 0;
+let folders = [];
 
 function escapeHtml(value) {
   return String(value ?? '').replace(/[&<>'"]/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', "'": '&#39;', '"': '&quot;' }[char]));
@@ -37,7 +39,12 @@ function dateLabel(source) {
     'exif.DateTimeOriginal': 'Taken',
     'exif.DateTimeDigitized': 'Created',
     'exif.DateTime': 'Image date',
+    'xmp.DateTimeOriginal': 'Taken',
+    'xmp.DateCreated': 'Created',
+    'xmp.CreateDate': 'Created',
+    'video.creationdate': 'Recorded',
     'video.creation_time': 'Created',
+    'filesystem.created': 'Created',
     'filesystem.mtime': 'Modified',
     imported: 'Added'
   })[source] || 'Date';
@@ -53,33 +60,6 @@ function fullPath(source) {
   return `${root}${separator}${clean}`;
 }
 
-function parentPath(value) {
-  const raw = String(value || '').replace(/[\\/]+$/, '');
-  const index = Math.max(raw.lastIndexOf('\\'), raw.lastIndexOf('/'));
-  return index > 1 ? raw.slice(0, index) : raw;
-}
-
-function compactPath(value) {
-  const raw = String(value || '');
-  const separator = raw.includes('\\') && !raw.includes('/') ? '\\' : '/';
-  const parts = raw.split(/[\\/]+/).filter(Boolean);
-  if (parts.length <= 3) return raw;
-  const prefix = /^[a-z]:$/i.test(parts[0]) ? `${parts[0]}${separator}` : raw.startsWith(separator) ? separator : '';
-  return `${prefix}…${separator}${parts.slice(-2).join(separator)}`;
-}
-
-function unique(values) {
-  const seen = new Set();
-  const result = [];
-  for (const value of values.map(item => String(item || '').trim()).filter(Boolean)) {
-    const key = value.toLowerCase();
-    if (seen.has(key)) continue;
-    seen.add(key);
-    result.push(value);
-  }
-  return result;
-}
-
 function localCopies(local) {
   const definitions = new Map((local?.locations || []).map(location => [location.id, location]));
   const grouped = new Map();
@@ -92,32 +72,16 @@ function localCopies(local) {
   return [...grouped.values()];
 }
 
-function addContextChip(kind, value, label) {
-  if (!viewerContext || !value) return;
+function renderHeaderContext() {
+  viewerContext?.replaceChildren();
+  if (!viewerContext || !folders.length) return;
   const chip = document.createElement('button');
   chip.type = 'button';
-  chip.className = `viewer-context-chip ${kind}`;
-  chip.textContent = label;
-  chip.title = kind === 'path' ? `${value}\nFilter to this folder` : `${value}\nFilter to this origin`;
-  chip.dataset.contextKind = kind;
-  chip.dataset.contextValue = value;
+  chip.className = 'viewer-context-chip';
+  chip.textContent = folders.length > 1 ? `${folders[0].name} +${folders.length - 1}` : folders[0].name;
+  chip.title = folders.length > 1 ? 'Browse source folders' : `Browse folder: ${folders[0].label}`;
+  chip.setAttribute('aria-label', chip.title);
   viewerContext.append(chip);
-}
-
-function renderHeaderContext(data, local) {
-  if (!viewerContext) return;
-  viewerContext.replaceChildren();
-
-  const localPaths = localCopies(local).flatMap(({ location, paths }) => paths.map(path => fullPath({ rootPath: location.rootPath, path })));
-  const sourcePaths = (data.sources || []).map(fullPath);
-  const folders = unique([...localPaths, ...sourcePaths].map(parentPath).filter(Boolean));
-  const origins = unique((data.sources || []).map(source => source.sourceName || source.deviceName || ''));
-
-  const entries = [
-    ...folders.map(value => ({ kind: 'path', value, label: compactPath(value) })),
-    ...origins.map(value => ({ kind: 'origin', value, label: value }))
-  ];
-  for (const entry of entries) addContextChip(entry.kind, entry.value, entry.label);
 }
 
 function copyCard(title, kind, detail = '', paths = []) {
@@ -139,25 +103,25 @@ function renderCopies(data, local) {
       full
     ));
   }
+  const browserPaths = (window.mochimonoBrowserFolders?.sourcesForHash(data.object?.hash || currentHash()) || []).map(fullPath);
+  if (browserPaths.length) cards.push(copyCard('Browser folders', 'Known source paths', '', [...new Set(browserPaths)]));
   if (data.serverStored !== false) cards.push(copyCard('Mochimono storage', 'Stored copy'));
   for (const backup of data.backups || []) cards.push(copyCard(
     backup.name || 'Local backup',
-    'Local backup',
+    'Original backup',
     backup.verifiedAt ? `Verified ${formatDate(backup.verifiedAt)}` : backup.lastSeen ? `Seen ${formatDate(backup.lastSeen)}` : ''
   ));
   return cards.join('') || '<p class="viewer-info-empty">No known copy location.</p>';
 }
 
-function renderOrigins(sources) {
-  if (!sources.length) return '<p class="viewer-info-empty">No origin history recorded.</p>';
-  return sources.map(source => {
-    const path = fullPath(source);
-    return `<article class="viewer-origin">
-      <strong>${escapeHtml(source.deviceName || source.sourceName || 'Origin')}</strong>
-      ${path ? `<div class="viewer-info-path" title="${escapeHtml(path)}">${escapeHtml(path)}</div>` : ''}
-      <small>${source.importedAt ? `Added ${escapeHtml(formatDate(source.importedAt))}` : ''}${source.mtime ? `${source.importedAt ? ' · ' : ''}Modified ${escapeHtml(formatDate(source.mtime))}` : ''}</small>
-    </article>`;
-  }).join('');
+function renderSources() {
+  if (!folders.length) return '<p class="viewer-info-empty">No known source folder.</p>';
+  return folders.map((folder, index) => `<article class="viewer-origin">
+    <div><strong>${escapeHtml(folder.device)}</strong>${folder.offline ? '<small>Offline</small>' : folder.kind === 'recorded' ? '<small>Recorded origin</small>' : ''}</div>
+    <button type="button" class="viewer-source-browse" data-browse-source="${index}" title="Browse ${escapeHtml(folder.label)}">
+      <span>${escapeHtml(folder.label)}</span><span aria-hidden="true">↗</span>
+    </button>
+  </article>`).join('');
 }
 
 function renderGroups(groups, editable) {
@@ -174,14 +138,14 @@ function renderPanel(data, local, groups) {
   const editableGroups = data.serverStored !== false;
 
   panel.innerHTML = `<div class="viewer-info-head"><div><strong>${escapeHtml(filename)}</strong><span>${escapeHtml(bytes(object.size))}</span></div><button type="button" data-info-close aria-label="Close details">×</button></div>
+    <section class="viewer-info-section viewer-origins">
+      <h3>Source</h3>
+      ${renderSources()}
+    </section>
     <section class="viewer-info-section" data-copy-section>
       <h3>Copies</h3>
-      ${data.serverStored === false ? '<p class="viewer-info-empty">Not backed up · known local paths only</p>' : '<p class="viewer-info-empty">Checking Original protection…</p>'}
+      ${data.serverStored !== false || data.backups?.length ? '<p class="viewer-info-empty">Checking Original protection…</p>' : ''}
       ${renderCopies(data, local)}
-    </section>
-    <section class="viewer-info-section viewer-origins">
-      <h3>Origin</h3>
-      ${renderOrigins(sources)}
     </section>
     <section class="viewer-info-section">
       <div class="viewer-section-head"><h3>Groups</h3></div>
@@ -229,6 +193,11 @@ async function summaryFor(hash, force = false) {
   return promise;
 }
 
+async function foldersFor(hash) {
+  const { data, local } = await summaryFor(hash);
+  return sourceFolders(hash, data, local);
+}
+
 async function groupsFor(hash) {
   try {
     const response = await fetch(`/api/collections/file/${hash}`, { cache: 'no-store' });
@@ -244,7 +213,8 @@ async function load(render = Boolean(panel && !panel.hidden)) {
   try {
     const { data, local } = await summaryFor(hash);
     if (mine !== generation || hash !== currentHash()) return;
-    renderHeaderContext(data, local);
+    folders = sourceFolders(hash, data, local);
+    renderHeaderContext();
     if (!render || !panel || panel.hidden) return;
     const groups = await groupsFor(hash);
     if (mine !== generation || hash !== currentHash() || panel.hidden) return;
@@ -257,10 +227,19 @@ async function load(render = Boolean(panel && !panel.hidden)) {
 }
 
 function refresh() {
+  folders = [];
   viewerContext?.replaceChildren();
   if (!currentHash()) return;
   if (!viewer?.hidden && window.mochimonoViewerPerformance?.defer?.(refresh)) return;
   load(Boolean(panel && !panel.hidden));
+}
+
+if (CLIENT && button) {
+  button.className = 'viewer-action';
+  button.textContent = 'Info';
+  button.setAttribute('aria-controls', 'viewerInfo');
+  button.setAttribute('aria-expanded', 'false');
+  document.querySelector('#viewer-menu')?.before(button);
 }
 
 function close() {
@@ -268,6 +247,7 @@ function close() {
   if (panel) panel.hidden = true;
   viewer?.classList.remove('viewer-info-open');
   button?.classList.remove('active');
+  if (CLIENT) button?.setAttribute('aria-expanded', 'false');
 }
 
 function open() {
@@ -276,6 +256,7 @@ function open() {
   panel.hidden = false;
   viewer?.classList.add('viewer-info-open');
   button?.classList.add('active');
+  if (CLIENT) button?.setAttribute('aria-expanded', 'true');
   load(true);
 }
 
@@ -285,17 +266,18 @@ button?.addEventListener('click', event => {
 });
 
 viewerContext?.addEventListener('click', event => {
-  const chip = event.target.closest('[data-context-kind]');
-  if (!chip) return;
-  const value = String(chip.dataset.contextValue || '').replaceAll('"', '');
-  if (!value || !window.mochimonoSearch?.setRaw) return;
-  viewerClose?.click();
-  const query = chip.dataset.contextKind === 'origin' ? `source:"${value}"` : `path:"${value}"`;
-  requestAnimationFrame(() => window.mochimonoSearch.setRaw(query));
+  const chip = event.target.closest('.viewer-context-chip');
+  if (chip) chooseFolder(chip, folders, currentHash());
 });
 
 panel?.addEventListener('click', event => {
   if (event.target.closest('[data-info-close]')) return close();
+  const source = event.target.closest('[data-browse-source]');
+  if (source) {
+    const folder = folders[Number(source.dataset.browseSource)];
+    if (folder) browseFolder(folder, currentHash());
+    return;
+  }
   if (event.target.closest('[data-add-group]')) {
     const hash = currentHash();
     if (hash) window.dispatchEvent(new CustomEvent('mochimono:add-to-collection', { detail: { hashes: [hash] } }));
@@ -314,7 +296,7 @@ panel?.addEventListener('click', event => {
 });
 
 document.addEventListener('keydown', event => {
-  if (event.key !== 'Escape' || !panel || panel.hidden) return;
+  if (event.key !== 'Escape' || !panel || panel.hidden || document.querySelector('.source-folder-picker:popover-open')) return;
   event.preventDefault();
   event.stopImmediatePropagation();
   close();
@@ -333,7 +315,7 @@ if (viewerCollections) new MutationObserver(() => {
   if (panel && !panel.hidden && currentHash()) load(true);
 }).observe(viewerCollections, { childList: true, subtree: true });
 
-window.mochimonoFileInfo = { copyDetails:hash => summaryFor(hash) };
+window.mochimonoFileInfo = { copyDetails:hash => summaryFor(hash), foldersFor };
 
 window.addEventListener('mochimono:locations-updated', () => {
   summaryCache.clear();

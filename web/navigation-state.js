@@ -1,6 +1,7 @@
 const views = document.querySelector('#views');
 const typeFilter = document.querySelector('#typeFilter');
 const GRID_MEDIA_STATE = 'mochimonoGridDefaultMedia';
+const CLIENT = document.documentElement.classList.contains('client-library');
 
 let restoring = false;
 let suppressNextView = false;
@@ -12,6 +13,7 @@ const historyState = automatic => ({ ...(history.state || {}), [GRID_MEDIA_STATE
 
 function wantedView() {
   const url = new URL(location.href);
+  if (url.searchParams.has('inFolder')) return 'grid';
   const explicit = validView(url.searchParams.get('view'));
   if (explicit) return explicit;
   if (url.searchParams.has('tree')) return 'folders';
@@ -36,13 +38,14 @@ function setType(value) {
 }
 
 function resetTypeDefault() {
-  const useMedia = currentView() === 'grid';
+  const useMedia = !CLIENT && currentView() === 'grid';
   automaticGridMedia = useMedia;
   history.replaceState(historyState(useMedia), '', location.href);
   setType(useMedia ? 'media' : '');
 }
 
 function syncGridMediaDefault() {
+  if (CLIENT || new URL(location.href).searchParams.has('inFolder')) return;
   const next = currentView();
   const url = new URL(location.href);
 
@@ -84,7 +87,7 @@ function restoreView() {
 }
 
 views?.addEventListener('click', event => {
-  if (!event.target.closest('[data-view]')) return;
+  if (restoring || !event.target.closest('[data-view]')) return;
   const trusted = event.isTrusted;
   queueMicrotask(() => {
     if (restoring) return;

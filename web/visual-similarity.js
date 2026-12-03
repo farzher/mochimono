@@ -4,7 +4,7 @@ const viewerMedia = document.querySelector('#viewer-media');
 const viewerOpen = document.querySelector('#viewer-open');
 const viewerClose = document.querySelector('#viewer-close');
 const viewerMenu = document.querySelector('#viewer-menu > div');
-const viewerInfoButton = document.querySelector('#viewer-info-button');
+const viewerInfoButton = viewerMenu?.querySelector('#viewer-info-button');
 const fileCount = document.querySelector('#fileCount');
 const views = document.querySelector('#views');
 const rail = document.querySelector('#dateRail');
@@ -491,6 +491,7 @@ async function startSimilarity(hash, name) {
 }
 
 function navigateSimilarity(step) {
+  if (document.documentElement.dataset.exactFolder) return false;
   if (!active || viewer?.hidden !== false) return false;
   const hash = viewerOpen?.getAttribute('href')?.match(/\/api\/objects\/([a-f0-9]{64})/)?.[1] || '';
   const index = resultOrder.indexOf(hash);

@@ -1,5 +1,6 @@
 import { db, json, catalogVersion, readJson } from './lib/server-context.js';
 import { handleSourceScopeServer } from './source-scope-server.js';
+import { sourceTimeline } from './lib/local-date.js';
 
 let cachedVersion = '';
 let cachedNodes = null;
@@ -47,7 +48,7 @@ function freshTree() {
            o.size, o.mime, o.created_at AS createdAt,
            COALESCE(NULLIF(mm.width,0), NULLIF(t.width,0), 0) AS width,
            COALESCE(NULLIF(mm.height,0), NULLIF(t.height,0), 0) AS height,
-           COALESCE(mm.captured_at, s.mtime, o.created_at) AS fileDate,
+           mm.captured_at AS capturedAt, mm.source AS embeddedSource,
            i.source_name AS sourceName,
            COALESCE(ir.device_name, i.source_name) AS deviceName,
            COALESCE(ir.root_path, '') AS rootPath
@@ -73,15 +74,16 @@ function freshTree() {
       const childName = parent[depth];
       const parentNode = node(parentParts);
       const childPath = keyFor(parent.slice(0, depth + 1));
-      const existing = parentNode.folders.get(childName) || { name:childName, path:childPath, references:0 };
+      const existing = parentNode.folders.get(childName) || { name:childName, path:childPath, references:0, devices:new Map() };
       existing.references++;
+      existing.devices.set(row.deviceName, (existing.devices.get(row.deviceName) || 0) + 1);
       parentNode.folders.set(childName, existing);
       node(parent.slice(0, depth + 1));
     }
 
     const parentNode = node(parent);
     const virtualPath = keyFor(full);
-    const exactKey = `${row.hash}\u0000${virtualPath}`;
+    const exactKey = JSON.stringify([row.hash, virtualPath, row.deviceName]);
     if (parentNode.fileKeys.has(exactKey)) continue;
     parentNode.fileKeys.add(exactKey);
     parentNode.files.push({
@@ -97,7 +99,7 @@ function freshTree() {
       importId:Number(row.importId) || 0,
       sourceId:Number(row.sourceId) || 0,
       createdAt:row.createdAt,
-      fileDate:row.fileDate || row.mtime || row.createdAt,
+      ...sourceTimeline(row),
       width:Number(row.width) || 0,
       height:Number(row.height) || 0
     });
@@ -117,8 +119,13 @@ function folderTree(url) {
   const path = keyFor(parts);
   const current = freshTree().get(path);
   if (!current) return { path, folders:[], files:[] };
-  const folders = [...current.folders.values()].sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric:true, sensitivity:'base' }));
-  return { path, folders, files:current.files };
+  const device = url.searchParams.get('device');
+  const folders = [...current.folders.values()]
+    .map(({ name, path, references, devices }) => ({ name, path, references:device == null ? references : devices.get(device) || 0 }))
+    .filter(folder => folder.references)
+    .sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric:true, sensitivity:'base' }));
+  const files = device == null ? current.files : current.files.filter(file => file.deviceName === device);
+  return { path, folders, files };
 }
 
 function importRoots() {

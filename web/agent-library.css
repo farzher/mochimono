@@ -1,0 +1,77 @@
+html.client-library body .shell { padding-top: 72px !important; }
+.client-library body .commandbar {
+  width: min(1320px, 100%); max-width: none; top: 8px;
+  gap: 8px; padding: 7px; border-radius: 13px;
+  box-shadow: 0 6px 22px #0003;
+}
+.client-library body .commandbar .command-home,
+.client-library .library-filter-popover label:has(#source) { display: none; }
+.client-library body .commandbar .search {
+  height: 38px; min-height: 38px; background: var(--bg);
+}
+.client-library body .commandbar :is(.library-filter-menu,.library-size-menu) > summary {
+  height: 38px; border-color: transparent; color: var(--text);
+}
+.client-library body .commandbar .library-filter-menu > summary { min-width: 0; }
+.client-library body .library-view-switch .views { height: 38px; }
+.client-library body .library-view-switch .views button { width: 33px; height: 30px; }
+.client-library body .commandbar .library-size-menu { order: 1; }
+.client-library body .commandbar .library-size-menu > summary { width: 34px; }
+.client-library body .commandbar .library-size-menu > summary svg { display: none; }
+.client-library body .commandbar .library-size-menu > summary::after { content: '···'; font-size: 20px; line-height: 1; }
+.client-library body .agent-origin {
+  width: clamp(110px, 17vw, 220px); min-width: 0; height: 38px;
+  padding: 0 30px 0 11px; border-color: var(--line); border-radius: 8px;
+  background-color: var(--surface2); color: var(--text); text-overflow: ellipsis;
+}
+.agent-active-filters {
+  width: min(1320px, 100%); margin: 8px auto 0; display: flex; gap: 6px; flex-wrap: wrap;
+}
+.agent-active-filters[hidden] { display: none; }
+.agent-active-filters button {
+  padding: 4px 9px; border: 1px solid var(--accent-line); border-radius: 7px;
+  background: var(--accent-soft); color: var(--accent); font-size: 12px;
+}
+.agent-active-filters button:hover { background: var(--surface2); }
+.client-library #files.client-empty-replaced > .empty { display: none; }
+.client-library-empty {
+  width: min(520px, 100%); margin: clamp(34px, 10vh, 104px) auto 0; padding: 44px 18px;
+  display: grid; justify-items: center; gap: 12px; text-align: center;
+  border: 1px dashed var(--line); border-radius: 18px;
+  background: radial-gradient(ellipse at top, var(--accent-soft), transparent 70%);
+}
+.client-library-empty[hidden], .client-library-empty p:empty { display: none; }
+.client-library-empty svg {
+  width: 48px; height: 48px; padding: 9px; border-radius: 13px; background: var(--accent-soft);
+  color: var(--accent); fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linejoin: round; stroke-linecap: round;
+}
+.client-library-empty h2 { margin: 4px 0 0; font-size: 22px; letter-spacing: -.03em; }
+.client-library-empty p { margin: 0; color: var(--muted); font-size: 13px; }
+.client-library-empty button { margin-top: 6px; padding-inline: 16px; }
+.client-drop-target {
+  position: fixed; inset: 12px; z-index: 80; display: grid; place-items: center;
+  border: 2px dashed var(--accent-line); border-radius: 18px;
+  background: radial-gradient(ellipse at center, #241a28f5, #121016f7 70%);
+  opacity: 0; visibility: hidden; pointer-events: none; transition: opacity .14s;
+}
+.client-drop-target.show { opacity: 1; visibility: visible; }
+.client-drop-target div { display: grid; justify-items: center; gap: 9px; text-align: center; padding: 18px; }
+.client-drop-target svg {
+  box-sizing: content-box; width: 32px; height: 32px; padding: 13px; margin-bottom: 4px;
+  border-radius: 15px; background: var(--accent-soft); color: var(--accent); fill: none;
+  stroke: currentColor; stroke-width: 1.5; stroke-linejoin: round; stroke-linecap: round;
+}
+.client-drop-target strong { color: var(--text); font-size: clamp(19px, 3vw, 26px); letter-spacing: -.035em; }
+.client-drop-target span { color: var(--muted); font-size: 13px; }
+@media (prefers-reduced-motion: reduce) { .client-drop-target { transition: none; } }
+.client-library .viewer-action[aria-expanded="true"] { color: var(--accent); background: var(--accent-soft); }
+@media (max-width: 700px) {
+  html.client-library body .shell { padding-top: 65px !important; }
+  .client-library body .commandbar > .file-count { display: none; }
+}
+@media (max-width: 540px) {
+  .client-library body .commandbar { flex-wrap: wrap; gap: 5px; }
+  .client-library body .commandbar .library-search { flex: 1 0 100%; order: -1; }
+  .client-library body .commandbar .library-view-switch { margin-left: auto; }
+  .client-library body .commandbar .library-size-menu > summary { width: 28px; }
+}

@@ -68,9 +68,16 @@ async function enrichManagedCopies(state, hash) {
   }
   let connected;
   if (document.documentElement.classList.contains('client-library')) {
-    try { connected = new Set((await jsonRequest('/api/backups')).backups.map(backup => backup.meta?.id)); } catch {}
+    try { connected = new Map((await jsonRequest('/api/backups')).backups.map(backup => [backup.meta?.id, backup.path])); } catch {}
   }
-  const displayCopies = copies.map(copy => ({...copy,available:copy.kind === 'primary' ? true : copy.kind === 'backup' && connected ? connected.has(copy.id) : undefined,paths:copy.kind === 'source' ? paths.get(copy.deviceName) || [] : []}));
+  const displayCopies = copies.map(copy => {
+    const drivePath = copy.kind === 'backup' ? connected?.get(copy.id) : '';
+    return {
+      ...copy,
+      available:copy.kind === 'primary' ? true : copy.kind === 'backup' && connected ? connected.has(copy.id) : undefined,
+      paths:copy.kind === 'source' ? paths.get(copy.deviceName) || [] : drivePath ? [drivePath] : []
+    };
+  });
   for (const [device,localPaths] of paths) {
     if (!displayCopies.some(copy => copy.kind === 'source' && copy.deviceName === device)) displayCopies.push({kind:'source',name:device,paths:localPaths,representation:'original',verified:false});
   }
@@ -180,7 +187,7 @@ async function decorateDetails() {
       if(mine!==generation||hash!==currentHash()||panel.hidden)return;
       const copySection=panel.querySelector('[data-copy-section]');
       if(copySection)copySection.outerHTML=sectionHtml(state,hash);
-    }else if(mine===generation&&hash===currentHash()&&!panel.hidden&&file?.serverStored!==false){
+    }else if(mine===generation&&hash===currentHash()&&!panel.hidden){
       const note=panel.querySelector('[data-copy-section] .viewer-info-empty');
       if(note){note.dataset.protectionUnavailable=hash;note.textContent='Original backup coverage unavailable';}
     }

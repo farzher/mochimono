@@ -3,6 +3,11 @@ import { validHash } from './lib/store.js';
 import { handleFolderTreeServer } from './folder-tree-server.js';
 import { handleTags } from './tags-server.js';
 import { protectionCatalogStates } from './protection-server.js';
+import { metadataDate, sourceTimeline } from './lib/local-date.js';
+
+function withFileDate({ mtime, embeddedSource, ...row }) {
+  return { ...row, ...sourceTimeline({ ...row, mtime, embeddedSource }) };
+}
 
 function withProtection(rows) {
   const byHash=new Map(protectionCatalogStates(rows.map(row=>row.hash)).map(item=>[item.hash,item]));
@@ -16,7 +21,7 @@ function catalogPage(url) {
     SELECT o.hash, o.size, o.mime, o.created_at AS createdAt,
            COALESCE(MIN(s.filename), o.hash) AS filename,
            COALESCE(MIN(s.original_path), '') AS originalPath,
-           COALESCE(MAX(s.mtime), o.created_at) AS fileDate,
+           MIN(s.mtime) AS mtime, mm.captured_at AS capturedAt, mm.source AS embeddedSource,
            COALESCE(MAX(s.created_at), o.created_at) AS addedAt,
            COALESCE(NULLIF(MAX(mm.width), 0), 0) AS width,
            COALESCE(NULLIF(MAX(mm.height), 0), 0) AS height,
@@ -45,7 +50,7 @@ function catalogPage(url) {
     LIMIT ?
   `).all(after, limit);
   return {
-    files: withProtection(rows),
+    files: withProtection(rows.map(withFileDate)),
     nextAfter: rows.length === limit ? rows.at(-1).hash : null,
     version: catalogVersion()
   };
@@ -59,54 +64,39 @@ function importSources(url, importId) {
     SELECT s.id, s.object_hash AS hash, s.original_path AS path,
            s.original_path AS originalPath, s.filename,
            o.size, o.mime, o.created_at AS createdAt,
-           COALESCE(s.mtime, o.created_at) AS fileDate,
+           s.mtime, mm.captured_at AS capturedAt, mm.source AS embeddedSource,
            s.created_at AS addedAt,
            EXISTS (SELECT 1 FROM reviewed_hashes rh WHERE rh.hash = o.hash) AS reviewed,
            (SELECT COUNT(*) FROM replicas r WHERE r.object_hash = o.hash) AS backupCount,
            NOT EXISTS (SELECT 1 FROM object_integrity oi WHERE oi.hash = o.hash AND oi.status != 'healthy') AS serverStored,
            COALESCE((SELECT oi.status FROM object_integrity oi WHERE oi.hash = o.hash), 'unknown') AS integrityStatus,
-           COALESCE((SELECT mm.width FROM media_metadata mm WHERE mm.object_hash = o.hash), 0) AS width,
-           COALESCE((SELECT mm.height FROM media_metadata mm WHERE mm.object_hash = o.hash), 0) AS height
+           COALESCE(mm.width, 0) AS width,
+           COALESCE(mm.height, 0) AS height
     FROM sources s
     JOIN objects o ON o.hash = s.object_hash
+    LEFT JOIN media_metadata mm ON mm.object_hash = o.hash
     WHERE s.import_id = ? AND o.state = 'active' AND s.id > ?
     ORDER BY s.id
     LIMIT ?
   `).all(importId, after, limit);
   return {
-    sources: withProtection(rows),
+    sources: withProtection(rows.map(withFileDate)),
     nextAfter: rows.length === limit ? Number(rows.at(-1).id) : null
   };
-}
-
-function saneDate(value) {
-  if (!value) return null;
-  const date = new Date(value);
-  const year = date.getFullYear();
-  if (Number.isNaN(date.getTime()) || year < 1980 || year > new Date().getFullYear() + 1) return null;
-  return String(value).slice(0, 64);
 }
 
 function dateRows(hashes) {
   if (!hashes.length) return [];
   const marks = hashes.map(() => '?').join(',');
   return db.prepare(`
-    SELECT o.hash, o.created_at AS createdAt,
-           mm.captured_at AS capturedAt, mm.source AS embeddedSource,
-           MIN(CASE
-             WHEN CAST(strftime('%Y', s.mtime) AS INTEGER) BETWEEN 1980 AND CAST(strftime('%Y', 'now') AS INTEGER) + 1
-             THEN s.mtime
-           END) AS earliestMtime
+    SELECT o.hash, o.created_at AS createdAt, MIN(s.original_path) AS originalPath,
+           mm.captured_at AS capturedAt, mm.source AS embeddedSource, MIN(s.mtime) AS mtime
     FROM objects o
     LEFT JOIN sources s ON s.object_hash = o.hash
     LEFT JOIN media_metadata mm ON mm.object_hash = o.hash
     WHERE o.state = 'active' AND o.hash IN (${marks})
     GROUP BY o.hash, o.created_at, mm.captured_at, mm.source
-  `).all(...hashes).map(row => {
-    if (row.capturedAt) return { hash: row.hash, fileDate: row.capturedAt, dateSource: row.embeddedSource, capturedAt: row.capturedAt };
-    if (row.earliestMtime) return { hash: row.hash, fileDate: row.earliestMtime, dateSource: 'filesystem.mtime', capturedAt: null };
-    return { hash: row.hash, fileDate: row.createdAt, dateSource: 'imported', capturedAt: null };
-  });
+  `).all(...hashes).map(withFileDate).map(({ hash, fileDate, dateSource, capturedAt }) => ({ hash, fileDate, dateSource, capturedAt }));
 }
 
 function cleanHashes(body) {
@@ -279,7 +269,7 @@ export async function handleMetadata(req, res, url) {
       return true;
     }
     const body = await readJson(req, 16 * 1024);
-    const capturedAt = body.capturedAt == null ? null : saneDate(body.capturedAt);
+    const capturedAt = metadataDate(body.capturedAt);
     if (body.capturedAt && !capturedAt) throw Object.assign(new Error('Invalid captured date'), { status: 400 });
     const source = String(body.source || 'none').slice(0, 80);
     const width = cleanDimension(body.width);

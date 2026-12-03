@@ -11,6 +11,8 @@ import { withDriveRead } from './lib/drive-read.js';
 import { localFolderTree } from './lib/local-folder-tree.js';
 import { localCandidate } from './lib/local-locations.js';
 import { mimeFor } from './lib/mime.js';
+import { extractMetadata } from './lib/media-metadata.js';
+import { sourceTimeline } from './lib/local-date.js';
 
 const TMP_DIR = join(CONFIG_DIR, 'tmp');
 const BROWSER_THUMB_DIR = join(CONFIG_DIR, 'provider-thumbs');
@@ -133,6 +135,7 @@ async function importFile(req, res, url) {
     const missing = (checked.missing || []).includes(hash);
     const ignored = (checked.ignored || []).includes(hash);
     let previous = [];
+    let metadata;
 
     if (!missing) {
       try { previous = (await api(`/api/files/${hash}/details`)).sources || []; } catch {}
@@ -151,6 +154,10 @@ async function importFile(req, res, url) {
         method: 'POST',
         body: { importId: session.importId, sources: [{ hash, path: relative, filename: name, mtime }] }
       });
+      if (missing && /^(?:image|video)\//.test(mime)) {
+        metadata = await withDriveRead(temp, () => extractMetadata(temp, { mime })).catch(() => null);
+        if (metadata) await api(`/api/media-metadata/${hash}`, { method:'POST', body:metadata }).catch(() => {});
+      }
       if (session.oneTime) {
         await api('/api/protection/lifecycle', {
           method:'POST',
@@ -159,7 +166,8 @@ async function importFile(req, res, url) {
       }
     }
 
-    return json(res, 200, { hash, name, path: relative, size, mime, mtime, existing: !missing, ignored, previous });
+    const date = sourceTimeline({ originalPath:relative, mtime, createdAt:new Date().toISOString(), capturedAt:metadata?.capturedAt, embeddedSource:metadata?.source });
+    return json(res, 200, { hash, name, path:relative, size, mime, mtime, date, existing:!missing, ignored, previous });
   } finally {
     await rm(temp, { force: true }).catch(() => {});
   }

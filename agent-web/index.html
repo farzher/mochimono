@@ -5,11 +5,6 @@
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <meta name="theme-color" content="#121016">
   <title>Mochimono</title>
-  <script>
-    if (!localStorage.getItem('mochimono:client-tab') && !new URL(location.href).searchParams.has('file')) {
-      localStorage.setItem('mochimono:client-tab', 'storage');
-    }
-  </script>
   <link rel="stylesheet" href="/style.css">
   <link rel="stylesheet" href="/client-shell.css">
   <link rel="stylesheet" href="/files/design.css">
@@ -20,13 +15,11 @@
     <div class="app-brand"><span class="mini" aria-hidden="true"></span><h1>Mochimono</h1></div>
     <nav class="client-primary-nav" aria-label="Mochimono"><button data-library-home>Library</button><button data-client-tab="storage">Backup</button></nav>
     <div class="client-head-actions">
-      <div id="serverStorage" class="client-storage" hidden title="Cloud storage">
-        <span id="serverStorageText"></span>
-        <i><b id="serverStorageBar"></b></i>
-      </div>
+      <button type="button" class="primary client-add-folders" id="clientAddFolders" aria-label="Add folders"><span aria-hidden="true">+</span> <span>Add folders</span></button>
       <details class="client-menu">
         <summary aria-label="Settings and account" title="Settings and account"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="m8 3 .5-1h3l.5 1 .5 1.5 1.5.8 1.6-.3 1.5 2.6-1.1 1.2v1.8l1.1 1.2-1.5 2.6-1.6-.3-1.5.8-.5 1.5-.5 1h-3l-.5-1-.5-1.5-1.5-.8-1.6.3-1.5-2.6 1.1-1.2V8.8L3.4 7.6l1.5-2.6 1.6.3 1.5-.8Z"/><circle cx="10" cy="9.7" r="2.7"/></svg></summary>
         <div class="client-menu-popover">
+          <div id="serverStorage" class="client-storage" hidden title="Cloud storage"><span id="serverStorageText"></span><i><b id="serverStorageBar"></b></i></div>
           <button id="deviceButton" class="device-button"><span class="menu-label">Settings</span><span id="deviceLabel"></span></button>
           <button id="clientConnect" class="client-logout" hidden>Connect Cloud</button>
           <button id="clientLogout" class="client-logout" hidden>Log out</button>

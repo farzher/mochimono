@@ -2,7 +2,7 @@ import ai from './ai-engine.js';
 
 const viewerMenu = document.querySelector('#viewer-menu > div');
 const viewerOpen = document.querySelector('#viewer-open');
-const viewerInfoButton = document.querySelector('#viewer-info-button');
+const viewerInfoButton = viewerMenu?.querySelector('#viewer-info-button');
 const HASH_RE = /^[a-f0-9]{64}$/;
 const AI_DB = 'mochimono-ai';
 const AI_DB_VERSION = 2;

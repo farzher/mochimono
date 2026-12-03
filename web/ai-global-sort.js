@@ -420,6 +420,7 @@ function scheduleActivate(delay = 0, resetScroll = false) {
 
 function currentViewerHash() { return viewerOpen?.getAttribute('href')?.match(/\/api\/objects\/([a-f0-9]{64})/)?.[1] || ''; }
 function navigateViewer(step) {
+  if (document.documentElement.dataset.exactFolder) return false;
   if (!active || viewer?.hidden !== false) return false;
   const index = ordered.indexOf(currentViewerHash());
   const hash = ordered[index + step];

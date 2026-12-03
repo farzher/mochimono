@@ -7,11 +7,13 @@ const GRID_FOLDERS_KEY = 'mochimono-grid-folders';
 let restoring = false;
 let restoreComplete = false;
 let pendingHistoryMode = '';
-let gridFoldersEnabled = localStorage.getItem(GRID_FOLDERS_KEY) !== '0';
+const CLIENT = document.documentElement.classList.contains('client-library');
+let gridFoldersEnabled = (localStorage.getItem(GRID_FOLDERS_KEY) ?? (CLIENT ? '0' : '1')) !== '0';
 
 const library = () => window.mochimonoLibrary;
 const currentView = () => views.querySelector('[data-view].active')?.dataset.view || 'grid';
 const treeView = () => currentView() === 'folders';
+const exactView = () => new URL(location.href).searchParams.has('inFolder');
 const state = () => library()?.folderState?.() || { importId: '', path: '', sourceName: '' };
 
 function escapeHtml(value) {
@@ -29,7 +31,7 @@ function formatBytes(bytes) {
 function syncUrl(mode = 'replace') {
   // source/path belong to Grid's source-folder browser. The merged Folders view
   // exclusively owns view=folders + tree= and must never be rewritten here.
-  if (treeView() || restoring) return;
+  if (treeView() || exactView() || restoring) return;
   const folder = state();
   const url = new URL(location.href);
   url.searchParams.delete('tree');
@@ -78,7 +80,7 @@ function refresh() {
   gridFolderToggle.hidden = !grid;
   gridFolderToggle.classList.toggle('active', gridFoldersEnabled);
   gridFolderToggle.setAttribute('aria-pressed', String(gridFoldersEnabled));
-  if (!grid || !gridFoldersEnabled || restoring) return renderStrip('', '');
+  if (!grid || !gridFoldersEnabled || restoring || exactView()) return renderStrip('', '');
 
   const folder = state();
   if (!folder.importId) return renderStrip('Sources', sourceCards(library()?.sources?.() || []));
@@ -97,6 +99,7 @@ async function openFolder(importId, path = '') {
 }
 
 async function restoreFolder(force = false) {
+  if (exactView()) return;
   if (treeView()) {
     restoreComplete = true;
     return;

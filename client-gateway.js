@@ -37,7 +37,7 @@ async function serveLibrary(res, pathname) {
     let html = await readFile(join(WEB_DIR, 'index.html'), 'utf8');
     html = html
       .replace(/(href|src)="\/(?!api\/)/g, '$1="/files/')
-      .replace('</head>', `<script>document.documentElement.classList.add('client-library')</script><style>
+      .replace('</head>', `<script>document.documentElement.classList.add('client-library')</script><link rel="stylesheet" href="/files/agent-library.css"><style>
         html.client-library .topbar,html.client-library .protection,html.client-library #login{display:none!important}
         html.client-library .shell{padding-top:64px!important;max-width:none!important}
         html.client-library body{min-height:100vh}

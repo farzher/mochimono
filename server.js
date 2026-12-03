@@ -12,6 +12,7 @@ import { handleThumbnails, cleanupThumbnail } from './thumbnail-server.js';
 import { handleCollections } from './collections-server.js';
 import { handleBackupPolicy, getDrive } from './backup-policy-server.js';
 import { handleMetadata } from './metadata-server.js';
+import { sourceTimeline } from './lib/local-date.js';
 import { handleIntegrity } from './integrity-server.js';
 import { handleCompressionServer } from './compression-server.js';
 import { handleRepresentationPolicyServer } from './representation-policy-server.js';
@@ -201,17 +202,19 @@ async function handleCoreApi(req, res, url) {
     `).all(prefixLength, source.sourceName, prefixLength, prefix);
     const files = db.prepare(`
       SELECT o.hash, o.size, o.mime, o.created_at AS createdAt,
-             MIN(s.filename) AS filename, MIN(s.original_path) AS originalPath, MAX(s.mtime) AS mtime,
+             MIN(s.filename) AS filename, MIN(s.original_path) AS originalPath, MIN(s.mtime) AS mtime,
+             mm.captured_at AS capturedAt, mm.source AS embeddedSource,
              EXISTS (SELECT 1 FROM reviewed_hashes rh WHERE rh.hash = o.hash) AS reviewed,
              (SELECT COUNT(*) FROM replicas r WHERE r.object_hash = o.hash) AS backupCount
       FROM sources s JOIN objects o ON o.hash = s.object_hash
+      LEFT JOIN media_metadata mm ON mm.object_hash = o.hash
       WHERE s.import_id IN (SELECT id FROM imports WHERE source_name = ?) AND o.state = 'active'
         AND substr(s.original_path, 1, ?) = ?
         AND instr(substr(s.original_path, ? + 1), '/') = 0
       GROUP BY o.hash, s.original_path
       ORDER BY lower(filename), filename
     `).all(source.sourceName, prefixLength, prefix, prefixLength);
-    return json(res, 200, { source, path, folders, files });
+    return json(res, 200, { source, path, folders, files:files.map(row => ({ ...row, ...sourceTimeline(row) })) });
   }
 
   const objectMatch = /^\/api\/objects\/([a-f0-9]{64})$/.exec(url.pathname);
@@ -302,12 +305,13 @@ async function handleCoreApi(req, res, url) {
       SELECT o.hash, o.size, o.mime, o.created_at AS createdAt,
              COALESCE(MIN(s.filename), o.hash) AS filename,
              COALESCE(MIN(s.original_path), '') AS originalPath,
-             COALESCE(MAX(s.mtime), o.created_at) AS fileDate,
+             COALESCE(mm.captured_at, MIN(s.mtime), o.created_at) AS fileDate,
              COUNT(s.id) AS referencesCount,
              EXISTS (SELECT 1 FROM reviewed_hashes rh WHERE rh.hash = o.hash) AS reviewed,
              (SELECT COUNT(*) FROM replicas r WHERE r.object_hash = o.hash) AS backupCount
       FROM objects o
       LEFT JOIN sources s ON s.object_hash = o.hash
+      LEFT JOIN media_metadata mm ON mm.object_hash = o.hash
       WHERE o.state = 'active' AND ${filter.sql} AND ${reviewSql(review, 'o')}
         AND (? != 'missing' OR NOT EXISTS (SELECT 1 FROM replicas rb WHERE rb.object_hash = o.hash))
         AND (? = 0 OR EXISTS (
