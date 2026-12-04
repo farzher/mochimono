@@ -1,4 +1,4 @@
-const TRANSFORMERS_URL = 'https://cdn.jsdelivr.net/npm/@huggingface/transformers@4.2.0';
+import { TRANSFORMERS_URL, SIGLIP_MODEL, DINO_MODEL } from './ai-models.js';
 const DB_NAME = 'mochimono-ai';
 const DB_VERSION = 2;
 const EMBEDDINGS = 'embeddings';
@@ -12,8 +12,8 @@ const MIN_SEMANTIC_MARGIN = .012;
 const MAX_CLASSIFY_MATCHES = 10000;
 
 const MODELS = {
-  siglip2:{ id:'onnx-community/siglip2-base-patch16-224-ONNX', label:'SigLIP 2 Base', indexVersion:'siglip2-base-224-v2' },
-  dinov3:{ id:'onnx-community/dinov3-vitb16-pretrain-lvd1689m-ONNX', label:'DINOv3 ViT-B', indexVersion:'dinov3-vitb16-v2' }
+  siglip2:SIGLIP_MODEL,
+  dinov3:DINO_MODEL
 };
 
 const GROUP_PROMPTS = [
@@ -34,7 +34,7 @@ let dbPromise = null;
 let hfPromise = null;
 let siglipPromise = null;
 let dinoPromise = null;
-let siglipAnchorImageInputs = null;
+let siglipDummyImageInputs = null;
 
 const absoluteUrl = path => new URL(path, self.location.origin).href;
 const thumbUrl = hash => absoluteUrl(`/api/thumbs/${hash}?v=${THUMB_VERSION}`);
@@ -603,16 +603,18 @@ async function ensureEmbeddings(id, model, media) {
   };
 }
 
-async function siglipTextVectors(id, texts, anchorHash) {
+async function siglipTextVectors(id, texts) {
   const runtime = await loadSiglip(id);
   aborted(id);
-  if (!siglipAnchorImageInputs || siglipAnchorImageInputs.hash !== anchorHash) {
-    const image = await runtime.RawImage.read(thumbUrl(anchorHash));
-    siglipAnchorImageInputs = { hash:anchorHash, inputs:await runtime.processor(image) };
+  if (!siglipDummyImageInputs) {
+    // The joint ONNX graph requires an image input even when we only read text embeddings.
+    const size = 384;
+    const image = new runtime.RawImage(new Uint8Array(size * size * 3), size, size, 3);
+    siglipDummyImageInputs = await runtime.processor(image);
   }
   const textInputs = runtime.tokenizer(texts.map(String), { padding:'max_length', truncation:true, max_length:64 });
   aborted(id);
-  const output = await runtime.model({ ...textInputs, ...siglipAnchorImageInputs.inputs });
+  const output = await runtime.model({ ...textInputs, ...siglipDummyImageInputs });
   return { vectors:tensorBatchVectors(output.text_embeds || output.text_model_output?.pooler_output, texts.length), backend:runtime.backend };
 }
 
@@ -999,10 +1001,9 @@ async function semanticSearch(id, media, query, limit = 80) {
   if (!text) return [];
   const indexResult = await ensureEmbeddings(id, 'siglip2', media);
   aborted(id);
-  const anchor = media.find(file => /^[a-f0-9]{64}$/.test(String(file?.hash || '')));
-  if (!anchor) return [];
+  if (!indexResult.indexed) return [];
   progress(id, 'query', 0, 1, 'Encoding semantic search…', indexResult.runtime);
-  const queryEncoding = await siglipTextVectors(id, [text, SEMANTIC_NEUTRAL_PROMPT], anchor.hash);
+  const queryEncoding = await siglipTextVectors(id, [text, SEMANTIC_NEUTRAL_PROMPT]);
   const [queryVectorFloat, neutralVectorFloat] = queryEncoding.vectors;
   const queryVector = quantize(queryVectorFloat);
   const neutralVector = quantize(neutralVectorFloat);
@@ -1029,10 +1030,9 @@ async function semanticSearch(id, media, query, limit = 80) {
 async function autoGroups(id, media, limitPerGroup = 120) {
   const indexResult = await ensureEmbeddings(id, 'siglip2', media);
   aborted(id);
-  const anchor = media.find(file => /^[a-f0-9]{64}$/.test(String(file?.hash || '')));
-  if (!anchor) return [];
+  if (!indexResult.indexed) return [];
   progress(id, 'groups', 0, GROUP_PROMPTS.length, 'Encoding group concepts…', indexResult.runtime);
-  const groupEncoding = await siglipTextVectors(id, GROUP_PROMPTS.map(item => item[1]), anchor.hash);
+  const groupEncoding = await siglipTextVectors(id, GROUP_PROMPTS.map(item => item[1]));
   const textVectors = groupEncoding.vectors.map(quantize);
   const groupRuntime = { ...indexResult.runtime, backend:groupEncoding.backend };
   progress(id, 'groups', 1, GROUP_PROMPTS.length, `Group concepts ready · ${groupEncoding.backend === 'webgpu' ? 'WebGPU' : 'WASM CPU'}`, groupRuntime);

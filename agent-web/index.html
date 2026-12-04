@@ -33,20 +33,13 @@
   </main>
 
   <main id="storagePane" class="dashboard" hidden>
-    <section class="dashboard-section storage-folders-section">
-      <h2 class="storage-visually-hidden">Folders</h2>
-      <div id="folderAdd" class="folder-add" hidden aria-hidden="true">
-        <div class="folder-path-row">
-          <input id="importPath" placeholder="Folder or drive">
-          <button id="chooseImport" class="secondary">Choose</button>
-        </div>
-        <div class="folder-mode-options">
-          <button id="startBrowse" class="folder-mode-option" title="Local"><strong>Local</strong><span>Keep files where they are</span></button>
-          <button id="startImport" class="folder-mode-option protect" title="Cloud"><strong>Cloud</strong><span>Local + Cloud</span></button>
-        </div>
+    <section class="dashboard-section storage-folders-section" aria-labelledby="sourceFoldersTitle">
+      <div class="storage-section-heading">
+        <h2 id="sourceFoldersTitle">Source folders</h2>
+        <div class="backup-head-actions"><button type="button" class="action-link" id="showIgnoredFolders">Ignored folders</button><button type="button" class="secondary" id="showFolderAdd"><span aria-hidden="true">+</span> Add folders</button></div>
       </div>
-      <div id="folders" class="item-list"><div class="muted">Loading…</div></div>
-      <button id="showFolderAdd" class="storage-add-card storage-add-folder" title="Add folder"><span class="storage-add-visual" aria-hidden="true"><svg viewBox="0 0 20 20"><path d="M10 4v12M4 10h12"/></svg></span><span class="storage-add-copy">Add folder</span></button>
+      <div id="folders" class="item-list"><p class="muted">Loading folders…</p></div>
+      <div class="source-empty"><strong>No source folders yet</strong><p>Add a folder or drop it here. Your files stay where they are.</p></div>
     </section>
 
     <section id="activityCard" class="background-work" hidden><div id="activity"></div></section>

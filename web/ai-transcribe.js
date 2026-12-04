@@ -1,3 +1,5 @@
+import { TRANSFORMERS_URL } from './ai-models.js';
+
 const dialog = document.querySelector('.ai-lab-dialog');
 const target = dialog?.querySelector('.ai-target');
 const targetName = dialog?.querySelector('[data-ai-target-name]');
@@ -8,9 +10,8 @@ const progressWrap = dialog?.querySelector('.ai-lab-progress');
 const progressBar = progressWrap?.querySelector('i');
 
 if (dialog && target && targetName && targetHash && main) {
-  const MODEL = 'onnx-community/whisper-large-v3-turbo';
-  const CACHE_KIND = 'whisper-large-v3-turbo-transcript-v1';
-  const TRANSFORMERS_URL = 'https://cdn.jsdelivr.net/npm/@huggingface/transformers@4.2.0';
+  const MODEL = 'onnx-community/whisper-large-v3-ONNX';
+  const CACHE_KIND = 'whisper-large-v3-transcript-v1';
   const DB_VERSION = 2;
   const AUDIO = new Set(['mp3','wav','flac','m4a','aac','ogg','oga','opus','wma','aiff','aif','alac']);
   const VIDEO = new Set(['mp4','m4v','mov','mkv','webm','avi','mpg','mpeg','m2v','mts','m2ts','3gp']);
@@ -24,13 +25,13 @@ if (dialog && target && targetName && targetHash && main) {
   button.className = 'ai-lab-button';
   button.dataset.aiTranscribe = '';
   button.textContent = 'Transcribe';
-  button.title = 'Transcribe speech locally with Whisper Large v3 Turbo';
+  button.title = 'Transcribe speech locally with Whisper Large v3';
   target.append(button);
 
   const section = document.createElement('section');
   section.className = 'ai-lab-section';
   section.hidden = true;
-  section.innerHTML = '<div class="ai-lab-section-head"><strong>Transcript</strong><span>Whisper Large v3 Turbo · local WebGPU</span></div><div class="ai-text-output" data-ai-transcript></div>';
+  section.innerHTML = '<div class="ai-lab-section-head"><strong>Transcript</strong><span>Whisper Large v3 · local</span></div><div class="ai-text-output" data-ai-transcript></div>';
   const descriptionSection = main.querySelector('[data-ai-description-section]');
   descriptionSection?.after(section) || main.append(section);
   const output = section.querySelector('[data-ai-transcript]');
@@ -117,10 +118,10 @@ if (dialog && target && targetName && targetHash && main) {
         try {
           return await pipeline('automatic-speech-recognition', MODEL, { device:'webgpu', dtype:'q4f16', progress_callback:modelProgress });
         } catch (error) {
-          if (status) status.textContent = 'Whisper WebGPU failed · trying compact WASM fallback';
+          if (status) status.textContent = 'Whisper WebGPU failed · using WASM CPU';
         }
       }
-      return pipeline('automatic-speech-recognition', 'Xenova/whisper-small', { device:'wasm', dtype:'q8', progress_callback:modelProgress });
+      return pipeline('automatic-speech-recognition', MODEL, { device:'wasm', dtype:'q4', progress_callback:modelProgress });
     })().catch(error => { pipelinePromise = null; throw error; });
     return pipelinePromise;
   }
@@ -141,7 +142,7 @@ if (dialog && target && targetName && targetHash && main) {
         if (status) status.textContent = 'Cached transcript';
         return;
       }
-      output.textContent = 'Loading Whisper Large v3 Turbo…';
+      output.textContent = 'Loading Whisper Large v3…';
       if (progressWrap) progressWrap.hidden = false;
       const pipe = await transcriber();
       if (mine !== generation) return;

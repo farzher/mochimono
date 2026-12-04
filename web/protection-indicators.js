@@ -9,10 +9,14 @@ function decorateItem(item) {
   if (!hash) return;
   item.querySelector(':scope > .protection-badge')?.remove();
   item.classList.remove('protection-decorated');
-  if (!Object.hasOwn(item.dataset, 'protectionBaseTitle')) item.dataset.protectionBaseTitle = item.title || '';
-  item.title = item.dataset.protectionBaseTitle || '';
-  if (!damaged.has(hash)) return;
-  item.title = [item.title, 'Mochimono copy damaged'].filter(Boolean).join(' · ');
+  const needsRepair = damaged.has(hash);
+  if (item.matches('.stable-grid-row > .media-card')) {
+    item.setAttribute('aria-label', [item.dataset.filename, needsRepair && 'Mochimono copy damaged'].filter(Boolean).join(' · '));
+  } else {
+    if (!Object.hasOwn(item.dataset, 'protectionBaseTitle')) item.dataset.protectionBaseTitle = item.title || '';
+    item.title = [item.dataset.protectionBaseTitle, needsRepair && 'Mochimono copy damaged'].filter(Boolean).join(' · ');
+  }
+  if (!needsRepair) return;
   const badge = document.createElement('span');
   badge.className = 'protection-badge danger';
   badge.textContent = 'Repair needed';

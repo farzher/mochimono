@@ -1,4 +1,5 @@
-const TRANSFORMERS_URL = 'https://cdn.jsdelivr.net/npm/@huggingface/transformers@4.2.0';
+import { TRANSFORMERS_URL } from './ai-models.js';
+
 const MODEL_ID = 'onnx-community/nsfw_image_detection-ONNX';
 const MODEL_VERSION = 'falconsai-nsfw-v1';
 const THUMB_VERSION = 3;

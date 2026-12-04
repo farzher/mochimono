@@ -1,4 +1,5 @@
 import { browseFolder, chooseFolder, sourceFolders } from './exact-folder.js';
+import { ignoreFromFile } from './source-ignore.js';
 
 const CLIENT = document.documentElement.classList.contains('client-library');
 const viewer = document.querySelector('#viewer');
@@ -44,6 +45,8 @@ function dateLabel(source) {
     'xmp.CreateDate': 'Created',
     'video.creationdate': 'Recorded',
     'video.creation_time': 'Created',
+    filename: 'Date from filename',
+    'folder.date': 'Date from folder',
     'filesystem.created': 'Created',
     'filesystem.mtime': 'Modified',
     imported: 'Added'
@@ -141,6 +144,7 @@ function renderPanel(data, local, groups) {
     <section class="viewer-info-section viewer-origins">
       <h3>Source</h3>
       ${renderSources()}
+      <div class="viewer-ignore-actions"><button class="viewer-source-browse" type="button" data-info-ignore="file">Ignore file…</button>${folders.some(folder => folder.kind !== 'recorded') ? '<button class="viewer-source-browse" type="button" data-info-ignore="folder">Ignore containing folder…</button>' : ''}</div>
     </section>
     <section class="viewer-info-section" data-copy-section>
       <h3>Copies</h3>
@@ -272,6 +276,15 @@ viewerContext?.addEventListener('click', event => {
 
 panel?.addEventListener('click', event => {
   if (event.target.closest('[data-info-close]')) return close();
+  const ignore = event.target.closest('[data-info-ignore]');
+  if (ignore) {
+    const hash = currentHash();
+    const rect = ignore.getBoundingClientRect();
+    void ignoreFromFile(hash,ignore.dataset.infoIgnore === 'folder',{x:rect.left,y:rect.bottom},() => {
+      if (currentHash() === hash) document.querySelector('#viewer-close')?.click();
+    }).catch(error => alert(error.message));
+    return;
+  }
   const source = event.target.closest('[data-browse-source]');
   if (source) {
     const folder = folders[Number(source.dataset.browseSource)];

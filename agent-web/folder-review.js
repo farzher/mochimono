@@ -13,7 +13,6 @@ export async function backupRequest(path, options = {}) {
 }
 export function sourcesChanged() {
   window.dispatchEvent(new CustomEvent('mochimono:sources-changed'));
-  document.querySelector('#folders')?.dispatchEvent(new MouseEvent('click',{bubbles:true}));
 }
 export async function setFolderGoal(path, scope, goal) {
   const state = await backupRequest('/api/state');
@@ -30,12 +29,13 @@ export async function setFolderGoal(path, scope, goal) {
 
 const dialog = document.createElement('dialog');
 dialog.className = 'folder-review-dialog';
-dialog.innerHTML = `<div class="dialog-head"><h3>Review folders</h3><button class="icon" data-review-close aria-label="Close">×</button></div>
-  <div data-review-list></div><p class="backup-note" data-review-total></p>
-  <div class="backup-error" role="status" data-review-error></div>
-  <div class="dialog-actions"><button class="secondary" data-review-close>Cancel</button><div class="spacer"></div><button class="primary" data-review-start disabled>Apply</button></div>`;
+dialog.setAttribute('aria-labelledby', 'folderReviewTitle');
+dialog.innerHTML = `<div class="dialog-head"><div><h3 id="folderReviewTitle"></h3><p class="picker-subtitle">Originals stay in their folders.</p></div><button class="icon" data-review-close aria-label="Close">×</button></div>
+  <div data-review-list></div>
+  <div class="folder-review-footer"><p class="backup-note" data-review-total></p><div class="backup-error" role="status" data-review-error></div>
+  <div class="dialog-actions"><button class="secondary" data-review-close data-review-back>Cancel</button><div class="spacer"></div><button class="primary" data-review-start disabled></button></div></div>`;
 document.body.append(dialog);
-let items = [], generation = 0, saving = false, cloudConnected = false;
+let items = [], generation = 0, saving = false, cloudConnected = false, onApplied;
 const list = dialog.querySelector('[data-review-list]');
 const start = dialog.querySelector('[data-review-start]');
 const error = dialog.querySelector('[data-review-error]');
@@ -43,35 +43,39 @@ const error = dialog.querySelector('[data-review-error]');
 function totals() {
   let upload = 0, omitted = 0, backups = 0, unknown = false;
   for (const item of items) {
-    if (!item.estimate || item.estimate.truncated || item.estimate.unreadable) unknown = true;
-    const estimate = item.estimate;
-    if (!estimate || item.goal === 'browse') continue;
+    if (item.goal === 'browse') continue;
     backups++;
+    const estimate = item.estimate;
+    if (!estimate || estimate.truncated || estimate.unreadable) unknown = true;
+    if (!estimate) continue;
     const media = (estimate.kinds.image.bytes || 0) + (estimate.kinds.video.bytes || 0);
     upload += item.scope === 'media' ? media : estimate.bytes;
     if (item.scope === 'media') omitted += estimate.files - estimate.kinds.image.files - estimate.kinds.video.files;
   }
-  dialog.querySelector('[data-review-total]').textContent = backups
-    ? `${unknown ? 'Upload estimate incomplete · measured' : 'Upload: up to'} ${bytes(upload)} before deduplication.${omitted ? ` ${omitted.toLocaleString()} non-media files won’t be backed up.` : ''}${cloudConnected ? '' : ' Uploads wait until Cloud is connected.'}`
-    : 'Browse only · no automatic upload';
-  start.textContent = saving ? 'Applying…' : backups ? 'Start backup' : 'Add for browsing';
-  start.disabled = saving || items.some(item => !item.estimate && !item.error) || items.some(item => item.error && item.goal !== 'browse');
+  const scanning = items.some(item => item.goal !== 'browse' && !item.estimate && !item.error);
+  dialog.querySelector('[data-review-total]').textContent = !backups ? 'No automatic backup' : scanning ? 'Estimating upload…' :
+    `${unknown ? 'Incomplete estimate · measured' : 'Upload: up to'} ${bytes(upload)} before deduplication.${omitted ? ` ${omitted.toLocaleString()} other files won’t be backed up.` : ''}${cloudConnected ? '' : ' Uploads wait until Cloud is connected.'}`;
+  start.textContent = saving ? 'Saving…' : backups ? 'Start backup' : 'Add to library';
+  start.disabled = saving || !items.length || scanning || items.some(item => item.error && item.goal !== 'browse');
 }
 function renderItem(item) {
   const row = list.querySelector(`[data-review-index="${items.indexOf(item)}"]`);
   const detail = row.querySelector('[data-review-detail]');
   const estimate = item.estimate;
   detail.textContent = item.error || (!estimate ? 'Scanning locally…' : `${estimate.truncated ? 'At least ' : ''}${estimate.files.toLocaleString()} ${estimate.files === 1 ? 'file' : 'files'} · ${bytes(estimate.bytes)}${estimate.unreadable ? ` · ${estimate.unreadable} unreadable areas` : ''}${estimate.excluded ? ` · ${estimate.excluded} excluded paths` : ''}`);
-  if (estimate) row.querySelector('[data-review-kinds]').textContent = [['image','Photos'],['video','Videos'],['document','Documents'],['other','Other']].map(([kind,label]) => `${label} ${estimate.kinds[kind].files.toLocaleString()}`).join(' · ');
   row.querySelector('[data-review-detail]').classList.toggle('backup-error', Boolean(item.error || estimate?.unreadable || estimate?.truncated));
   totals();
 }
-export async function reviewFolders(paths, { goal, scope } = {}) {
-  if (saving) return;
+export async function reviewFolders(paths, { goal, scope, onApplied:complete, back = false } = {}) {
+  if (saving || !paths.length) return;
   const mine = ++generation;
+  onApplied = complete;
+  items = [];
+  dialog.querySelector('h3').textContent = back ? (paths.length === 1 ? 'Review folder' : `Review ${paths.length} folders`) : 'Review backup';
+  dialog.querySelector('[data-review-back]').textContent = back ? 'Back' : 'Cancel';
   error.textContent = '';
   list.innerHTML='<p class="backup-note">Checking folder settings…</p>';
-  start.disabled=true;
+  totals();
   if(!dialog.open)dialog.showModal();
   let state, rules=[];
   const key=value=>String(value).replace(/[\\/]+$/,'').toLowerCase();
@@ -79,7 +83,7 @@ export async function reviewFolders(paths, { goal, scope } = {}) {
   try {
     state=await backupRequest('/api/state');
     if(goal===undefined&&(state.settings?.folders || []).some(folder=>selectedPaths.has(key(folder.path))&&folder.protected!==false&&folder.importId&&!folder.protectionLevel)) rules=(await backupRequest('/api/protection/rules')).rules || [];
-  }catch(failure){error.textContent=failure.message;return;}
+  }catch(failure){if(mine===generation)error.textContent=failure.message;return;}
   if(mine!==generation||!dialog.open)return;
   cloudConnected = Boolean(state.settings?.hasToken);
   items = [...new Set(paths)].map(path => {
@@ -89,15 +93,14 @@ export async function reviewFolders(paths, { goal, scope } = {}) {
     return {path,goal:goal ?? inherited,scope:scope ?? existing?.scope ?? 'all',wasProtected:Boolean(existing&&existing.protected!==false)};
   });
   list.innerHTML = items.map((item,index) => `<section class="folder-review-row" data-review-index="${index}"><strong>${esc(item.path.split(/[\\/]/).filter(Boolean).at(-1) || item.path)}</strong><div class="folder-review-path" title="${esc(item.path)}">${esc(item.path)}</div>
-    <p data-review-detail>Scanning locally…</p><small data-review-kinds></small>
-    <div class="backup-fields"><label>Goal<select data-review-goal><option value="browse">Browse only · not backed up</option><option value="normal">Back up · 2 Originals</option><option value="important">Important · 3 Originals + off-site</option>${item.goal==='disposable'?'<option value="disposable">One copy · no redundancy</option>':''}</select></label>
-    <label>Files to include<select data-review-scope><option value="all">All files</option><option value="media">Photos & videos only</option></select></label></div></section>`).join('');
+    <p data-review-detail>Scanning locally…</p>
+    <div class="backup-fields"><label>Backup plan<select data-review-goal><option value="browse">Library only · no backup</option><option value="normal">Back up · 2 original copies</option><option value="important">Important · 3 copies, one off-site</option>${item.goal==='disposable'?'<option value="disposable">One copy · no redundancy</option>':''}</select></label>
+    <label>Include<select data-review-scope><option value="all">All files</option><option value="media">Photos & videos only</option></select></label></div></section>`).join('');
   for (const [index,item] of items.entries()) {
     const row = list.children[index];
     row.querySelector('[data-review-goal]').value = item.goal;
     row.querySelector('[data-review-scope]').value = item.scope;
   }
-  if (!dialog.open) dialog.showModal();
   totals();
   for (const item of items) {
     if (mine !== generation || !dialog.open) return;
@@ -131,6 +134,14 @@ start.onclick = async () => {
     for (const item of items) { if (!item.applied) { await setFolderGoal(item.path,item.scope,item.goal); item.applied = true; } }
     document.querySelector('#filesFrame')?.contentWindow?.mochimonoClientBridge?.followLocalIndex?.(items.map(item => item.path));
     dialog.close();
+    onApplied?.();
+    if (onApplied) {
+      const toast = document.querySelector('#toast');
+      toast.textContent = items.some(item => item.goal !== 'browse') ? 'Backup scheduled' : items.length === 1 ? 'Folder added to library' : 'Folders added to library';
+      toast.classList.add('show');
+      clearTimeout(toast.timer);
+      toast.timer = setTimeout(() => toast.classList.remove('show'), 3500);
+    }
   } catch (failure) { error.textContent = failure.message; }
   finally { saving = false; dialog.querySelectorAll('select').forEach(select => select.disabled = false); totals(); sourcesChanged(); }
 };

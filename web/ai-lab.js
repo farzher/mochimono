@@ -81,16 +81,16 @@ if (commandbar && files) {
         <section class="ai-lab-section" data-ai-compare-section hidden>
           <div class="ai-lab-section-head"><strong>AI similarity comparison</strong><span>DINOv3 emphasizes visual representation · SigLIP 2 adds semantics</span></div>
           <div class="ai-compare">
-            <div class="ai-compare-column"><strong>DINOv3</strong><div class="ai-lab-results" data-ai-dino-results></div></div>
-            <div class="ai-compare-column"><strong>SigLIP 2</strong><div class="ai-lab-results" data-ai-siglip-results></div></div>
+            <div class="ai-compare-column"><strong>DINOv3 ViT-L</strong><div class="ai-lab-results" data-ai-dino-results></div></div>
+            <div class="ai-compare-column"><strong>SigLIP 2 Base 384</strong><div class="ai-lab-results" data-ai-siglip-results></div></div>
           </div>
         </section>
         <section class="ai-lab-section" data-ai-description-section hidden>
-          <div class="ai-lab-section-head"><strong>AI description</strong><span>Qwen3-VL 2B · cached per content hash</span></div>
+          <div class="ai-lab-section-head"><strong>AI description</strong><span>LFM3-VL 2B · cached per content hash</span></div>
           <div class="ai-text-output" data-ai-description></div>
         </section>
         <section class="ai-lab-section" data-ai-mask-section hidden>
-          <div class="ai-lab-section-head"><strong>Subject mask</strong><span>SAM · useful foundation for importance-aware compression</span></div>
+          <div class="ai-lab-section-head"><strong>Subject mask</strong><span>SAM 3 Tracker</span></div>
           <div class="ai-mask-preview"><canvas data-ai-mask-canvas></canvas><div class="ai-text-output" data-ai-mask-copy></div>
         </section>
         <section class="ai-lab-section" data-ai-groups-section hidden>
@@ -259,7 +259,7 @@ if (commandbar && files) {
     const signal = begin();
     empty.hidden = true;
     descriptionSection.hidden = false;
-    descriptionNode.textContent = 'Loading Qwen3-VL and reading the file…';
+    descriptionNode.textContent = 'Loading LFM3-VL and reading the file…';
     try {
       const text = await ai.describe(targetHash, '', { signal, onProgress });
       descriptionNode.textContent = text;
@@ -299,7 +299,7 @@ if (commandbar && files) {
     const signal = begin();
     empty.hidden = true;
     maskSection.hidden = false;
-    maskCopy.textContent = 'Loading SAM and finding subject masks…';
+    maskCopy.textContent = 'Loading SAM 3 and finding subject masks…';
     try {
       const masks = await ai.masks(targetHash, { signal, onProgress });
       if (!masks?.length) throw new Error('SAM did not return a usable mask for this file.');

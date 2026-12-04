@@ -1,6 +1,6 @@
 import { db, json, catalogVersion, readJson } from './lib/server-context.js';
 import { handleSourceScopeServer } from './source-scope-server.js';
-import { sourceTimeline } from './lib/local-date.js';
+import { sourceTimeline } from './web/local-date.js';
 
 let cachedVersion = '';
 let cachedNodes = null;
@@ -117,15 +117,27 @@ function freshTree() {
 function folderTree(url) {
   const parts = cleanParts(url.searchParams.get('path'));
   const path = keyFor(parts);
-  const current = freshTree().get(path);
+  const nodes = freshTree();
+  const current = nodes.get(path);
   if (!current) return { path, folders:[], files:[] };
   const device = url.searchParams.get('device');
   const folders = [...current.folders.values()]
     .map(({ name, path, references, devices }) => ({ name, path, references:device == null ? references : devices.get(device) || 0 }))
     .filter(folder => folder.references)
     .sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric:true, sensitivity:'base' }));
-  const files = device == null ? current.files : current.files.filter(file => file.deviceName === device);
-  return { path, folders, files };
+  let files = current.files;
+  if (url.searchParams.get('recursive') === '1') {
+    files = [];
+    const pending = [current];
+    while (pending.length) {
+      const node = pending.pop();
+      for (const file of node.files) files.push(file);
+      for (const child of node.folders.values()) {
+        if (device == null || child.devices.has(device)) pending.push(nodes.get(child.path));
+      }
+    }
+  }
+  return { path, folders, files:device == null ? files : files.filter(file => file.deviceName === device) };
 }
 
 function importRoots() {

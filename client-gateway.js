@@ -85,9 +85,10 @@ function streamLocalCatalogEvents(req, res) {
   });
   res.write('retry: 5000\n\n');
   let closed = false;
-  const unsubscribe = subscribeLocalCatalogChanges(payload => {
+  const unsubscribe = subscribeLocalCatalogChanges(({ files, reset, previews }) => {
     if (closed || res.destroyed || res.writableEnded) return;
-    res.write(`event: catalog\ndata: ${JSON.stringify(payload)}\n\n`);
+    if (files.length || reset) res.write(`event: catalog\ndata: ${JSON.stringify({ files, reset })}\n\n`);
+    if (previews.length) res.write(`event: previews\ndata: ${JSON.stringify(previews)}\n\n`);
   });
   const close = () => {
     if (closed) return;

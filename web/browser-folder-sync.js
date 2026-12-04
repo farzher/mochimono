@@ -1,3 +1,5 @@
+import { localDisplayDate, timelineFields } from './local-date.js';
+
 const DB_NAME = 'mochimono-browser-folders';
 const DB_VERSION = 1;
 const SOURCES = 'sources';
@@ -206,6 +208,12 @@ async function replaceManifest(id, rows) {
     tx.onerror = () => { db.close(); reject(tx.error); };
     tx.onabort = () => { db.close(); reject(tx.error || new Error('Could not save browser folder manifest')); };
   });
+  const paths = new Map(rows.map(row => [row.path,row.hash]));
+  for (const [hash,entries] of fileLocations) {
+    const live = entries.filter(entry => entry.source.id !== id || paths.get(entry.row.path) === hash);
+    if (!live.length) fileLocations.delete(hash);
+    else if (live.length !== entries.length) fileLocations.set(hash,live);
+  }
 }
 
 async function permission(handle, ask = false) {
@@ -272,10 +280,13 @@ function queueSourcePreviews(rows) {
   }).catch(()=>{ previewQueuePromise=null; });
 }
 
-async function* filesUnder(handle, prefix = '') {
+const isIgnoredPath = (path, rules = []) => rules.some(rule => !rule || path === rule || path.startsWith(`${rule}/`));
+
+async function* filesUnder(handle, prefix = '', ignored = []) {
   for await (const [name, child] of handle.entries()) {
     const path = cleanRelative(prefix ? `${prefix}/${name}` : name);
-    if (child.kind === 'directory') yield* filesUnder(child, path);
+    if (isIgnoredPath(path, ignored)) continue;
+    if (child.kind === 'directory') yield* filesUnder(child, path, ignored);
     else if (child.kind === 'file') yield { handle:child, path };
   }
 }
@@ -316,7 +327,9 @@ async function addBrowseHandles(handles) {
 }
 
 function libraryFile(row, source) {
-  const date = new Date(Number(row.lastModified) || Date.now()).toISOString();
+  const rootPath = source.rootPath || source.name;
+  const { ms, source:dateSource } = localDisplayDate(row.path, Number(row.lastModified), 0, null, rootPath);
+  const dates = timelineFields(ms, dateSource);
   const filename = String(row.path || '').split('/').at(-1) || row.path;
   return {
     hash:row.hash,
@@ -325,10 +338,10 @@ function libraryFile(row, source) {
     mime:row.mime || 'application/octet-stream',
     filename,
     originalPath:row.path,
-    rootPath:source.rootPath || source.name,
-    fileDate:date,
-    createdAt:source.createdAt || date,
-    addedAt:source.createdAt || date,
+    rootPath,
+    ...dates,
+    createdAt:source.createdAt || dates.fileDate,
+    addedAt:source.createdAt || dates.fileDate,
     width:Number(row.width) || 0,
     height:Number(row.height) || 0,
     searchText:`${source.name} ${source.rootPath || ''} ${row.path}`,
@@ -416,7 +429,7 @@ async function syncSource(id, { userGesture = false, forceUpload = false } = {})
 
     // Discover and publish first. Local folders never send originals to localhost
     // just to identify them, and neither uploads nor image decoding gate access.
-    for await (const item of filesUnder(source.handle)) {
+    for await (const item of filesUnder(source.handle, '', source.ignored || [])) {
       signal.throwIfAborted();
       if (source.scope !== 'all' && !mediaFile(null, item.path)) continue;
       const file = await item.handle.getFile();
@@ -575,6 +588,21 @@ async function setCloud(id, enabled) {
   return source;
 }
 
+async function updateIgnored(id, path, exclude) {
+  const source = await sourceById(id);
+  if (!source) throw new Error('Folder not found');
+  if (path === undefined) return source.ignored || [];
+  if (activeSync === id) throw new Error('Wait for this folder to finish indexing.');
+  path = cleanRelative(path);
+  const rules = new Set(source.ignored || []);
+  if (exclude) rules.add(path);
+  else rules.delete(path);
+  source.ignored = [...rules];
+  await saveSource(source);
+  queueSourceSync(id, source.name, { userGesture:true });
+  return source.ignored;
+}
+
 async function removeSource(id) {
   const source = await sourceById(id);
   if (!source) return false;
@@ -637,16 +665,22 @@ function rootParts(source) {
   return ['Browser', ...cleanParts(raw || source.name)];
 }
 
-async function browserTree(path = '', sourceId = '') {
+async function browserTree(path = '', sourceId = '', recursive = false) {
   const wanted = cleanRelative(path);
+  const prefix = wanted ? `${wanted}/` : '';
   const folders = new Map();
   const files = [];
   const seenFiles = new Set();
   for (const source of await sourceList()) {
     if (sourceId && source.id !== sourceId) continue;
     const root = rootParts(source);
+    const rootPath = root.join('/');
+    if (sourceId) {
+      const relative = wanted === rootPath ? '' : wanted.startsWith(`${rootPath}/`) ? wanted.slice(rootPath.length + 1) : '';
+      if (isIgnoredPath(relative, source.ignored)) return { path:wanted, ignored:true, folders:[], files:[] };
+    }
     for (const row of (await manifestFor(source.id)).values()) {
-      if (!row.hash) continue;
+      if (!row.hash || isIgnoredPath(row.path, source.ignored)) continue;
       const full = [...root, ...cleanParts(row.path)];
       const parent = full.slice(0, -1);
       const parentKey = parent.join('/');
@@ -659,7 +693,7 @@ async function browserTree(path = '', sourceId = '') {
         current.references++;
         folders.set(folderPath, current);
       }
-      if (parentKey !== wanted) continue;
+      if (parentKey !== wanted && !(recursive && parentKey.startsWith(prefix))) continue;
       const virtualPath = full.join('/');
       const key = `${row.hash}\u0000${virtualPath}`;
       if (seenFiles.has(key)) continue;
@@ -801,7 +835,7 @@ installViewerBridge();
 window.mochimonoBrowserFolders = {
   addBrowseHandles,
   list:describeSources,
-  names:async ()=> (await sourceList()).map(source=>({id:source.id,name:source.name,rootPath:source.rootPath})),
+  names:async ()=> (await sourceList()).map(source=>({id:source.id,name:source.name,rootPath:source.rootPath,importId:source.importId})),
   sync:async (id,options={})=>{
     if(activeSync){queueSourceSync(id,'',options);return {queued:true};}
     return syncSource(id,options);
@@ -813,6 +847,7 @@ window.mochimonoBrowserFolders = {
   setRootPath,
   setScope,
   setCloud,
+  updateIgnored,
   tree:browserTree,
   sourcesForHash:hash => (fileLocations.get(hash) || []).map(({ source, row }) => ({
     rootPath:source.rootPath || source.name, path:row.path, id:source.id

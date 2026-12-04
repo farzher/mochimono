@@ -91,20 +91,12 @@ function wantedRapidMode(now = performance.now()) {
 }
 
 function scheduleRapidCheck() {
-  clearTimeout(rapidTimer);
-  rapidTimer = 0;
-  if (heldPageKeys.size || (heldArrowKeys.size && arrowRepeated)) return;
+  if (rapidTimer || heldPageKeys.size || (heldArrowKeys.size && arrowRepeated)) return;
   const wait = velocityUntil - performance.now();
-  if (wait > 0) rapidTimer = setTimeout(syncRapid, wait + 4);
-}
-
-function installThumbnailGate() {
-  const thumbnails = window.mochimonoThumbnails;
-  if (!thumbnails?.prioritize || thumbnails.__rapidGridGate) return thumbnails;
-  const prioritize = thumbnails.prioritize.bind(thumbnails);
-  thumbnails.prioritize = (...args) => rapid ? undefined : prioritize(...args);
-  thumbnails.__rapidGridGate = true;
-  return thumbnails;
+  if (wait > 0) rapidTimer = setTimeout(() => {
+    rapidTimer = 0;
+    syncRapid();
+  }, wait + 4);
 }
 
 function syncRapid() {
@@ -114,7 +106,6 @@ function syncRapid() {
     if (!rapid) {
       rapid = true;
       document.documentElement.classList.add('grid-fast-scroll-active');
-      installThumbnailGate()?.clearPriority?.();
       window.dispatchEvent(new CustomEvent('mochimono:grid-fast-scroll-start', { detail:{ mode:next } }));
     }
     scheduleRapidCheck();
@@ -160,16 +151,9 @@ function release() {
   syncRapid();
 }
 
-installThumbnailGate();
-
 window.mochimonoGridInteraction = {
   active:() => layoutBlockingInteraction(),
   rapid:() => rapid,
-  // stable-grid already has a lightweight rapid-arrow renderer that mounts only
-  // a narrow row window and deliberately skips thumbnails/day controls. Route
-  // every rapid source through that geometry-only path instead of the old
-  // page/scroll black-void path. Keep the real source separately for diagnostics.
-  rapidMode:() => rapid ? 'arrow' : '',
   rapidSource:() => rapid ? rapidSource : '',
   pulse,
   release,
@@ -178,7 +162,6 @@ window.mochimonoGridInteraction = {
     layoutBlocking:layoutBlockingInteraction(),
     layoutCaughtUp:layoutCaughtUp(),
     rapid,
-    rapidMode:rapid ? 'geometry' : '',
     rapidSource:rapid ? rapidSource : '',
     pagesPerSecond
   })

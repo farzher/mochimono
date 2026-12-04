@@ -129,7 +129,7 @@ header?.addEventListener('wheel', event => {
 }, { passive: false });
 
 function sourcePath(row) {
-  return String(row?.dataset.folderPath || row?.querySelector('.storage-title strong')?.title || '').trim();
+  return String(row?.dataset.folderPath || row?.dataset.browserPath || '').trim();
 }
 
 function sourceLibraryUrl(path) {
@@ -145,7 +145,7 @@ document.head.append(sourceLinkStyle);
 
 function decorateSourceLinks() {
   if (!folders) return;
-  for (const link of folders.querySelectorAll('a.storage-folder-samples')) {
+  for (const link of folders.querySelectorAll('a.storage-folder-samples, a.storage-source-link')) {
     const row = link.closest('[data-folder-path],[data-browser-folder]');
     const path = sourcePath(row);
     if (!row || !path) continue;
@@ -153,6 +153,7 @@ function decorateSourceLinks() {
     link.removeAttribute('data-open-library-folder');
     link.href = sourceLibraryUrl(path).href;
     link.title = `View ${path} in Library`;
+    if (link.classList.contains('storage-folder-samples')) link.setAttribute('aria-label', link.title);
   }
 }
 

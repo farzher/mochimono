@@ -1,4 +1,5 @@
 import ai from './ai-engine.js';
+import { SIGLIP_MODEL, DINO_MODEL } from './ai-models.js';
 
 const viewerMenu = document.querySelector('#viewer-menu > div');
 const viewerOpen = document.querySelector('#viewer-open');
@@ -7,8 +8,8 @@ const HASH_RE = /^[a-f0-9]{64}$/;
 const AI_DB = 'mochimono-ai';
 const AI_DB_VERSION = 2;
 const EMBEDDINGS = 'embeddings';
-const DINO_VERSION = 'dinov3-vitb16-v2';
-const SIGLIP_VERSION = 'siglip2-base-224-v2';
+const DINO_VERSION = DINO_MODEL.indexVersion;
+const SIGLIP_VERSION = SIGLIP_MODEL.indexVersion;
 const VIS_DB = 'mochimono-visual-similarity';
 const VIS_DB_VERSION = 1;
 const VIS_STORE = 'fingerprints';
@@ -41,7 +42,7 @@ dialog.innerHTML = `
 <div class="ai-sim-debug-shell">
   <div class="ai-sim-debug-head"><strong>Similarity inspector</strong><span data-sim-debug-head></span><button type="button" data-sim-debug-copy>Copy report</button><button class="ai-sim-debug-close" type="button" aria-label="Close">×</button></div>
   <div class="ai-sim-debug-main">
-    <div class="ai-sim-debug-note">DINO and SigLIP are vector embeddings; they do not contain captions. Qwen3-VL can describe files separately. Current AI <b>Structure</b> sort is DINO mixed with the rich color descriptor, not Mochimono's cached edge/layout fingerprint; this inspector shows the real edge/layout signal too.</div>
+    <div class="ai-sim-debug-note">DINO and SigLIP are vector embeddings; they do not contain captions. LFM3-VL can describe files separately. Current AI <b>Structure</b> sort is DINO mixed with the rich color descriptor, not Mochimono's cached edge/layout fingerprint; this inspector shows the real edge/layout signal too.</div>
     <div class="ai-sim-debug-status" data-sim-debug-status>Idle</div><div class="ai-sim-debug-progress"><i></i></div>
     <div class="ai-sim-debug-targets"><div class="ai-sim-debug-target" data-sim-debug-a></div><div class="ai-sim-debug-target" data-sim-debug-b></div></div>
     <div class="ai-sim-debug-grid">
@@ -289,11 +290,11 @@ async function loadNeighbors() {
 async function describe(label) {
   const hash = label === 'B' ? compareHash : targetHash;
   if (!hash) return;
-  status.textContent = `Describing ${label} with Qwen3-VL…`;
+  status.textContent = `Describing ${label} with LFM3-VL…`;
   try {
     const text = await ai.describe(hash, '', { onProgress });
     const existing = descriptionsNode.querySelector(`[data-description="${label}"]`);
-    const html = `<div class="ai-sim-debug-description" data-description="${label}"><b>${label} · Qwen3-VL</b>\n${escapeHtml(text)}</div>`;
+    const html = `<div class="ai-sim-debug-description" data-description="${label}"><b>${label} · LFM3-VL</b>\n${escapeHtml(text)}</div>`;
     if (existing) existing.outerHTML = html; else descriptionsNode.insertAdjacentHTML('beforeend', html);
     status.textContent = `Qwen description ${label} ready`;
   } catch (error) { status.textContent = error.message || String(error); }

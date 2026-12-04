@@ -27,10 +27,8 @@ html.grid-interaction-active #files .file-context-badge{opacity:0!important;tran
 .stable-grid-row .media-thumb{background:#242326}
 .stable-grid-row .video-thumb-pending{background:#242326!important}
 
-/* Decode changes opacity once. Moving a ready card must never replay a reveal. */
-.stable-grid-row .cached-thumb{transition:opacity 120ms ease-out!important}
-.stable-grid-row .cached-thumb[data-thumb-pooled="1"]{transition:none!important}
-@media(prefers-reduced-motion:reduce){.stable-grid-row .cached-thumb{transition:none!important}}
+/* The grid reveals decoded images immediately; don't animate each arriving tile. */
+.stable-grid-row .cached-thumb{transition:none!important}
 
 .file-card{position:relative}
 .protection-badge{pointer-events:none;white-space:nowrap;font-weight:750;letter-spacing:.01em}

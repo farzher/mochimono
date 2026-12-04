@@ -3,7 +3,7 @@ import { validHash } from './lib/store.js';
 import { handleFolderTreeServer } from './folder-tree-server.js';
 import { handleTags } from './tags-server.js';
 import { protectionCatalogStates } from './protection-server.js';
-import { metadataDate, sourceTimeline } from './lib/local-date.js';
+import { metadataDate, sourceTimeline } from './web/local-date.js';
 
 function withFileDate({ mtime, embeddedSource, ...row }) {
   return { ...row, ...sourceTimeline({ ...row, mtime, embeddedSource }) };
@@ -21,6 +21,7 @@ function catalogPage(url) {
     SELECT o.hash, o.size, o.mime, o.created_at AS createdAt,
            COALESCE(MIN(s.filename), o.hash) AS filename,
            COALESCE(MIN(s.original_path), '') AS originalPath,
+           CASE WHEN MIN(COALESCE(ir.root_path, '')) = MAX(COALESCE(ir.root_path, '')) THEN MIN(ir.root_path) END AS rootPath,
            MIN(s.mtime) AS mtime, mm.captured_at AS capturedAt, mm.source AS embeddedSource,
            COALESCE(MAX(s.created_at), o.created_at) AS addedAt,
            COALESCE(NULLIF(MAX(mm.width), 0), 0) AS width,
@@ -62,7 +63,7 @@ function importSources(url, importId) {
   const limit = Math.max(1, Math.min(5000, Number(url.searchParams.get('limit') || 5000)));
   const rows = db.prepare(`
     SELECT s.id, s.object_hash AS hash, s.original_path AS path,
-           s.original_path AS originalPath, s.filename,
+           s.original_path AS originalPath, s.filename, ir.root_path AS rootPath,
            o.size, o.mime, o.created_at AS createdAt,
            s.mtime, mm.captured_at AS capturedAt, mm.source AS embeddedSource,
            s.created_at AS addedAt,
@@ -75,6 +76,7 @@ function importSources(url, importId) {
     FROM sources s
     JOIN objects o ON o.hash = s.object_hash
     LEFT JOIN media_metadata mm ON mm.object_hash = o.hash
+    LEFT JOIN import_roots ir ON ir.import_id = s.import_id
     WHERE s.import_id = ? AND o.state = 'active' AND s.id > ?
     ORDER BY s.id
     LIMIT ?
@@ -90,9 +92,11 @@ function dateRows(hashes) {
   const marks = hashes.map(() => '?').join(',');
   return db.prepare(`
     SELECT o.hash, o.created_at AS createdAt, MIN(s.original_path) AS originalPath,
+           CASE WHEN MIN(COALESCE(ir.root_path, '')) = MAX(COALESCE(ir.root_path, '')) THEN MIN(ir.root_path) END AS rootPath,
            mm.captured_at AS capturedAt, mm.source AS embeddedSource, MIN(s.mtime) AS mtime
     FROM objects o
     LEFT JOIN sources s ON s.object_hash = o.hash
+    LEFT JOIN import_roots ir ON ir.import_id = s.import_id
     LEFT JOIN media_metadata mm ON mm.object_hash = o.hash
     WHERE o.state = 'active' AND o.hash IN (${marks})
     GROUP BY o.hash, o.created_at, mm.captured_at, mm.source

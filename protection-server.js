@@ -1018,10 +1018,13 @@ export async function handleProtectionServer(req, res, url) {
   }
 
   if (req.method === 'GET' && url.pathname === '/api/protection/trash') {
+    const ignoredOnly = url.searchParams.get('ignored') === '1';
     const rows = db.prepare(`
       SELECT t.object_hash AS hash,t.trashed_at AS trashedAt,t.ignored,o.size,o.mime,
              COALESCE((SELECT MIN(filename) FROM sources s WHERE s.object_hash=o.hash),o.hash) AS filename
-      FROM protection_trash t JOIN objects o ON o.hash=t.object_hash ORDER BY t.trashed_at DESC LIMIT 1000
+      FROM protection_trash t JOIN objects o ON o.hash=t.object_hash
+      ${ignoredOnly ? 'WHERE t.ignored = 1' : ''}
+      ORDER BY t.trashed_at DESC ${ignoredOnly ? '' : 'LIMIT 1000'}
     `).all().map(row => ({ ...row, ignored: Boolean(row.ignored) }));
     json(res, 200, { files: rows });
     return true;

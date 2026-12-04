@@ -8,12 +8,13 @@ const MOUNT_AHEAD = 4.5;
 const MOUNT_BEHIND = 3.5;
 const KEEP_AHEAD = 8;
 const KEEP_BEHIND = 7;
-const RENDER_MARGIN = 1.35;
-const THUMB_AHEAD_SCREENS = 1.65;
+const THUMB_AHEAD_SCREENS = 2.65;
 const THUMB_BEHIND_SCREENS = .35;
-const THUMB_PRIORITY_STEP = .28;
-const RAPID_ARROW_AHEAD = 1.25;
-const RAPID_ARROW_BEHIND = .55;
+const THUMB_PRIORITY_STEP = .18;
+const RAPID_AHEAD = 1.15;
+const RAPID_BEHIND = .55;
+const dayFormat = new Intl.DateTimeFormat(undefined, { weekday:'short', month:'short', day:'numeric' });
+const monthFormat = new Intl.DateTimeFormat(undefined, { year:'numeric', month:'long' });
 
 const worker = typeof Worker === 'function'
   ? new Worker(new URL('./grid-layout-worker.js', import.meta.url))
@@ -34,7 +35,8 @@ let headerLayer = null;
 let dayLayer = null;
 let renderedRows = new Map();
 let renderFrame = 0;
-let thumbFrame = 0;
+let rowsDirty = false;
+let priorityDirty = false;
 let pendingTimer = 0;
 let resizeTimer = 0;
 let lastScrollY = scrollY;
@@ -50,6 +52,11 @@ let lastThumbDirection = 1;
 let railScrub = false;
 let lastRailMove = 0;
 let railKey = '';
+let railThumb = null;
+let railTicks = [];
+let railIndex = -1;
+let activeRailTick = null;
+const dayButtons = new Map();
 let observedWidth = 0;
 
 const metrics = {
@@ -95,7 +102,7 @@ function interactionActive() {
 }
 
 function rapidMode() {
-  return String(window.mochimonoGridInteraction?.rapidMode?.() || '');
+  return (railScrub && 'rail') || window.mochimonoGridInteraction?.rapidSource?.() || '';
 }
 
 function currentWidth() {
@@ -172,11 +179,13 @@ function thumbnailPriorityRange(scrollTop = scrollY) {
   };
 }
 
-function syncThumbnailPriority(force = false) {
-  thumbFrame = 0;
-  if (rapidMode() || !owned || !layout || !rowLayer?.isConnected) return;
+function thumbnailPriorityMoved() {
+  return scrollDirection !== lastThumbDirection || Math.abs(localYForScroll() - lastThumbPriorityY) >= viewportHeight * THUMB_PRIORITY_STEP;
+}
+
+function syncThumbnailPriority(refresh = false) {
+  if (!rowLayer?.isConnected) return;
   const range = thumbnailPriorityRange();
-  if (!force && scrollDirection === lastThumbDirection && Math.abs(range.top - lastThumbPriorityY) < viewportHeight * THUMB_PRIORITY_STEP) return;
 
   const visible = [], ahead = [], behind = [];
   const priorityRows = rowRange(layout, range.start, range.end);
@@ -189,19 +198,19 @@ function syncThumbnailPriority(force = false) {
     const onScreen = bottom > range.top && top < range.top + viewportHeight;
     const inDirection = scrollDirection < 0 ? bottom <= range.top : top >= range.top + viewportHeight;
     const cards = onScreen ? visible : inDirection ? ahead : behind;
-    for (const card of row.querySelectorAll('.media-card[data-hash]')) cards.push(card);
+    for (const card of row.children) if (card.classList.contains('media-card')) cards.push(card);
   }
 
-  window.mochimonoThumbnails?.prioritize?.([...visible, ...ahead, ...behind], { visibleCount:visible.length });
+  window.mochimonoThumbnails?.prioritize?.(visible.concat(ahead, behind), { visibleCount:visible.length, refresh });
   lastThumbPriorityY = range.top;
   lastThumbDirection = scrollDirection;
   metrics.thumbPriorityUpdates++;
 }
 
 function scheduleThumbnailPriority(force = false) {
-  if (rapidMode() || !owned || !layout) return;
-  if (force && thumbFrame) cancelAnimationFrame(thumbFrame);
-  if (!thumbFrame) thumbFrame = requestAnimationFrame(() => syncThumbnailPriority(force));
+  if (!owned || !layout?.count) return;
+  priorityDirty ||= force;
+  if (!rapidMode() && !renderFrame && (priorityDirty || thumbnailPriorityMoved())) renderFrame = requestAnimationFrame(renderCurrent);
 }
 
 function itemType(item) {
@@ -238,7 +247,7 @@ function dayInfo(ms) {
   const date = new Date(Number(ms) || 0);
   return {
     key:`${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2,'0')}-${String(date.getDate()).padStart(2,'0')}`,
-    label:date.toLocaleDateString(undefined, { weekday:'short', month:'short', day:'numeric' })
+    label:Number.isNaN(date.getTime()) ? '' : dayFormat.format(date)
   };
 }
 
@@ -254,7 +263,7 @@ function cardMarkup(index, rowHeight) {
   const dataHeight = Number(sourceHeight) || Math.max(1, rowHeight);
   const ratio = Math.max(.65, Math.min(2.1, dataWidth / dataHeight));
   const day = dayInfo(dateMs);
-  const common = `data-hash="${escapeHtml(hash)}" data-local-id="${escapeHtml(item[9] || hash)}" data-filename="${escapeHtml(filename)}" data-day="${day.key}" data-day-label="${escapeHtml(day.label)}" style="left:${x.toFixed(2)}px;width:${width.toFixed(2)}px;height:${Number(rowHeight).toFixed(2)}px;flex-basis:${width.toFixed(2)}px;--ratio:${ratio}" title="${escapeHtml(filename)}"`;
+  const common = `data-hash="${escapeHtml(hash)}" data-local-id="${escapeHtml(item[9] || hash)}" data-filename="${escapeHtml(filename)}" data-day="${day.key}" data-day-label="${escapeHtml(day.label)}" style="left:${x.toFixed(2)}px;width:${width.toFixed(2)}px;height:${Number(rowHeight).toFixed(2)}px;flex-basis:${width.toFixed(2)}px;--ratio:${ratio}" ${media ? 'aria-label' : 'title'}="${escapeHtml(filename)}"`;
 
   if (media) {
     return `<button class="file-card media-card ${video ? 'video-card' : ''}" ${common} data-width="${dataWidth}" data-height="${dataHeight}" data-preview-ready="${item[8] ? '1' : '0'}"><div class="thumb media-thumb"><span class="video-thumb-pending" data-video-thumb="${escapeHtml(hash)}"></span>${video ? '<span class="play-badge">▶</span>' : ''}</div>${backupBadge(item)}</button>`;
@@ -299,9 +308,16 @@ function createRow(rowId) {
 }
 
 function insertRow(row, id) {
+  // During layout replacement, old rows are still in the layer. After they
+  // are gone, scroll mounts nearly always extend a contiguous run of rows.
+  if (!reusableCards) {
+    const previous = renderedRows.get(id - 1);
+    if (previous) { previous.after(row); return; }
+    const next = renderedRows.get(id + 1);
+    if (next) { next.before(row); return; }
+  }
   for (const sibling of rowLayer.children) {
-    const next = Number(sibling.dataset.stableRow);
-    if (Number.isInteger(next) && next > id) {
+    if (Number(sibling.dataset.stableRow) > id) {
       rowLayer.insertBefore(row, sibling);
       return;
     }
@@ -309,15 +325,16 @@ function insertRow(row, id) {
   rowLayer.append(row);
 }
 
-function materializeRows(rowIds) {
+function materializeRows(rowIds, reusePreviews = false) {
   if (!layout || !rowLayer) return;
   const started = performance.now();
+  const thumbnails = reusePreviews ? window.mochimonoThumbnails : null;
   let mounted = 0;
   for (const id of rowIds) {
     if (!Number.isInteger(id) || id < 0 || id >= layout.rowTops.length || renderedRows.has(id)) continue;
     const row = createRow(id);
     renderedRows.set(id, row);
-    window.mochimonoThumbnails?.prepare?.(row);
+    thumbnails?.restorePooledRow(row);
     mounted++;
   }
   if (mounted) {
@@ -329,9 +346,11 @@ function materializeRows(rowIds) {
 
 function trimRows(scrollTop = scrollY) {
   if (!owned || !layout) return;
-  const keep = new Set(rowsForScroll(layout, scrollTop, KEEP_AHEAD, KEEP_BEHIND).rows);
+  const top = localYForScroll(scrollTop);
+  const first = top - viewportHeight * (scrollDirection < 0 ? KEEP_AHEAD : KEEP_BEHIND);
+  const last = top + viewportHeight * (1 + (scrollDirection < 0 ? KEEP_BEHIND : KEEP_AHEAD));
   for (const [row, element] of renderedRows) {
-    if (keep.has(row)) continue;
+    if (layout.rowTops[row] <= last && layout.rowTops[row] + layout.rowHeights[row] >= first) continue;
     window.mochimonoThumbnails?.release?.(element);
     element.remove();
     renderedRows.delete(row);
@@ -398,19 +417,19 @@ function syncDayButtons(range) {
     if (day.top < range.start - 30) continue;
     const key = `${day.year}-${String(day.month + 1).padStart(2,'0')}-${String(day.day).padStart(2,'0')}`;
     wanted.add(key);
-    let button = dayLayer.querySelector(`[data-period-key="${CSS.escape(key)}"]`);
-    if (!button) {
-      const date = new Date(Number(day.year), Number(day.month), Number(day.day));
-      const label = date.toLocaleDateString(undefined, { weekday:'short', month:'short', day:'numeric' });
-      button = groupButton('day', key, label);
-      button.classList.add('day-group-control');
-      dayLayer.append(button);
-    }
+    if (dayButtons.has(key)) continue;
+    const date = new Date(Number(day.year), Number(day.month), Number(day.day));
+    const button = groupButton('day', key, dayFormat.format(date));
+    button.classList.add('day-group-control');
     button.style.left = `${Number(day.x).toFixed(2)}px`;
     button.style.top = `${(Number(day.top) - 19).toFixed(2)}px`;
+    dayButtons.set(key, button);
+    dayLayer.append(button);
   }
-  for (const button of dayLayer.querySelectorAll('[data-period-key]')) {
-    if (!wanted.has(button.dataset.periodKey || '')) button.remove();
+  for (const [key, button] of dayButtons) {
+    if (wanted.has(key)) continue;
+    button.remove();
+    dayButtons.delete(key);
   }
 }
 
@@ -431,7 +450,7 @@ function railLabel(index) {
   if (model?.sort === 'size-desc') return formatBytes(item[6]);
   if (!Number(item[5])) return 'Unknown date';
   const date = new Date(Number(item[5]));
-  return Number.isNaN(date.getTime()) ? '' : date.toLocaleDateString(undefined, { year:'numeric', month:'long' });
+  return Number.isNaN(date.getTime()) ? '' : monthFormat.format(date);
 }
 
 function railEntries() {
@@ -462,7 +481,7 @@ function railEntries() {
     groups.push({
       index,
       year,
-      label:ms ? date.toLocaleDateString(undefined, { year:'numeric', month:'long' }) : 'Unknown date'
+      label:ms ? monthFormat.format(date) : 'Unknown date'
     });
   }
   const compact = groups.length > 18;
@@ -483,10 +502,13 @@ function ensureRailShell() {
   if (!rail) return;
   const showRail = Boolean(layout?.count) && model?.sort !== 'random';
   rail.hidden = !showRail;
+  railIndex = -1;
   document.documentElement.classList.toggle('library-scroll', showRail);
   if (!showRail) {
     railKey = '';
     rail.replaceChildren();
+    railThumb = activeRailTick = null;
+    railTicks = [];
     return;
   }
 
@@ -495,76 +517,75 @@ function ensureRailShell() {
   if (nextKey !== railKey || !rail.querySelector('#railThumb')) {
     railKey = nextKey;
     rail.innerHTML = `<div class="rail-track"></div>${entries.map(entry => `<button data-index="${entry.index}" class="rail-tick ${entry.major ? 'major' : ''}" style="top:${(entry.position * 100).toFixed(3)}%" title="${escapeHtml(entry.label)}"><span>${escapeHtml(entry.short)}</span></button>`).join('')}<div id="railThumb" class="rail-thumb"><span></span><i></i></div>`;
+    railThumb = rail.querySelector('#railThumb');
+    railTicks = Array.from(rail.querySelectorAll('.rail-tick'), (element, i) => ({ element, index:entries[i].index }));
+    activeRailTick = null;
   }
 }
 
 function updateRail() {
   if (!owned || !layout?.count || !rail || rail.hidden) return;
   const index = visibleIndex();
-  const thumb = rail.querySelector('#railThumb');
-  if (thumb) {
-    thumb.style.top = `${(layout.count === 1 ? 0 : index / (layout.count - 1)) * 100}%`;
-    const label = thumb.querySelector('span');
-    if (label) label.textContent = railLabel(index);
+  if (index === railIndex) return;
+  railIndex = index;
+  if (railThumb) {
+    railThumb.style.top = `${(layout.count === 1 ? 0 : index / (layout.count - 1)) * 100}%`;
+    const label = railLabel(index);
+    if (railThumb.firstElementChild.textContent !== label) railThumb.firstElementChild.textContent = label;
   }
-
-  let active = null;
-  let distance = Infinity;
-  for (const tick of rail.querySelectorAll('[data-index]')) {
-    const next = Math.abs(Number(tick.dataset.index) - index);
-    if (next < distance) {
-      distance = next;
-      active = tick;
-    }
+  let lo = 0, hi = railTicks.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (railTicks[mid].index < index) lo = mid + 1;
+    else hi = mid;
   }
-  for (const tick of rail.querySelectorAll('[data-index]')) tick.classList.toggle('active', tick === active);
+  const after = railTicks[lo], before = railTicks[lo - 1];
+  const active = (!after || (before && index - before.index <= after.index - index) ? before : after)?.element;
+  if (active !== activeRailTick) {
+    activeRailTick?.classList.remove('active');
+    active?.classList.add('active');
+    activeRailTick = active;
+  }
 }
 
 function renderCurrent() {
   renderFrame = 0;
-  if (!owned || !layout || !plane?.isConnected) return;
+  if (!owned || !layout?.count || !plane?.isConnected) return;
   metrics.scrollFrames++;
-
   const rapid = rapidMode();
-  if (rapid === 'page' || rapid === 'scroll') {
-    metrics.rapidScrollFrames++;
-    updateRail();
-    return;
+  if (rapid) metrics.rapidScrollFrames++;
+  if (rapid === 'arrow') metrics.rapidArrowFrames++;
+
+  const needsRows = rowsDirty || rowWindowMoved(rapid);
+  if (needsRows) {
+    const windowRows = rowsForScroll(layout, scrollY, rapid ? RAPID_AHEAD : MOUNT_AHEAD, rapid ? RAPID_BEHIND : MOUNT_BEHIND);
+    materializeRows(windowRows.rows, Boolean(rapid) && !railScrub);
+    mountedStart = windowRows.range.start;
+    mountedEnd = windowRows.range.end;
+    trimRows();
+    if (!rapid) syncDayButtons(windowRows.range);
   }
-
-  const rapidArrow = rapid === 'arrow';
-  const windowRows = rowsForScroll(
-    layout,
-    scrollY,
-    rapidArrow ? RAPID_ARROW_AHEAD : MOUNT_AHEAD,
-    rapidArrow ? RAPID_ARROW_BEHIND : MOUNT_BEHIND
-  );
-  materializeRows(windowRows.rows);
-  mountedStart = windowRows.range.start;
-  mountedEnd = windowRows.range.end;
-
-  if (rapidArrow) {
-    metrics.rapidScrollFrames++;
-    metrics.rapidArrowFrames++;
-    trimRows(scrollY);
-    updateRail();
-    return;
+  if (!rapid && (needsRows || priorityDirty || thumbnailPriorityMoved())) {
+    syncThumbnailPriority(priorityDirty);
+    priorityDirty = false;
   }
-
-  syncThumbnailPriority(true);
-  trimRows(scrollY);
-  syncDayButtons(windowRows.range);
+  rowsDirty = false;
   updateRail();
 }
 
+function rowWindowMoved(rapid = rapidMode()) {
+  const top = localYForScroll();
+  const ahead = viewportHeight * (rapid ? .5 : 2.5);
+  const behind = viewportHeight * (rapid ? .2 : 1);
+  const start = Math.max(0, top - (scrollDirection < 0 ? ahead : behind));
+  const end = Math.min(layout.totalHeight, top + viewportHeight + (scrollDirection < 0 ? behind : ahead));
+  return start < mountedStart || end > mountedEnd;
+}
+
 function scheduleRows(force = false) {
-  if (!owned || !layout) return;
-  if (!force) {
-    const top = localYForScroll();
-    const margin = viewportHeight * RENDER_MARGIN;
-    if (top >= mountedStart + margin && top + viewportHeight <= mountedEnd - margin) return;
-  }
-  if (!renderFrame) renderFrame = requestAnimationFrame(renderCurrent);
+  if (!owned || !layout?.count) return;
+  rowsDirty ||= force;
+  if (!renderFrame && (rowsDirty || rowWindowMoved())) renderFrame = requestAnimationFrame(renderCurrent);
 }
 
 function makePlane() {
@@ -582,27 +603,37 @@ function makePlane() {
 function installEmpty() {
   owned = true;
   layout = { count:0, totalHeight:1, rowTops:new Float32Array(), rowHeights:new Float32Array(), rowStarts:new Uint32Array(), itemRows:new Uint32Array(), headers:[], dayStarts:[] };
+  window.mochimonoThumbnails?.clearPriority?.();
+  for (const row of renderedRows.values()) window.mochimonoThumbnails?.release?.(row);
   renderedRows.clear();
+  dayButtons.clear();
   document.documentElement.classList.add('stable-grid-owned');
   files.className = 'files grid stable-grid-files';
-  const loading = document.documentElement.classList.contains('mochimono-library-booting') ||
+  const exactFolder = model?.exactFolder;
+  const folderState = document.documentElement.dataset.exactFolderState;
+  const loading = exactFolder ? folderState === 'loading' :
+    document.documentElement.classList.contains('mochimono-library-booting') ||
     (window.mochimonoLocalCatalogLoading === true && !document.querySelector('#search')?.value);
-  files.style.height = loading ? `${Math.max(400, innerHeight * .65)}px` : '1px';
-  if (loading && window.mochimonoLibraryLoading) files.innerHTML = window.mochimonoLibraryLoading.skeleton();
-  else {
+  if (exactFolder && loading) files.setAttribute('aria-busy', 'true');
+  else files.removeAttribute('aria-busy');
+  files.style.height = loading ? `${Math.max(400, innerHeight * .65)}px` : exactFolder ? '40vh' : '1px';
+  if (loading && window.mochimonoLibraryLoading) {
+    if (!files.querySelector(':scope > .library-skeleton')) files.innerHTML = window.mochimonoLibraryLoading.skeleton();
+  } else {
     const empty = document.createElement('div');
-    empty.className = 'empty';
-    empty.textContent = loading ? 'Loading…' : 'No files.';
+    empty.className = loading ? 'empty loading' : 'empty';
+    empty.textContent = loading ? 'Loading…' : !exactFolder ? 'No files.' :
+      folderState === 'ignored' ? 'Folder ignored.' :
+      folderState === 'error' ? 'Could not load this folder.' : 'No indexed photos or videos in this folder.';
     files.replaceChildren(empty);
   }
-  railKey = '';
-  rail?.replaceChildren();
-  if (rail) rail.hidden = true;
+  ensureRailShell();
 }
 
 function installLayout(nextLayout) {
   if (!model || nextLayout.generation !== generation) return;
-  if (owned && interactionActive()) {
+  // A new folder can replace its placeholder immediately, even after the jump to the top.
+  if (owned && !files.hasAttribute('aria-busy') && interactionActive()) {
     pendingLayout = nextLayout;
     clearTimeout(pendingTimer);
     pendingTimer = setTimeout(applyPendingLayout, 220);
@@ -623,6 +654,8 @@ function installLayout(nextLayout) {
   }
   model = buildConfig.model;
   layout = nextLayout;
+  dayButtons.clear();
+  dayLayer?.replaceChildren();
   pendingLayout = null;
   renderedRows = new Map();
   owned = true;
@@ -630,6 +663,7 @@ function installLayout(nextLayout) {
   document.documentElement.classList.add('stable-grid-owned');
   files.className = 'files grid stable-grid-files';
   files.style.height = `${Math.ceil(layout.totalHeight)}px`;
+  files.removeAttribute('aria-busy');
 
   if (plane?.isConnected) {
     // Keep the live plane mounted. Reconcile cards into connected rows instead
@@ -665,6 +699,8 @@ function installLayout(nextLayout) {
   mountedEnd = 0;
   lastThumbPriorityY = -Infinity;
   ensureRailShell();
+  if (renderFrame) cancelAnimationFrame(renderFrame);
+  rowsDirty = priorityDirty = true;
   renderCurrent();
   window.dispatchEvent(new CustomEvent('mochimono:stable-grid-installed'));
 }
@@ -799,21 +835,24 @@ function release() {
   clearTimeout(pendingTimer);
   pendingTimer = 0;
   if (renderFrame) cancelAnimationFrame(renderFrame);
-  if (thumbFrame) cancelAnimationFrame(thumbFrame);
   renderFrame = 0;
-  thumbFrame = 0;
+  rowsDirty = priorityDirty = false;
   owned = false;
   plane = null;
   rowLayer = null;
   headerLayer = null;
   dayLayer = null;
+  dayButtons.clear();
   window.mochimonoThumbnails?.clearPriority?.();
   for (const element of renderedRows.values()) window.mochimonoThumbnails?.release?.(element);
   renderedRows.clear();
   railKey = '';
+  railThumb = activeRailTick = null;
+  railTicks = [];
   lastThumbPriorityY = -Infinity;
   document.documentElement.classList.remove('stable-grid-owned');
   files?.style.removeProperty('height');
+  files?.removeAttribute('aria-busy');
   railScrub = false;
 }
 
@@ -836,11 +875,11 @@ function scrollToIndex(index, block = 'center') {
   if (block === 'center') target -= Math.max(0, (viewportHeight - height) / 2);
   else if (block === 'end') target -= Math.max(0, viewportHeight - height);
   target = Math.max(0, target);
-  const nearby = rowsForScroll(layout, target, 2.5, 2.5, false);
+  const margin = railScrub ? RAPID_BEHIND : 2.5;
+  const nearby = rowsForScroll(layout, target, margin, margin, false);
   materializeRows(nearby.rows);
   window.scrollTo({ top:target, left:0, behavior:'auto' });
   scheduleRows(true);
-  scheduleThumbnailPriority(true);
   return true;
 }
 
@@ -884,6 +923,7 @@ function installRail() {
   rail.addEventListener('pointercancel', () => {
     railScrub = false;
     rail.classList.remove('dragging');
+    scheduleRows(true);
   }, true);
 }
 
@@ -920,12 +960,7 @@ worker?.addEventListener('message', event => {
     headers:message.headers || [],
     dayStarts:message.dayStarts || []
   };
-  if (!owned) installLayout(nextLayout);
-  else if (interactionActive()) {
-    pendingLayout = nextLayout;
-    clearTimeout(pendingTimer);
-    pendingTimer = setTimeout(applyPendingLayout, 220);
-  } else installLayout(nextLayout);
+  installLayout(nextLayout);
 });
 
 worker?.addEventListener('error', event => {
@@ -939,8 +974,10 @@ window.addEventListener('scroll', () => {
   if (Math.abs(y - lastScrollY) > 1) scrollDirection = y > lastScrollY ? 1 : -1;
   lastScrollY = y;
   lastScrollAt = performance.now();
-  scheduleRows(false);
-  scheduleThumbnailPriority(false);
+  if (!renderFrame) {
+    scheduleRows();
+    scheduleThumbnailPriority();
+  }
 }, { passive:true });
 
 window.addEventListener('resize', () => {
@@ -956,30 +993,17 @@ window.addEventListener('mochimono:media-size', () => {
   resizeTimer = setTimeout(build, 40);
 });
 
-window.addEventListener('mochimono:grid-fast-scroll-start', () => {
-  if (thumbFrame) cancelAnimationFrame(thumbFrame);
-  thumbFrame = 0;
-  window.mochimonoThumbnails?.clearPriority?.();
-});
-
-window.addEventListener('mochimono:grid-fast-scroll-end', () => {
-  mountedStart = 0;
-  mountedEnd = 0;
-  lastThumbPriorityY = -Infinity;
-  scheduleRows(true);
-  scheduleThumbnailPriority(true);
-});
+window.addEventListener('mochimono:grid-fast-scroll-end', () => scheduleRows(true));
 
 window.addEventListener('mochimono:grid-interaction-end', () => {
   if (pendingLayout) {
     clearTimeout(pendingTimer);
     pendingTimer = setTimeout(applyPendingLayout, 30);
   }
-  scheduleRows(false);
-  scheduleThumbnailPriority(false);
+  lastThumbPriorityY = -Infinity;
+  scheduleRows();
+  scheduleThumbnailPriority();
 });
-
-window.addEventListener('mochimono:stable-grid-installed', () => scheduleThumbnailPriority(true));
 
 if (typeof ResizeObserver === 'function' && files) {
   new ResizeObserver(entries => {

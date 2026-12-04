@@ -98,6 +98,14 @@ header?.addEventListener('click', event => {
 clientMenu?.addEventListener('click', event => {
   if (event.target.closest('button') && !event.target.closest('[data-client-tab]')) queueMicrotask(() => clientMenu.removeAttribute('open'));
 });
+function dismissSettings(event) {
+  if (clientMenu?.open && !clientMenu.contains(event.target)) clientMenu.open = false;
+}
+document.addEventListener('pointerdown', dismissSettings, true);
+// Library clicks stay inside the iframe and don't bubble to the shell.
+frame?.addEventListener('load', () => {
+  frame.contentDocument?.addEventListener('pointerdown', dismissSettings, true);
+});
 
 const libraryArrows = new Set(['ArrowLeft','ArrowRight','ArrowUp','ArrowDown']);
 addEventListener('keydown', event => {

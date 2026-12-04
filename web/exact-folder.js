@@ -1,4 +1,5 @@
 import { closeViewerForNavigation } from './viewer-url.js';
+import { ignoreFolderMenu, ignoreSource, ignoreTargetForTree, openIgnoredItems } from './source-ignore.js';
 
 const CLIENT = document.documentElement.classList.contains('client-library');
 const root = document.documentElement;
@@ -8,10 +9,12 @@ const nav = document.createElement('nav');
 nav.className = 'exact-folder-bar';
 nav.setAttribute('aria-label', 'Current folder');
 nav.hidden = true;
-nav.innerHTML = '<button type="button" data-folder-back></button><div class="exact-folder-path"></div><small role="status"></small>';
+nav.innerHTML = '<button type="button" data-folder-back></button><div class="exact-folder-location"><div class="exact-folder-path"></div><h2 class="exact-folder-title" tabindex="-1" aria-current="location"></h2></div><small role="status"></small><button type="button" data-folder-ignore hidden>Ignore folder…</button>';
 document.querySelector('#homeButton').after(nav);
-const back = nav.querySelector('button');
+const back = nav.querySelector('[data-folder-back]');
+const ignore = nav.querySelector('[data-folder-ignore]');
 const breadcrumbs = nav.querySelector('.exact-folder-path');
+const title = nav.querySelector('.exact-folder-title');
 const status = nav.querySelector('small');
 const subfolders = document.createElement('nav');
 subfolders.className = 'exact-subfolders';
@@ -81,9 +84,9 @@ async function folderContents(folder) {
   if (folder.kind === 'browser') {
     if (!CLIENT) throw new Error('Browser folders unavailable');
     if (!window.mochimonoBrowserFolders) await import('./browser-folder-sync.js');
-    return window.mochimonoBrowserFolders.tree(folder.path, folder.browserId);
+    return window.mochimonoBrowserFolders.tree(folder.path, folder.browserId, true);
   }
-  const query = new URLSearchParams({ path:folder.path });
+  const query = new URLSearchParams({ path:folder.path, recursive:'1' });
   if (folder.kind === 'recorded') query.set('device', folder.device);
   const path = CLIENT && folder.kind === 'local' ? '/api/client/folder-tree' : '/api/folder-tree';
   const response = await fetch(`${path}?${query}`, { cache:'no-store' });
@@ -120,7 +123,7 @@ function restorePosition() {
       const shift = card.getBoundingClientRect().top - target.top;
       if (Math.abs(shift) > 1) scrollBy({ top:shift, behavior:'instant' });
     });
-  } else if (activeKey) breadcrumbs.lastElementChild?.focus({ preventScroll:true });
+  } else if (activeKey) title.focus({ preventScroll:true });
 }
 
 function folderButton(folder, path, name) {
@@ -128,6 +131,9 @@ function folderButton(folder, path, name) {
   button.type = 'button';
   button.textContent = name;
   button.title = path;
+  if (CLIENT && folder.kind !== 'recorded') button.addEventListener('contextmenu', event => {
+    ignoreFolderMenu(event, () => ignoreTargetForTree(folder,path));
+  });
   button.onclick = () => {
     const key = folderKey({ ...folder, path, label:path });
     const url = new URL(location.href);
@@ -138,13 +144,34 @@ function folderButton(folder, path, name) {
       mochimonoFolderEntry:entry?.key === activeKey ? { key, viewer:entry.viewer, steps:(entry.steps || 1) + 1 } : null
     }, '', url);
     void sync();
-    breadcrumbs.lastElementChild?.focus({ preventScroll:true });
+    title.focus({ preventScroll:true });
   };
   return button;
 }
 
+function renderSubfolders(folder, children, rows) {
+  if (!children.length) return;
+  const depth = parts(folder.path).length;
+  const hashes = new Map(children.map(child => [child.path, new Set()]));
+  for (const file of rows) {
+    const path = parts(file.virtualPath);
+    if (path.length > depth + 1) hashes.get(path.slice(0, depth + 1).join('/'))?.add(file.hash);
+  }
+  subfolders.replaceChildren(...children.map(child => {
+    const button = folderButton(folder, child.path, child.name);
+    const count = hashes.get(child.path).size;
+    button.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg><span><strong></strong><small></small></span>';
+    button.querySelector('strong').textContent = child.name;
+    button.querySelector('small').textContent = `${count.toLocaleString()} ${count === 1 ? 'item' : 'items'}`;
+    button.title = `${child.path} · ${count.toLocaleString()} photos and videos`;
+    return button;
+  }));
+  subfolders.hidden = false;
+}
+
 function render(folder) {
   nav.hidden = !folder;
+  delete nav.dataset.ignored;
   subfolders.hidden = true;
   subfolders.replaceChildren();
   if (!folder) return;
@@ -154,15 +181,24 @@ function render(folder) {
     const separator = document.createElement('span');
     separator.textContent = '›';
     separator.setAttribute('aria-hidden', 'true');
-    breadcrumbs.append(folderButton(folder, path.slice(0, index + 1).join('/'), path[index]), separator);
+    if (index) breadcrumbs.append(separator);
+    breadcrumbs.append(folderButton(folder, path.slice(0, index + 1).join('/'), path[index]));
   }
-  const current = document.createElement('strong');
-  current.setAttribute('aria-current', 'location');
-  current.tabIndex = -1;
-  current.textContent = path.at(-1) || folder.label;
-  current.title = `${folder.device} · ${folder.label}`;
-  breadcrumbs.append(current);
+  title.textContent = path.at(-1) || folder.label;
+  title.title = `${folder.device} · ${folder.label}`;
+  title.oncontextmenu = CLIENT && folder.kind !== 'recorded' ? event => {
+    if (!nav.hasAttribute('data-ignored')) ignoreFolderMenu(event, () => ignoreTargetForTree(folder, folder.path));
+  } : null;
   breadcrumbs.scrollLeft = breadcrumbs.scrollWidth;
+  ignore.hidden = !CLIENT || folder.kind === 'recorded';
+  ignore.textContent = 'Ignore folder…';
+  ignore.onclick = async () => {
+    ignore.disabled = true;
+    try {
+      await ignoreSource(await ignoreTargetForTree(folder, folder.path), true);
+    } catch (error) { alert(error.message); }
+    finally { ignore.disabled = false; }
+  };
   const entry = history.state?.mochimonoFolderEntry;
   back.textContent = entry?.key === activeKey ? (entry.viewer ? '← Back to image' : '← Back to results') : '← All files';
   status.textContent = 'Loading…';
@@ -175,6 +211,8 @@ async function sync() {
   const folder = parseFolder(key);
   activeKey = key;
   root.dataset.exactFolder = folder ? key : '';
+  if (folder) root.dataset.exactFolderState = 'loading';
+  else delete root.dataset.exactFolderState;
   pendingPosition = null;
   render(folder);
   if (!folder) {
@@ -188,16 +226,26 @@ async function sync() {
     window.mochimonoNavigation?.restoreView();
     if (viewer.hidden) scrollTo({ top:0, left:0, behavior:'instant' });
     try {
-      const { files:rows, folders } = await folderContents(folder);
+      const { files:rows, folders, ignored } = await folderContents(folder);
       if (id !== loadId) return;
       status.textContent = '';
-      subfolders.replaceChildren(...folders.map(child => folderButton(folder, child.path, child.name)));
-      subfolders.hidden = !folders.length;
-      library().setExactFolder(rows);
+      if (ignored) {
+        nav.dataset.ignored = '';
+        root.dataset.exactFolderState = 'ignored';
+        ignore.textContent = 'Ignored items…';
+        ignore.onclick = openIgnoredItems;
+        library().setExactFolder([]);
+        return;
+      }
+      delete root.dataset.exactFolderState;
+      const visibleRows = library().setExactFolder(rows);
+      renderSubfolders(folder, folders, visibleRows);
       pendingPosition = { hash:history.state?.mochimonoFolderEntry?.key === key ? history.state.mochimonoFolderEntry.hash : '', center:true };
     } catch {
       if (id !== loadId) return;
-      status.textContent = 'Could not load this folder';
+      root.dataset.exactFolderState = 'error';
+      status.textContent = '';
+      library().setExactFolder([]);
       if (viewer.hidden) back.focus({ preventScroll:true });
       return;
     }
@@ -270,11 +318,22 @@ back.onclick = () => {
   else window.mochimonoHome?.('replace');
 };
 window.mochimonoExactFolder = { sync };
+window.addEventListener('mochimono:sources-changed', () => {
+  if (!folderParam()) return;
+  activeKey = '';
+  void sync();
+});
 window.addEventListener('popstate', () => {
   picker?.remove();
   queueMicrotask(sync);
 });
 window.addEventListener('mochimono:library-ready', sync);
+window.addEventListener('mochimono:browser-folder-sync', event => {
+  const folder = parseFolder(activeKey);
+  if (event.detail?.state !== 'done' || !folder?.browserId || folder.browserId !== event.detail.id) return;
+  activeKey = '';
+  void sync();
+});
 window.addEventListener('mochimono:stable-grid-installed', () => {
   if (pendingPosition) requestAnimationFrame(restorePosition);
 });

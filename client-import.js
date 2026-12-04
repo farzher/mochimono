@@ -12,7 +12,7 @@ import { localFolderTree } from './lib/local-folder-tree.js';
 import { localCandidate } from './lib/local-locations.js';
 import { mimeFor } from './lib/mime.js';
 import { extractMetadata } from './lib/media-metadata.js';
-import { sourceTimeline } from './lib/local-date.js';
+import { sourceTimeline } from './web/local-date.js';
 
 const TMP_DIR = join(CONFIG_DIR, 'tmp');
 const BROWSER_THUMB_DIR = join(CONFIG_DIR, 'provider-thumbs');
@@ -77,7 +77,7 @@ async function startImport(req, res) {
   const rootPath = String(body.rootPath || label).slice(0, 2000);
   const scope = String(body.scope || '').toLowerCase() === 'all' ? 'all' : 'media';
   const id = randomUUID();
-  sessions.set(id, { importId, localOnly, oneTime:body.oneTime === true, createdAt: Date.now(), label, seen:new Set() });
+  sessions.set(id, { importId, localOnly, oneTime:body.oneTime === true, createdAt: Date.now(), label, rootPath, seen:new Set() });
 
   if (!localOnly) {
     await api('/api/import-roots', {
@@ -166,7 +166,7 @@ async function importFile(req, res, url) {
       }
     }
 
-    const date = sourceTimeline({ originalPath:relative, mtime, createdAt:new Date().toISOString(), capturedAt:metadata?.capturedAt, embeddedSource:metadata?.source });
+    const date = sourceTimeline({ originalPath:relative, rootPath:session.rootPath, mtime, createdAt:new Date().toISOString(), capturedAt:metadata?.capturedAt, embeddedSource:metadata?.source });
     return json(res, 200, { hash, name, path:relative, size, mime, mtime, date, existing:!missing, ignored, previous });
   } finally {
     await rm(temp, { force: true }).catch(() => {});
@@ -378,7 +378,7 @@ export async function handleClientImport(req, res, url) {
     return true;
   }
   if (req.method === 'GET' && url.pathname === '/api/client/folder-tree') {
-    json(res, 200, localFolderTree(url.searchParams.get('path') || ''));
+    json(res, 200, localFolderTree(url.searchParams.get('path') || '', url.searchParams.get('recursive') === '1'));
     return true;
   }
   if (req.method === 'POST' && url.pathname === '/api/client/import/start') {

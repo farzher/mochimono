@@ -1,4 +1,5 @@
 import { chooseFolder } from './exact-folder.js';
+import { ignoreFromFile } from './source-ignore.js';
 
 const files = document.querySelector('#files');
 const CLIENT = document.documentElement.classList.contains('client-library');
@@ -7,7 +8,7 @@ if (files) {
   const style = document.createElement('style');
   style.textContent = `
     @keyframes file-context-in{from{opacity:0;transform:translateY(-3px) scale(.985)}to{opacity:1;transform:none}}
-    .file-context-menu{position:fixed;z-index:90;width:min(326px,calc(100vw - 16px));padding:7px;border:1px solid rgba(255,255,255,.105);border-radius:14px;background:rgba(22,20,23,.975);box-shadow:0 24px 70px rgba(0,0,0,.55),0 4px 16px rgba(0,0,0,.34);backdrop-filter:blur(22px) saturate(1.08);color:#eee8e4;font:11px/1.25 system-ui;user-select:none;animation:file-context-in 105ms cubic-bezier(.2,.8,.2,1)}
+    .file-context-menu{position:fixed;z-index:90;width:min(326px,calc(100vw - 16px));max-height:calc(100dvh - 12px);overflow:auto;padding:7px;border:1px solid rgba(255,255,255,.105);border-radius:14px;background:rgba(22,20,23,.975);box-shadow:0 24px 70px rgba(0,0,0,.55),0 4px 16px rgba(0,0,0,.34);backdrop-filter:blur(22px) saturate(1.08);color:#eee8e4;font:11px/1.25 system-ui;user-select:none;animation:file-context-in 105ms cubic-bezier(.2,.8,.2,1)}
     .file-context-menu[hidden]{display:none}
     .file-context-summary{position:relative;display:grid;grid-template-columns:52px minmax(0,1fr) 22px;align-items:center;gap:10px;padding:5px 5px 7px}
     .file-context-preview{position:relative;width:52px;height:52px;overflow:hidden;border:1px solid rgba(255,255,255,.08);border-radius:10px;background:#111013;box-shadow:inset 0 0 0 1px rgba(0,0,0,.18)}
@@ -97,6 +98,8 @@ if (files) {
         <button type="button" class="file-context-action" data-context-action="reveal"><i>${folderIcon}</i><span class="file-context-action-text"><span>Show in Explorer</span><small data-context-reveal-note></small></span></button>
         <button type="button" class="file-context-action" data-context-action="tab"><i>${openIcon}</i><span class="file-context-action-text"><span>Open in new tab</span></span></button>
         <button type="button" class="file-context-action" data-context-action="save"><i>${saveIcon}</i><span class="file-context-action-text"><span>Save a copy</span></span></button>
+        <button type="button" class="file-context-action" data-context-action="ignore-file"><i aria-hidden="true">⊘</i>Ignore file…</button>
+        ${CLIENT ? `<button type="button" class="file-context-action" data-context-action="ignore-folder"><i>${folderIcon}</i>Ignore containing folder…</button>` : ''}
       </div>
     </div>
     <div class="file-context-status" data-context-status aria-live="polite"></div>`;
@@ -351,6 +354,12 @@ if (files) {
       close();
       return;
     }
+    if (action === 'ignore-file' || action === 'ignore-folder') {
+      const rect = button.getBoundingClientRect();
+      close();
+      await ignoreFromFile(snapshot.hash, action === 'ignore-folder', {x:rect.left,y:rect.bottom}).catch(error => alert(error.message));
+      return;
+    }
     if (action === 'tab') {
       window.open(objectUrl(snapshot.hash), '_blank', 'noopener');
       close();
@@ -439,5 +448,5 @@ if (files) {
   }, true);
   addEventListener('blur', close);
   addEventListener('resize', close, { passive:true });
-  addEventListener('scroll', close, { passive:true, capture:true });
+  addEventListener('scroll', event => { if (event.target !== menu) close(); }, { passive:true, capture:true });
 }

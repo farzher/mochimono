@@ -1,19 +1,18 @@
-const TRANSFORMERS_URL = 'https://cdn.jsdelivr.net/npm/@huggingface/transformers@4.2.0';
+import { TRANSFORMERS_URL } from './ai-models.js';
+
 const DB_NAME = 'mochimono-ai';
 const DB_VERSION = 2;
 const EMBEDDINGS = 'embeddings';
 const METADATA = 'metadata';
 const THUMB_VERSION = 3;
 
-const MODELS = {
-  qwen3vl:{ id:'onnx-community/Qwen3-VL-2B-Instruct-ONNX', label:'Qwen3-VL 2B' },
-  sam:{ id:'onnx-community/sam-vit-base-ONNX', label:'SAM ViT-B' }
-};
+const DESCRIPTION_MODEL = 'onnx-community/LFM3-VL-2B-ONNX';
+const MASK_MODEL = 'onnx-community/sam3-tracker-ONNX';
 
 const running = new Map();
 let dbPromise = null;
 let hfPromise = null;
-let qwenPromise = null;
+let descriptionPromise = null;
 let samPromise = null;
 
 const absoluteUrl = path => new URL(path, self.location.origin).href;
@@ -94,18 +93,16 @@ async function runtimeOptions(id, label) {
   }};
 }
 
-async function loadQwen(id) {
-  if (qwenPromise) return qwenPromise;
-  qwenPromise = (async () => {
-    const { module, options } = await runtimeOptions(id, 'Loading Qwen3-VL');
-    const { AutoProcessor, Qwen3VLForConditionalGeneration, RawImage } = module;
-    if (!Qwen3VLForConditionalGeneration) throw new Error('This Transformers.js build does not include Qwen3-VL support.');
-    progress(id, 'model', 0, 0, 'Loading Qwen3-VL 2B…');
+async function loadDescriptionModel(id) {
+  if (descriptionPromise) return descriptionPromise;
+  descriptionPromise = (async () => {
+    const { module, options } = await runtimeOptions(id, 'Loading LFM3-VL 2B');
+    const { AutoProcessor, AutoModelForImageTextToText, RawImage } = module;
     const load = async (device, dtype) => {
       const common = { ...options, device, dtype };
       const [processor, model] = await Promise.all([
-        AutoProcessor.from_pretrained(MODELS.qwen3vl.id, common),
-        Qwen3VLForConditionalGeneration.from_pretrained(MODELS.qwen3vl.id, common)
+        AutoProcessor.from_pretrained(DESCRIPTION_MODEL, common),
+        AutoModelForImageTextToText.from_pretrained(DESCRIPTION_MODEL, common)
       ]);
       return { processor, model, RawImage, backend:device };
     };
@@ -116,28 +113,31 @@ async function loadQwen(id) {
       return await load('wasm', { embed_tokens:'q8', vision_encoder:'q8', decoder_model_merged:'q4' });
     } catch (error) {
       if (options.device !== 'webgpu') throw error;
-      progress(id, 'model', 0, 0, 'WebGPU VLM load failed · using WASM CPU fallback');
+      progress(id, 'model', 0, 0, 'WebGPU VLM load failed · using WASM CPU');
       return load('wasm', { embed_tokens:'q8', vision_encoder:'q8', decoder_model_merged:'q4' });
     }
-  })().catch(error => { qwenPromise = null; throw error; });
-  return qwenPromise;
+  })().catch(error => { descriptionPromise = null; throw error; });
+  return descriptionPromise;
 }
 
 async function loadSam(id) {
   if (samPromise) return samPromise;
   samPromise = (async () => {
-    const { module, options } = await runtimeOptions(id, 'Loading SAM');
-    progress(id, 'model', 0, 0, 'Loading SAM…');
-    try {
-      const pipe = await module.pipeline('mask-generation', MODELS.sam.id, {
-        ...options, dtype:options.device === 'webgpu' ? 'q4f16' : 'q8'
-      });
-      return { pipe, backend:options.device };
-    } catch (error) {
+    const { module, options } = await runtimeOptions(id, 'Loading SAM 3');
+    const { AutoProcessor, AutoModelForMaskGeneration, RawImage } = module;
+    const load = async (device, dtype) => {
+      const common = { ...options, device, dtype };
+      const [processor, model] = await Promise.all([
+        AutoProcessor.from_pretrained(MASK_MODEL, common),
+        AutoModelForMaskGeneration.from_pretrained(MASK_MODEL, common)
+      ]);
+      return { processor, model, RawImage, backend:device };
+    };
+    try { return await load(options.device, options.device === 'webgpu' ? 'q4f16' : 'q8'); }
+    catch (error) {
       if (options.device !== 'webgpu') throw error;
-      progress(id, 'model', 0, 0, 'WebGPU mask model load failed · using WASM CPU fallback');
-      const pipe = await module.pipeline('mask-generation', MODELS.sam.id, { ...options, device:'wasm', dtype:'q8' });
-      return { pipe, backend:'wasm' };
+      progress(id, 'model', 0, 0, 'WebGPU mask model load failed · using WASM CPU');
+      return load('wasm', 'q8');
     }
   })().catch(error => { samPromise = null; throw error; });
   return samPromise;
@@ -205,7 +205,7 @@ async function lowDetailDescription(hash) {
 }
 
 async function describeImage(id, hash, promptText = '') {
-  const kind = 'qwen3vl-description-v2';
+  const kind = 'lfm3-vl-2b-description-v1';
   const cached = await getMetadata(kind, hash);
   if (cached && !promptText) return cached;
   if (!promptText) {
@@ -215,51 +215,64 @@ async function describeImage(id, hash, promptText = '') {
       return lowDetail;
     }
   }
-  const { processor, model, RawImage, backend } = await loadQwen(id);
+  const { processor, model, RawImage, backend } = await loadDescriptionModel(id);
   aborted(id);
   const prompt = String(promptText || '').trim() ||
-    'Describe only what is directly visible in this image for search in a personal file organizer. Include clear subjects, scene, visible text, and document or screenshot type only when the pixels actually support it. Never infer hidden text, identities, personal information, medical records, legal records, financial records, file purpose, or other content that is not visibly present. If the image is blank, mostly solid color, a simple gradient, extremely low-detail, unreadable, or ambiguous, say that plainly instead of guessing. If uncertain, say uncertain. End with a few concise searchable keywords grounded in visible evidence.';
-  progress(id, 'vlm', 0, 1, `Reading image with Qwen3-VL · ${backend === 'webgpu' ? 'WebGPU' : 'WASM CPU'}…`);
-  let image = await RawImage.read(thumbUrl(hash));
-  if (typeof image.resize === 'function') image = await image.resize(448, 448);
+    'Briefly describe what is directly visible: the main subjects, setting, and image type if clear. Quote short, clearly readable text exactly as shown. Do not guess at unreadable text, identities, or the file’s purpose. If little is visible, say so.';
+  progress(id, 'vlm', 0, 1, `Reading image with LFM3-VL · ${backend === 'webgpu' ? 'WebGPU' : 'WASM CPU'}…`);
+  const image = await RawImage.read(thumbUrl(hash));
   const conversation = [{ role:'user', content:[{ type:'image' }, { type:'text', text:prompt }] }];
-  const text = processor.apply_chat_template(conversation, { add_generation_prompt:true });
-  const inputs = await processor(text, image);
+  const text = processor.apply_chat_template(conversation, { add_generation_prompt:true, enable_thinking:false });
+  const inputs = await processor(image, text, { add_special_tokens:false });
   aborted(id);
-  const outputs = await model.generate({ ...inputs, max_new_tokens:192 });
-  const inputLength = Number(inputs.input_ids?.dims?.at?.(-1)) || 0;
-  const generated = inputLength && typeof outputs.slice === 'function' ? outputs.slice(null, [inputLength, null]) : outputs;
-  const decoded = processor.batch_decode(generated, { skip_special_tokens:true });
-  const result = String(Array.isArray(decoded) ? decoded[0] : decoded || '').trim();
-  if (!result) throw new Error('Qwen3-VL returned no description.');
+  const outputs = await model.generate({ ...inputs, max_new_tokens:192, repetition_penalty:1.1 });
+  const generated = outputs.slice(null, [inputs.input_ids.dims.at(-1), null]);
+  const [decoded] = processor.batch_decode(generated, { skip_special_tokens:true });
+  const result = decoded.trim();
+  if (!result) throw new Error('LFM3-VL returned no description.');
   if (!promptText) await putMetadata(kind, hash, result);
   progress(id, 'vlm', 1, 1, `Description ready · ${backend === 'webgpu' ? 'WebGPU' : 'WASM CPU'}`);
   return result;
 }
 
-function serializableMask(output) {
-  const masks = output?.masks || output?.mask || (Array.isArray(output) ? output.map(item => item?.mask).filter(Boolean) : []);
-  const list = Array.isArray(masks) ? masks : [masks];
-  const result = [];
-  for (const mask of list.slice(0, 8)) {
-    const tensor = mask?.data ? mask : mask?.mask?.data ? mask.mask : null;
-    if (tensor?.data && Array.isArray(tensor.dims)) {
-      result.push({ dims:tensor.dims.map(Number), data:Uint8Array.from(tensor.data, value => Number(value) > 0 ? 255 : 0) });
-      continue;
-    }
-    if (mask?.data && Number(mask.width) && Number(mask.height)) {
-      result.push({ dims:[Number(mask.height), Number(mask.width)], data:Uint8Array.from(mask.data, value => Number(value) > 0 ? 255 : 0) });
-    }
+function maskOverlap(a, b) {
+  let intersection = 0;
+  let union = 0;
+  for (let i = 0; i < a.length; i++) {
+    const left = a[i] > 0, right = b[i] > 0;
+    if (left && right) intersection++;
+    if (left || right) union++;
   }
-  return result;
+  return union ? intersection / union : 0;
 }
 
 async function subjectMasks(id, hash) {
-  const { pipe, backend } = await loadSam(id);
+  const { processor, model, RawImage, backend } = await loadSam(id);
   aborted(id);
-  progress(id, 'mask', 0, 1, `Finding subjects with SAM · ${backend === 'webgpu' ? 'WebGPU' : 'WASM CPU'}…`);
-  const output = await pipe(thumbUrl(hash), { points_per_batch:32, pred_iou_thresh:.88 });
-  const masks = serializableMask(output);
+  progress(id, 'mask', 0, 1, `Finding subjects with SAM 3 · ${backend === 'webgpu' ? 'WebGPU' : 'WASM CPU'}…`);
+  const image = await RawImage.read(thumbUrl(hash));
+  // Each point is a separate foreground prompt on the same image.
+  const positions = [.2, .5, .8];
+  const points = positions.flatMap(y => positions.map(x => [[x * image.width, y * image.height]]));
+  const inputs = await processor(image, { input_points:points });
+  aborted(id);
+  const { pred_masks, iou_scores, object_score_logits } = await model(inputs);
+  const [, , variants] = pred_masks.dims;
+  const candidates = Array.from(iou_scores.data, (score, index) => ({
+    score, point:Math.floor(index / variants), variant:index % variants
+  })).sort((a, b) => b.score - a.score);
+  const masks = [];
+  const selected = [];
+  for (const { score, point, variant } of candidates) {
+    if (masks.length === 8 || score < .7) break;
+    if (object_score_logits.data[point] <= 0) continue;
+    aborted(id);
+    const raw = pred_masks.slice(null, [point, point + 1], [variant, variant + 1], null, null);
+    if (!raw.data.some(value => value > 0) || selected.some(data => maskOverlap(data, raw.data) > .85)) continue;
+    const [mask] = await processor.post_process_masks(raw, inputs.original_sizes, inputs.reshaped_input_sizes);
+    selected.push(raw.data);
+    masks.push({ dims:mask.dims.slice(-2), data:Uint8Array.from(mask.data, value => value ? 255 : 0) });
+  }
   progress(id, 'mask', 1, 1, `${masks.length ? `${masks.length} subject masks` : 'No subject masks returned'} · ${backend === 'webgpu' ? 'WebGPU' : 'WASM CPU'}`);
   return masks;
 }

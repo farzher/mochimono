@@ -132,6 +132,11 @@ body .library-size-menu > summary:hover, body .library-size-menu[open] > summary
 body .library-filter-count { top: -4px; right: -4px; width: 17px; height: 17px; background: var(--accent); color: var(--on-accent); font-size: 9px; }
 body .commandbar > .library-size-menu { margin: 0; }
 body .commandbar > .file-count { flex: 0 1 auto; min-width: 0; width: auto; order: 0; margin: 0 0 0 4px; overflow: hidden; text-overflow: ellipsis; color: var(--muted); font-size: 11px; font-weight: 500; }
+body .commandbar > .library-total { flex: none; order: 2; padding-inline: 4px; color: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+@media (max-width: 640px) {
+  html:not([data-exact-folder]:not([data-exact-folder=""])) body .commandbar { flex-wrap: wrap; }
+  body .commandbar > .library-total { flex-basis: 100%; padding: 0 5px 2px; text-align: right; }
+}
 body .library-view-switch { flex: 0 0 auto; }
 body .library-view-switch .views { gap: 2px; padding: 3px; height: 44px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); }
 body .library-view-switch .views button { width: 38px; height: 36px; border-radius: 7px; color: var(--muted2); }

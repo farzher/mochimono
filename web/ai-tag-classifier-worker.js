@@ -1,8 +1,10 @@
+import { DINO_MODEL } from './ai-models.js';
+
 const DB_NAME = 'mochimono-ai';
 const DB_VERSION = 2;
 const EMBEDDINGS = 'embeddings';
 const EMBEDDING_SCHEMA = 3;
-const DINO_INDEX_VERSION = 'dinov3-vitb16-v2';
+const DINO_INDEX_VERSION = DINO_MODEL.indexVersion;
 const CLASSIFIER_VERSION = 'bridge-v3';
 const MAX_MATCHES = 10000;
 const MAX_BRIDGES_PER_SEED = 4;

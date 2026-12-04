@@ -7,6 +7,8 @@ const TYPE_ALIASES = new Map([
   ['document','application'],['documents','application'],['docs','application']
 ]);
 
+export const isVisualMedia = kind => kind === 'image' || kind === 'video';
+
 export function extension(name) {
   return String(name || '').toLowerCase().match(/\.([^.]+)$/)?.[1] || '';
 }
@@ -104,7 +106,7 @@ export function buildSearchText(file, sourceNames = new Map()) {
   if (name) parts.push(name, fieldText('name', name));
   if (path) parts.push(path, fieldText('path', path));
   parts.push(`__type__${kind}`);
-  if (kind === 'image' || kind === 'video') parts.push('__type__media');
+  parts.push(isVisualMedia(kind) ? '__type__media' : '__type__not_media');
   if (kind === 'application' || kind === 'text') parts.push('__type__application');
   parts.push(`__ext__${ext}`);
   if (Number.isFinite(year)) parts.push(`__year__${year}`);
@@ -180,15 +182,17 @@ function detailsFields(details) {
   };
 }
 
+function matchesType(kind, wanted) {
+  if (wanted === 'media') return isVisualMedia(kind);
+  if (wanted === 'not media') return !isVisualMedia(kind);
+  if (wanted === 'application') return kind === 'application' || kind === 'text';
+  return kind === wanted;
+}
+
 export function matchesDetails(raw, details) {
   const fields = detailsFields(details);
   return tokens(raw).every(token => {
-    if (token.field === 'type') {
-      const wanted = typeAlias(token.text);
-      if (wanted === 'media') return ['image','video'].includes(fields.type);
-      if (wanted === 'application') return ['application','text'].includes(fields.type);
-      return fields.type === wanted;
-    }
+    if (token.field === 'type') return matchesType(fields.type, typeAlias(token.text));
     const text = token.field === 'path' || (!token.field && /[\\/]/.test(token.text)) ? pathQuery(token.text) : token.text;
     const field = token.field && fields[token.field] !== undefined ? token.field : 'all';
     return words(text).every(term => String(fields[field] || '').includes(term));
@@ -197,13 +201,7 @@ export function matchesDetails(raw, details) {
 
 export function matchesSmart(details, spec = {}) {
   const fields = detailsFields(details);
-  if (spec.type) {
-    const wanted = typeAlias(spec.type);
-    const matches = wanted === 'media' ? ['image','video'].includes(fields.type)
-      : wanted === 'application' ? ['application','text'].includes(fields.type)
-      : fields.type === wanted;
-    if (!matches) return false;
-  }
+  if (spec.type && !matchesType(fields.type, typeAlias(spec.type))) return false;
   if (spec.sourceName && !fields.sourceNames.includes(normalizeText(spec.sourceName))) return false;
   return matchesDetails(spec.query || '', details);
 }

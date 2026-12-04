@@ -144,6 +144,7 @@ function startLoading() {
 function connectEvents() {
   if (events || document.hidden) return;
   events = new EventSource('/api/client/catalog-events');
+  events.addEventListener('previews', event => window.mochimonoThumbnails?.markReady?.(JSON.parse(event.data)));
   events.addEventListener('catalog', event => {
     try {
       const data = JSON.parse(event.data);

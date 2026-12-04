@@ -1,6 +1,3 @@
-const folders = document.querySelector('#folders');
-const toastNode = document.querySelector('#toast');
-
 const style = document.createElement('style');
 style.textContent = `
 .source-ignore-dialog{width:min(620px,calc(100vw - 28px));border:0;border-radius:14px;background:#171518;color:#eee8e4;padding:15px;box-shadow:0 28px 90px rgba(0,0,0,.62)}
@@ -34,15 +31,8 @@ const listNode = dialog.querySelector('[data-ignore-list]');
 const input = dialog.querySelector('[data-ignore-input]');
 const status = dialog.querySelector('[data-ignore-status]');
 let activeRoot = '';
+let browserId = '';
 let exclusions = [];
-
-function toast(text) {
-  if (!toastNode) return;
-  toastNode.textContent = text;
-  toastNode.classList.add('show');
-  clearTimeout(toastNode.timer);
-  toastNode.timer = setTimeout(() => toastNode.classList.remove('show'), 2800);
-}
 
 async function json(path, options = {}) {
   const response = await fetch(path, {
@@ -60,29 +50,31 @@ function escapeHtml(value) {
 }
 
 function render() {
-  dialog.querySelector('[data-ignore-title]').textContent = activeRoot ? 'Ignored paths & patterns' : 'Ignored folders';
-  dialog.querySelector('[data-ignore-copy]').textContent = activeRoot
+  dialog.querySelector('[data-ignore-title]').textContent = browserId ? 'Ignored paths' : activeRoot ? 'Ignored paths & patterns' : 'Ignored folders';
+  dialog.querySelector('[data-ignore-copy]').textContent = browserId ? '' : activeRoot
     ? 'Use a path or pattern such as **/node_modules. Existing Cloud copies are kept.'
     : 'Skipped across all local sources. Existing Cloud copies are kept.';
-  input.placeholder = activeRoot ? 'Path or pattern' : 'Full folder path';
+  input.placeholder = browserId ? 'Relative path' : activeRoot ? 'Path or pattern' : 'Full folder path';
+  dialog.querySelector('[data-ignore-choose]').hidden = Boolean(browserId);
   rootNode.hidden = !activeRoot;
   rootNode.textContent = activeRoot;
   rootNode.title = activeRoot;
   listNode.innerHTML = exclusions.length
-    ? exclusions.map(path => `<div class="source-ignore-item"><code title="${escapeHtml(path)}">${escapeHtml(path)}</code><button type="button" data-include-path="${escapeHtml(path)}" title="Include again" aria-label="Include again">×</button></div>`).join('')
+    ? exclusions.map(path => `<div class="source-ignore-item"><code title="${escapeHtml(path)}">${escapeHtml(path || 'Entire folder')}</code><button type="button" data-include-path="${escapeHtml(path)}" title="Include again" aria-label="Include again">×</button></div>`).join('')
     : '<div class="source-ignore-empty">Nothing ignored yet.</div>';
 }
 
 async function load(root) {
   status.textContent = 'Loading…';
-  const data = await json(root ? `/api/source-exclusions?path=${encodeURIComponent(root)}` : '/api/ignored-folders');
+  const data = browserId ? await browserExclusions() : await json(root ? `/api/source-exclusions?path=${encodeURIComponent(root)}` : '/api/ignored-folders');
   exclusions = data.exclusions || [];
   render();
   status.textContent = '';
 }
 
-async function open(root = '') {
+export async function openExclusions(root = '', browser = '') {
   activeRoot = root;
+  browserId = browser;
   input.value = '';
   exclusions = [];
   render();
@@ -91,28 +83,17 @@ async function open(root = '') {
   catch (error) { status.textContent = error.message; }
 }
 
-function installButtons() {
-  for (const row of folders?.querySelectorAll?.('[data-folder-path]') || []) {
-    const actions = row.querySelector('.item-actions');
-    if (!actions || actions.querySelector('[data-source-ignore]')) continue;
-    const button = document.createElement('button');
-    button.type = 'button';
-    button.className = 'action-link';
-    button.dataset.sourceIgnore = '1';
-    button.textContent = 'Ignore…';
-    button.title = 'Ignore files, subfolders, or patterns from this source';
-    button.addEventListener('click', () => open(row.dataset.folderPath).catch(error => toast(error.message)));
-    actions.prepend(button);
-  }
-}
-
-new MutationObserver(installButtons).observe(folders, { childList:true, subtree:true });
-installButtons();
-document.querySelector('#showIgnoredFolders').addEventListener('click', () => open());
+document.querySelector('#showIgnoredFolders').addEventListener('click', () => openExclusions());
 
 dialog.querySelector('[data-ignore-close]').addEventListener('click', () => dialog.close());
 
+async function browserExclusions(path,exclude) {
+  const api = await window.mochimonoBrowserFolderShell.activate();
+  return {exclusions:await api.updateIgnored(browserId,path,exclude)};
+}
+
 function updateExclusions(change) {
+  if (browserId) return browserExclusions(change.exclude ?? change.include, change.exclude !== undefined);
   return activeRoot
     ? json('/api/source-exclusions', { method:'POST', body:{ path:activeRoot, ...change } })
     : json('/api/ignored-folders', { method:'POST', body:change });

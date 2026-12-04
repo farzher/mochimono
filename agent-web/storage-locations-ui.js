@@ -15,7 +15,6 @@ if (storagePane && sourceSection && backupSection) {
   let busy = false;
 
   backupSection.style.display = 'none';
-  sourceSection.querySelector(':scope > .storage-section-heading')?.remove();
   document.querySelector('.managed-storage-section')?.remove();
 
   const style = document.createElement('style');
@@ -38,16 +37,9 @@ if (storagePane && sourceSection && backupSection) {
   `;
   document.head.append(style);
 
-  const heading = document.createElement('div');
-  heading.className = 'storage-section-heading';
-  heading.innerHTML = '<h2>Folders</h2><div class="backup-head-actions"><button type="button" class="secondary" id="showIgnoredFolders">Ignored folders</button></div>';
-  sourceSection.prepend(heading);
-  const addFolders=document.querySelector('#showFolderAdd');
-  if(addFolders)heading.querySelector('.backup-head-actions').append(addFolders);
-
   const section = document.createElement('section');
   section.className = 'managed-storage-section';
-  section.innerHTML = '<div class="storage-section-heading"><h2>Locations</h2></div><div class="managed-storage-grid" data-storage-grid></div><div class="managed-storage-shares" data-storage-shares hidden><h3>Space shared with friends</h3><div class="managed-storage-share-list" data-share-list></div></div>';
+  section.innerHTML = '<div class="storage-section-heading"><h2>Backup locations</h2></div><div class="managed-storage-grid" data-storage-grid></div><div class="managed-storage-shares" data-storage-shares hidden><h3>Space shared with friends</h3><div class="managed-storage-share-list" data-share-list></div></div>';
   sourceSection.after(section);
   const grid = section.querySelector('[data-storage-grid]');
   const sharesBlock = section.querySelector('[data-storage-shares]');
@@ -120,7 +112,7 @@ if (storagePane && sourceSection && backupSection) {
   for (const node of addDialog.querySelectorAll('[data-icon]')) node.innerHTML = icon(node.dataset.icon).replace(/^<span[^>]*>|<\/span>$/g, '');
 
   function title(location) {
-    if (location.type === 'cloud') return 'Mochimono';
+    if (location.type === 'cloud') return 'Mochimono Cloud';
     if (location.type === 'local') return location.name || 'Local cache';
     return location.name || (location.type === 'friend' ? 'Friend drive' : 'Backup');
   }
@@ -148,9 +140,9 @@ if (storagePane && sourceSection && backupSection) {
     const u = usage(location);
     const id=location.type==='cloud'?'primary':location.protectionId || location.backup?.meta?.id || location.targetId;
     const place=remembered.find(item=>item.id===id)?.place || '';
-    const caption=!location.online?'Offline':location.target?.keySaved===false?'Save recovery key':place || (location.type==='friend'?'Friend Drive':location.type==='backup'?'Backup drive':'Server');
+    const caption = !location.online ? 'Offline' : location.target?.keySaved===false ? 'Save recovery key' : [place, secondary(location)].filter(Boolean).join(' · ');
     return `<button class="managed-storage-card ${location.online ? '' : 'offline'}" type="button" data-location-id="${esc(location.id)}" data-location-type="${esc(location.type)}">
-      <div class="managed-storage-visual">${icon(location.type)}</div><div class="managed-storage-copy"><div class="managed-storage-title"><i class="managed-storage-dot"></i><strong>${esc(title(location))}</strong></div><span class="managed-storage-meta">${esc(caption)}</span><div class="managed-storage-space"><span>${u.used ? `${bytes(u.used)} used` : ''}</span><span class="free">${location.online ? (u.free ? `${bytes(u.free)} free` : 'Online') : ''}</span></div>${u.used && u.free ? `<span class="managed-storage-meter"><i style="width:${u.percent}%"></i></span>` : ''}</div>
+      <div class="managed-storage-visual">${icon(location.type)}</div><div class="managed-storage-copy"><div class="managed-storage-title"><i class="managed-storage-dot"></i><strong>${esc(title(location))}</strong></div><span class="managed-storage-meta" title="${esc(caption)}">${esc(caption)}</span><div class="managed-storage-space"><span>${u.used ? `${bytes(u.used)} used` : ''}</span><span class="free">${location.online ? (u.free ? `${bytes(u.free)} free` : 'Online') : ''}</span></div>${u.used && u.free ? `<span class="managed-storage-meter"><i style="width:${u.percent}%"></i></span>` : ''}</div>
     </button>`;
   }
   function render() {

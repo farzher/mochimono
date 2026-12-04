@@ -12,7 +12,7 @@ import { handleThumbnails, cleanupThumbnail } from './thumbnail-server.js';
 import { handleCollections } from './collections-server.js';
 import { handleBackupPolicy, getDrive } from './backup-policy-server.js';
 import { handleMetadata } from './metadata-server.js';
-import { sourceTimeline } from './lib/local-date.js';
+import { sourceTimeline } from './web/local-date.js';
 import { handleIntegrity } from './integrity-server.js';
 import { handleCompressionServer } from './compression-server.js';
 import { handleRepresentationPolicyServer } from './representation-policy-server.js';
@@ -203,10 +203,12 @@ async function handleCoreApi(req, res, url) {
     const files = db.prepare(`
       SELECT o.hash, o.size, o.mime, o.created_at AS createdAt,
              MIN(s.filename) AS filename, MIN(s.original_path) AS originalPath, MIN(s.mtime) AS mtime,
+             CASE WHEN MIN(COALESCE(ir.root_path, '')) = MAX(COALESCE(ir.root_path, '')) THEN MIN(ir.root_path) END AS rootPath,
              mm.captured_at AS capturedAt, mm.source AS embeddedSource,
              EXISTS (SELECT 1 FROM reviewed_hashes rh WHERE rh.hash = o.hash) AS reviewed,
              (SELECT COUNT(*) FROM replicas r WHERE r.object_hash = o.hash) AS backupCount
       FROM sources s JOIN objects o ON o.hash = s.object_hash
+      LEFT JOIN import_roots ir ON ir.import_id = s.import_id
       LEFT JOIN media_metadata mm ON mm.object_hash = o.hash
       WHERE s.import_id IN (SELECT id FROM imports WHERE source_name = ?) AND o.state = 'active'
         AND substr(s.original_path, 1, ?) = ?

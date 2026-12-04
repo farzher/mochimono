@@ -1,6 +1,8 @@
+import { SIGLIP_MODEL, DINO_MODEL } from './ai-models.js';
+
 const AI_DB='mochimono-ai',AI_VERSION=2,EMBEDDINGS='embeddings',EMBED_SCHEMA=3;
 const VIS_DB='mochimono-visual-similarity',VIS_VERSION=1,VIS_STORE='fingerprints';
-const DINO_VERSION='dinov3-vitb16-v2',SIGLIP_VERSION='siglip2-base-224-v2';
+const DINO_VERSION=DINO_MODEL.indexVersion,SIGLIP_VERSION=SIGLIP_MODEL.indexVersion;
 const ED=32,CD=16,HASH_RE=/^[a-f0-9]{64}$/;
 let canceled=false;
 const post=(type,payload={})=>self.postMessage({type,...payload});

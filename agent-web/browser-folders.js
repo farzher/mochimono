@@ -82,23 +82,10 @@ if (folders) {
       const previews=manifest
         .filter(row=>row.hash&&(String(row.mime||'').startsWith('image/')||String(row.mime||'').startsWith('video/')))
         .sort((a,b)=>Number(b.lastModified||0)-Number(a.lastModified||0))
-        .slice(0,3)
+        .slice(0,5)
         .map(row=>({hash:row.hash,mime:row.mime}));
       return {...source,permission:await permission(source.handle),files:manifest.length,bytes:manifest.reduce((sum,row)=>sum+(Number(row.size)||0),0),previews};
     }));
-  }
-
-  function pathParts(path) {
-    const clean=String(path||'').replace(/[\\/]+$/,'');
-    const index=Math.max(clean.lastIndexOf('\\'),clean.lastIndexOf('/'));
-    if(index<0)return {parent:'',name:clean||path};
-    return {parent:clean.slice(0,index+1),name:clean.slice(index+1)||clean};
-  }
-
-  function titleHtml(source) {
-    const shown=source.rootPath||source.name;
-    const {parent,name}=pathParts(shown);
-    return `${parent?`<span class="storage-path-parent">${esc(parent)}</span>`:''}<b class="storage-path-name">${esc(name)}</b>`;
   }
 
   function previewCell(file,index) {
@@ -111,23 +98,28 @@ if (folders) {
     const detail=detailCache.get(String(source.id))||source;
     const previews=detail.previews||[];
     const hasStats=Number.isFinite(detail.files);
-    const meta=hasStats?`${Number(detail.files||0).toLocaleString()} files · ${bytes(detail.bytes)}`:'';
+    const meta=hasStats&&(source.lastSynced||detail.files)?`${Number(detail.files||0).toLocaleString()} files · ${bytes(detail.bytes)}`:'Contents not yet indexed';
     const permissionState=detail.permission||'';
-    const health=source.lastError?'bad':permissionState&&permissionState!=='granted'?'warn':permissionState==='granted'?'ok':'';
+    const health=permissionState&&permissionState!=='granted'?'warn':source.lastError?'bad':permissionState==='granted'?'ok':'';
     const live=liveSyncs.get(String(source.id));
     const busy=live?.state==='running';
     const queued=live?.state==='queued';
     const liveText=busy?`Indexing · ${Number(live.scanned||0).toLocaleString()} files`:queued?'Waiting to index':'';
-    return `<article class="storage-item folder-item browser-folder-item${busy?' source-busy':''}${queued?' source-queued':''}" data-browser-folder="${esc(source.id)}" data-source-cloud="${source.cloud?'1':'0'}" data-source-scope="${esc(source.scope)}" data-source-health="${health}" data-source-checked="${source.lastSynced?'1':'0'}">
-      <a class="storage-folder-samples storage-source-link" href="#" title="Library">${[0,1,2].map(index=>previewCell(previews[index],index)).join('')}</a>
-      <div class="storage-copy"><div class="storage-title"><strong title="${esc(source.rootPath||source.name)}">${titleHtml(source)}</strong></div><div class="storage-meta">${meta?`<span data-browser-stats>${esc(meta)}</span>`:''}<span class="browser-source-live" data-browser-live${liveText?'':" hidden"}>${esc(liveText)}</span></div></div>
-      <details class="source-action-menu"><summary aria-label="Folder actions" title="Folder actions">•••</summary><div class="item-actions"><button class="action-link" data-browser-remove>Remove source</button></div></details>
+    return `<article class="storage-item folder-item browser-folder-item${busy?' source-busy':''}${queued?' source-queued':''}" data-browser-folder="${esc(source.id)}" data-browser-path="${esc(source.rootPath||source.name)}" data-folder-import-id="${Number(source.importId)||0}" data-source-cloud="${source.cloud?'1':'0'}" data-source-scope="${esc(source.scope)}" data-source-health="${health}" data-source-checked="${source.lastSynced?'1':'0'}">
+      <a class="storage-folder-samples storage-source-link" href="#" aria-label="View folder in Library">${[0,1,2,3,4].map(index=>previewCell(previews[index],index)).join('')}</a>
+      <div class="storage-copy"><div class="storage-title"><a class="storage-source-link" href="#">${esc(source.name)}</a></div>
+      <div class="source-origin">This device · Browser access</div><div class="source-stats" data-browser-stats>${esc(meta)}</div><span class="source-scope">${source.scope==='media'?'Photos &amp; videos only':'All files'}</span>
+      <span class="browser-source-live" data-browser-live${liveText?'':" hidden"}>${esc(liveText)}</span>
+      <div class="source-controls">
+        <div><span class="item-state" data-folder-status>Checking…</span><div class="source-coverage" data-folder-coverage hidden></div></div>
+        <button type="button" class="action-link source-manage" data-source-settings>Manage<span aria-hidden="true"> ›</span></button>
+      </div></div>
     </article>`;
   }
 
   function sourceKey(source) {
     const detail=detailCache.get(String(source.id));
-    return [source.id,source.name,source.rootPath,source.scope,Boolean(source.cloud),source.lastError||'',source.lastSynced||'',detail?.permission||'',detail?.files??null,detail?.bytes??null,(detail?.previews||[]).map(item=>item.hash),liveSyncs.has(String(source.id))];
+    return [source.id,source.name,source.rootPath,source.importId,source.scope,Boolean(source.cloud),source.lastError||'',source.lastSynced||'',detail?.permission||'',detail?.files??null,detail?.bytes??null,(detail?.previews||[]).map(item=>item.hash),liveSyncs.has(String(source.id))];
   }
 
   function render(sources) {
@@ -230,19 +222,17 @@ if (folders) {
   window.addEventListener('mochimono:browser-folders-changed',onChanged);
   window.addEventListener('mochimono:browser-folders-ready',onReady);
 
-  folders.addEventListener('click',async event=>{
-    const remove=event.target.closest('[data-browser-remove]');if(!remove)return;
-    const row=remove.closest('[data-browser-folder]'),id=row?.dataset.browserFolder;if(!id)return;
-    remove.disabled=true;
-    try{await (await ensureApi()).remove(id);detailCache.delete(id);schedule(0,true);}catch{}finally{remove.disabled=false;}
-  },true);
-
   new MutationObserver(records=>{
     if(writingRows||!lastSources.length)return;
     if(records.some(record=>record.addedNodes.length||record.removedNodes.length)&&!folders.querySelector(':scope > [data-browser-folder]')){renderedKey='';render(lastSources);}
   }).observe(folders,{childList:true});
 
   frame?.addEventListener('load',()=>{exposeToFrame();});
-  window.mochimonoBrowserFolderShell={setCloud,setScope,sync,refresh:()=>schedule(0,true),activate:ensureApi};
+  async function remove(id) {
+    await (await ensureApi()).remove(id);
+    detailCache.delete(id);
+    schedule(0,true);
+  }
+  window.mochimonoBrowserFolderShell={setCloud,setScope,sync,remove,refresh:()=>schedule(0,true),activate:ensureApi};
   schedule(0,true);
 }

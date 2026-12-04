@@ -107,7 +107,7 @@ function selectCard(card, scroll = true) {
   document.documentElement.classList.add('keyboard-navigation-active');
   card.focus({ preventScroll: true });
   if (scroll) card.scrollIntoView({ behavior: 'auto', block: 'nearest', inline: 'nearest' });
-  window.mochimonoThumbnails?.prioritize?.(thumbnailNeighborhood(card));
+  if (!window.mochimonoStableGrid?.owns?.()) window.mochimonoThumbnails?.prioritize?.(thumbnailNeighborhood(card));
   return true;
 }
 
@@ -486,7 +486,7 @@ function returnTo(hash) {
 window.mochimonoGridKeyboard = { press, release, reset };
 
 document.addEventListener('keydown', event => {
-  if (!arrows.has(event.key) || editingControl(event)) return;
+  if (!arrows.has(event.key) || editingControl(event) || event.target.closest?.('.library-ignored-dialog')) return;
   if (!viewer?.hidden) {
     markViewerRapid();
     if (!gridActive() || (event.key !== 'ArrowUp' && event.key !== 'ArrowDown')) return;

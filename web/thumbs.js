@@ -2,32 +2,37 @@ const files = document.querySelector('#files');
 const viewer = document.querySelector('#viewer');
 const CLIENT = document.documentElement.classList.contains('client-library');
 const THUMB_VERSION = 1;
-const CHECK_LIMIT = 160;
+const CHECK_LIMITS = [160, 64];
 const RECHECK_DELAY = CLIENT ? 140 : 500;
 const CARD_PRELOAD_MARGIN = Math.max(900, Math.round(innerHeight * 2.25));
 const IMAGE_POOL_MAX = 512;
+const IMAGE_POOL_BYTES = 128 * 1024 * 1024;
 const MAX_IMAGE_LOADS = 16;
-const NEAR_LOAD_LIMIT = 4;
+const NEAR_LOAD_LIMIT = 8;
 
 const states = new Map();
 const cardsByHash = new Map();
 const dimensions = new Map();
 const nearby = new Set();
-const prioritized = new Set();
-const visible = new Set();
+let prioritized = new Set();
+let visible = new Set();
 const preparedCards = new WeakSet();
 const imagePool = new Map();
 const externalQueue = new Map();
 const waitersByHash = new Map();
 const browserFallback = CLIENT ? null : import('./browser-thumbnail-fallback.js').catch(() => null);
 
-const loadWork = [[], []];
-const queuedCards = new WeakMap();
+const loadWork = [new Set(), new Set()];
+const decodingImages = new WeakSet();
 
+let poolBytes = 0;
 let activeImageLoads = 0;
+let loadTimer = 0;
+let gridLoadsPaused = false;
 let checkTimer = 0;
 let checkAt = 0;
-let checking = false;
+const checking = [false, false];
+const checkingHashes = new Set();
 
 const IMAGE_EXTENSIONS = new Set(['jpg','jpeg','png','gif','webp','heic','heif','avif','bmp','tif','tiff']);
 const VIDEO_EXTENSIONS = new Set(['mp4','m4v','mov','mkv','webm','avi','mpg','mpeg','m2v','mts','m2ts','3gp']);
@@ -35,7 +40,7 @@ const VIDEO_EXTENSIONS = new Set(['mp4','m4v','mov','mkv','webm','avi','mpg','mp
 const extension = name => String(name || '').toLowerCase().match(/\.([^.]+)$/)?.[1] || '';
 const filename = card => card.dataset.filename || card.title || card.querySelector('strong')?.textContent || '';
 const thumbUrl = hash => `/api/thumbs/${hash}?v=${THUMB_VERSION}`;
-const clampTier = value => Math.max(0, Math.min(1, Number(value) || 0));
+const imageBytes = image => image.naturalWidth * image.naturalHeight * 4;
 
 function kind(card) {
   if (card.classList.contains('video-card')) return 'video';
@@ -48,10 +53,9 @@ function kind(card) {
 
 function cardsIn(node) {
   if (!(node instanceof Element)) return [];
-  const cards = [];
-  if (node.matches('[data-hash]')) cards.push(node);
-  cards.push(...node.querySelectorAll('[data-hash]'));
-  return cards;
+  if (node.matches('.stable-grid-row')) return node.children;
+  if (node.matches('.file-card,.file-row,.file-folder-row')) return node.dataset.hash ? [node] : [];
+  return node.querySelectorAll('[data-hash]');
 }
 
 function stateFor(hash) {
@@ -98,7 +102,8 @@ function unindexCard(card) {
   prioritized.delete(card);
   visible.delete(card);
   nearby.delete(card);
-  queuedCards.delete(card);
+  loadWork[0].delete(card);
+  loadWork[1].delete(card);
   const hash = String(card?.dataset?.hash || '');
   const group = hash && cardsByHash.get(hash);
   if (!group) return;
@@ -156,21 +161,32 @@ function markFailed(hash, failure) {
   setFailedVisual(hash, true, terminal);
 }
 
-function touchPool(hash, image) {
+function takePooledImage(hash) {
+  const entry = imagePool.get(hash);
+  if (!entry) return null;
   imagePool.delete(hash);
-  imagePool.set(hash, image);
-  while (imagePool.size > IMAGE_POOL_MAX) imagePool.delete(imagePool.keys().next().value);
+  poolBytes -= entry.bytes;
+  return entry.image;
+}
+
+function touchPool(hash, image) {
+  takePooledImage(hash);
+  const bytes = imageBytes(image);
+  imagePool.set(hash, { image, bytes });
+  poolBytes += bytes;
+  while (imagePool.size > IMAGE_POOL_MAX || poolBytes > IMAGE_POOL_BYTES) takePooledImage(imagePool.keys().next().value);
 }
 
 function finishNetwork(image, pump = true) {
   if (image?.dataset?.thumbActive !== '1') return;
   delete image.dataset.thumbActive;
   activeImageLoads = Math.max(0, activeImageLoads - 1);
-  if (pump) pumpImageLoads();
+  if (pump) scheduleImageLoads();
 }
 
 function cancelCardLoad(card) {
-  queuedCards.delete(card);
+  loadWork[0].delete(card);
+  loadWork[1].delete(card);
   const image = card?.querySelector('img.cached-thumb[data-thumb-active="1"]');
   if (!image) return false;
   const hash = String(card.dataset.hash || '');
@@ -183,6 +199,7 @@ function cancelCardLoad(card) {
     const state = stateFor(hash);
     state.loading = false;
     state.nextCheck = 0;
+    if (!state.ready) scheduleCheck(0);
   }
   pending(card);
   return true;
@@ -197,7 +214,7 @@ function stashImage(card) {
   image.onerror = null;
   if (image.complete && image.naturalWidth && image.dataset.thumbDecoded === '1') {
     image.style.opacity = '1';
-    image.dataset.thumbPooled = '1';
+    finishNetwork(image);
     image.remove();
     touchPool(hash, image);
     return;
@@ -211,12 +228,8 @@ function stashImage(card) {
 }
 
 function adoptPooledImage(card, hash, box) {
-  const image = imagePool.get(hash);
-  if (!image?.complete || !image.naturalWidth || image.dataset.thumbDecoded !== '1') {
-    if (image) imagePool.delete(hash);
-    return false;
-  }
-  imagePool.delete(hash);
+  const image = takePooledImage(hash);
+  if (!image?.complete || !image.naturalWidth || image.dataset.thumbDecoded !== '1') return false;
   image.onload = null;
   image.onerror = null;
   image.hidden = false;
@@ -238,9 +251,12 @@ function adoptPooledImage(card, hash, box) {
 }
 
 async function revealLoadedImage(hash, card, image) {
-  if (!image.isConnected || image.dataset.thumbHash !== hash || image.dataset.thumbDecoded === '1') return;
+  if (!image.isConnected || image.dataset.thumbHash !== hash || image.dataset.thumbDecoded === '1' || decodingImages.has(image)) return;
+  decodingImages.add(image);
   try { await image.decode?.(); } catch {}
-  if (!image.isConnected || image.dataset.thumbHash !== hash || image.dataset.thumbDecoded === '1') return;
+  decodingImages.delete(image);
+  if (!image.isConnected || image.dataset.thumbHash !== card.dataset.hash) return;
+  hash = image.dataset.thumbHash;
   if (!image.naturalWidth || !image.naturalHeight) return;
   image.dataset.thumbDecoded = '1';
   image.hidden = false;
@@ -259,28 +275,24 @@ async function revealLoadedImage(hash, card, image) {
   state.nextCheck = 0;
   state.nextTry = 0;
   settleHashWaiters(hash);
-  loadHash(hash);
+  loadHash(hash, card);
 }
 
 function queueCard(card, tier = 1) {
   if (!card?.isConnected || !kind(card)) return;
-  tier = clampTier(tier);
-  const previous = queuedCards.get(card);
-  if (previous != null && previous <= tier) return;
-  queuedCards.set(card, tier);
-  loadWork[tier].push(card);
-  pumpImageLoads();
+  if (tier === 0) loadWork[1].delete(card);
+  else if (loadWork[0].has(card)) return;
+  loadWork[tier].add(card);
+  scheduleImageLoads();
 }
 
 function nextQueuedCard() {
-  const limits = [MAX_IMAGE_LOADS, NEAR_LOAD_LIMIT];
   for (let tier = 0; tier < loadWork.length; tier++) {
-    if (activeImageLoads >= limits[tier]) continue;
-    while (loadWork[tier].length) {
-      const card = loadWork[tier].shift();
-      if (queuedCards.get(card) !== tier) continue;
-      queuedCards.delete(card);
-      if (!card?.isConnected || (!prioritized.has(card) && !nearby.has(card))) continue;
+    if (tier === 1 && activeImageLoads >= NEAR_LOAD_LIMIT) break;
+    const queue = loadWork[tier];
+    for (const card of queue) {
+      queue.delete(card);
+      if (!card.isConnected || (!prioritized.has(card) && !nearby.has(card))) continue;
       return { card, tier };
     }
   }
@@ -322,9 +334,9 @@ function startImage(card, tier) {
   try { image.fetchPriority = tier === 0 || prioritized.has(card) ? 'high' : 'auto'; } catch {}
   state.loading = true;
   activeImageLoads++;
-  image.onload = () => {
-    finishNetwork(image);
-    if (image.isConnected) revealLoadedImage(image.dataset.thumbHash, card, image);
+  image.onload = async () => {
+    try { await revealLoadedImage(image.dataset.thumbHash, card, image); }
+    finally { finishNetwork(image); }
   };
   image.onerror = () => {
     finishNetwork(image);
@@ -346,8 +358,15 @@ function startImage(card, tier) {
   return true;
 }
 
+function scheduleImageLoads() {
+  if (loadTimer || gridLoadsPaused || document.hidden || viewer?.hidden === false) return;
+  if (!loadWork[0].size && !(loadWork[1].size && activeImageLoads < NEAR_LOAD_LIMIT)) return;
+  if (activeImageLoads < MAX_IMAGE_LOADS) loadTimer = setTimeout(pumpImageLoads, 0);
+}
+
 function pumpImageLoads() {
-  if (viewer?.hidden === false) return;
+  loadTimer = 0;
+  if (gridLoadsPaused || document.hidden || viewer?.hidden === false) return;
   while (activeImageLoads < MAX_IMAGE_LOADS) {
     const next = nextQueuedCard();
     if (!next) break;
@@ -365,12 +384,12 @@ function prepareCard(card, tier = 1, direct = false) {
   const hash = String(card.dataset.hash || '');
   const box = mediaBox(card);
   if (!hash || !box) return;
-  if (!box.querySelector('img.cached-thumb') && adoptPooledImage(card, hash, box)) return;
   const image = box.querySelector('img.cached-thumb');
-  if (image?.complete && image.naturalWidth) {
-    revealLoadedImage(hash, card, image);
+  if (image) {
+    if (tier === 0 && image.dataset.thumbActive === '1') image.fetchPriority = 'high';
     return;
   }
+  if (imagePool.has(hash) && adoptPooledImage(card, hash, box)) return;
   const state = stateFor(hash);
   if (direct && card.dataset.previewReady === '1') {
     state.ready = true;
@@ -380,8 +399,10 @@ function prepareCard(card, tier = 1, direct = false) {
   if (state.ready) queueCard(card, tier);
   else {
     pending(card);
-    state.nextCheck = Math.min(state.nextCheck || Infinity, performance.now());
-    scheduleCheck(0);
+    if (state.terminal || state.loading) return;
+    const now = performance.now();
+    if (tier === 0 && !state.failed) state.nextCheck = Math.min(state.nextCheck, now + RECHECK_DELAY);
+    scheduleCheck(Math.max(0, state.nextCheck - now));
   }
 }
 
@@ -454,23 +475,16 @@ function release(node) {
   for (const card of cardsIn(node)) cleanupCard(card);
 }
 
-function loadHash(hash) {
+function loadHash(hash, except) {
   for (const card of cardsByHash.get(String(hash || '')) || []) {
-    if (!card.isConnected) continue;
+    if (card === except || !card.isConnected) continue;
     if (prioritized.has(card)) queueCard(card, visible.has(card) ? 0 : 1);
     else if (nearby.has(card)) queueCard(card, 1);
   }
 }
 
-function cardCheckSet() {
-  const result = new Set();
-  if (viewer?.hidden === false) return result;
-  for (const card of prioritized) if (card?.isConnected) result.add(card);
-  for (const card of nearby) if (card?.isConnected) result.add(card);
-  return result;
-}
-
 function scheduleCheck(delay = 50) {
+  if (document.hidden || (gridLoadsPaused && !externalQueue.size)) return;
   const at = performance.now() + Math.max(0, delay);
   if (checkTimer && checkAt <= at) return;
   if (checkTimer) clearTimeout(checkTimer);
@@ -481,16 +495,8 @@ function scheduleCheck(delay = 50) {
 function scheduleOutstanding() {
   const now = performance.now();
   let next = Infinity;
-  for (const hash of externalQueue.keys()) {
-    const state = stateFor(hash);
-    if (!state.ready && !state.terminal) next = Math.min(next, state.nextCheck || now);
-  }
-  for (const card of cardCheckSet()) {
-    if (!kind(card)) continue;
-    const hash = String(card.dataset.hash || '');
-    const state = stateFor(hash);
-    if (state.ready || state.loading || state.terminal) continue;
-    next = Math.min(next, state.nextCheck || now);
+  for (const { urgent, due } of checkCandidates().values()) {
+    if (!checking[urgent ? 0 : 1]) next = Math.min(next, due);
   }
   if (Number.isFinite(next)) scheduleCheck(Math.max(0, next - now));
 }
@@ -526,6 +532,19 @@ function settleHashWaiters(hash) {
   }
 }
 
+function markReady({ hash, width, height }) {
+  const state = stateFor(hash);
+  const wasFailed = state.failed;
+  state.ready = true;
+  state.failed = state.terminal = false;
+  state.nextCheck = state.nextTry = 0;
+  externalQueue.delete(hash);
+  if (wasFailed) setFailedVisual(hash, false);
+  rememberDimensions(hash, width, height);
+  loadHash(hash);
+  settleHashWaiters(hash);
+}
+
 async function checkBatch(hashes, background) {
   if (!hashes.length) return;
   const response = await fetch('/api/thumbs/check', {
@@ -544,17 +563,10 @@ async function checkBatch(hashes, background) {
   for (const hash of hashes) {
     const item = ready.get(hash);
     const failure = failures.get(hash);
-    if (item || failure) externalQueue.delete(hash);
+    if (failure) externalQueue.delete(hash);
     const state = stateFor(hash);
     if (item) {
-      state.ready = true;
-      state.failed = false;
-      state.terminal = false;
-      state.nextCheck = 0;
-      state.nextTry = 0;
-      setFailedVisual(hash, false);
-      rememberDimensions(hash, item.width, item.height);
-      loadHash(hash);
+      markReady(item);
     } else if (state.ready || state.loading) {
       state.nextCheck = now + RECHECK_DELAY;
     } else if (failure) {
@@ -565,64 +577,75 @@ async function checkBatch(hashes, background) {
       state.terminal = false;
       state.nextCheck = now + Math.max(RECHECK_DELAY, Number(pendingByHash.get(hash)?.retryAfterMs) || 1000);
       setFailedVisual(hash, false);
-      if (missingFromServer.has(hash)) request.push(hash);
+      if (missingFromServer.has(hash)) {
+        if (gridLoadsPaused && !externalQueue.has(hash)) state.nextCheck = now;
+        else request.push(hash);
+      }
     }
     settleHashWaiters(hash);
   }
   requestMissing(request);
 }
 
-function candidateHashes() {
-  const now = performance.now();
+function checkCandidates() {
   const byHash = new Map();
+  const add = (hash, urgent) => {
+    if (!hash || checkingHashes.has(hash)) return;
+    const state = states.get(hash);
+    if (!state || state.ready || state.loading || state.terminal) return;
+    const current = byHash.get(hash);
+    if (!current) byHash.set(hash, { hash, urgent, due:state.nextCheck });
+    else if (urgent) current.urgent = true;
+  };
+  if (!gridLoadsPaused && viewer?.hidden !== false) {
+    for (const card of prioritized) if (card.isConnected) add(card.dataset.hash, visible.has(card));
+    for (const card of nearby) if (card.isConnected) add(card.dataset.hash, false);
+  }
   for (const [hash, item] of externalQueue) {
     const state = stateFor(hash);
     if (state.ready || state.terminal) {
       settleHashWaiters(hash);
       externalQueue.delete(hash);
-      continue;
-    }
-    if (now < (state.nextCheck || 0)) continue;
-    byHash.set(hash, { hash, urgent:item.background === false, due:state.nextCheck || 0 });
+    } else add(hash, !item.background);
   }
-  for (const card of cardCheckSet()) {
-    if (!kind(card)) continue;
-    const hash = String(card.dataset.hash || '');
-    if (!hash) continue;
-    const state = stateFor(hash);
-    if (state.ready || state.loading || state.terminal || now < (state.nextCheck || 0)) continue;
-    const urgent = visible.has(card);
-    const current = byHash.get(hash);
-    if (!current) byHash.set(hash, { hash, urgent, due:state.nextCheck || 0 });
-    else if (urgent) current.urgent = true;
-  }
-  return [...byHash.values()].sort((a, b) => Number(b.urgent) - Number(a.urgent) || a.due - b.due).slice(0, CHECK_LIMIT);
+  return byHash;
 }
 
-async function runChecks() {
-  checkTimer = 0;
-  checkAt = 0;
-  if (checking || document.hidden) return;
-  const candidates = candidateHashes();
-  if (!candidates.length) {
-    scheduleOutstanding();
-    return;
-  }
-  const urgent = candidates.filter(item => item.urgent).map(item => item.hash);
-  const background = candidates.filter(item => !item.urgent).map(item => item.hash);
-  checking = true;
+async function runCheckLane(hashes, lane) {
+  checking[lane] = true;
+  for (const hash of hashes) checkingHashes.add(hash);
   try {
-    await Promise.all([
-      urgent.length ? checkBatch(urgent, false) : null,
-      background.length ? checkBatch(background, true) : null
-    ]);
+    await checkBatch(hashes, lane === 1);
   } catch {
     const retry = performance.now() + 900;
-    for (const item of candidates) stateFor(item.hash).nextCheck = retry;
+    for (const hash of hashes) {
+      const state = stateFor(hash);
+      if (!state.ready) state.nextCheck = retry;
+    }
   } finally {
-    checking = false;
+    checking[lane] = false;
+    for (const hash of hashes) checkingHashes.delete(hash);
     scheduleOutstanding();
   }
+}
+
+function runChecks() {
+  checkTimer = 0;
+  checkAt = 0;
+  if (document.hidden) return;
+  const now = performance.now();
+  const batches = [[], []];
+  let next = Infinity;
+  for (const { hash, urgent, due } of checkCandidates().values()) {
+    const lane = urgent ? 0 : 1;
+    if (checking[lane]) continue;
+    if (due <= now && batches[lane].length < CHECK_LIMITS[lane]) batches[lane].push(hash);
+    else if (due > now) next = Math.min(next, due);
+  }
+  for (let lane = 0; lane < batches.length; lane++) {
+    if (batches[lane].length) void runCheckLane(batches[lane], lane);
+  }
+  if (Number.isFinite(next)) scheduleCheck(next - now);
 }
 
 function ensureHashes(hashes, options = {}) {
@@ -662,29 +685,40 @@ window.mochimonoThumbnails = {
   release,
   retarget:retargetCard,
   ensureHashes,
-  prioritize(cards, { visibleCount = Infinity } = {}) {
-    const next = new Set();
-    for (const card of Array.isArray(cards) ? cards : [cards]) if (card?.isConnected && kind(card)) next.add(card);
-    let canceled = false;
-    for (const card of prioritized) {
-      if (next.has(card) || nearby.has(card)) continue;
-      canceled = cancelCardLoad(card) || canceled;
-    }
-    prioritized.clear();
-    visible.clear();
-    let index = 0;
-    for (const card of next) {
-      const tier = index++ < visibleCount ? 0 : 1;
+  restorePooledRow(row) {
+    if (!imagePool.size) return;
+    for (const card of row.children) {
+      const hash = card.dataset.hash;
+      if (!imagePool.has(hash) || !card.classList.contains('media-card')) continue;
+      const box = card.firstElementChild;
+      if (!box || box.querySelector('img.cached-thumb') || !adoptPooledImage(card, hash, box)) continue;
       if (!preparedCards.has(card)) {
         preparedCards.add(card);
         indexCard(card);
       }
+    }
+  },
+  markReady(items) {
+    for (const item of items) if (states.has(item.hash) && !states.get(item.hash).ready) markReady(item);
+  },
+  prioritize(cards, { visibleCount = Infinity, refresh = false } = {}) {
+    const previous = prioritized;
+    const previousVisible = visible;
+    prioritized = new Set();
+    visible = new Set();
+    let index = 0;
+    for (const card of cards) {
+      const tier = index++ < visibleCount ? 0 : 1;
+      if (!card?.isConnected || !kind(card) || prioritized.has(card)) continue;
       prioritized.add(card);
       if (tier === 0) visible.add(card);
-      prepareCard(card, tier, true);
+      if (tier === 1 && loadWork[0].delete(card)) loadWork[1].add(card);
+      if (refresh || !previous.has(card) || (tier === 0 && !previousVisible.has(card))) prepareCard(card, tier, true);
     }
-    if (canceled) pumpImageLoads();
-    scheduleCheck(0);
+    for (const card of previous) {
+      if (!prioritized.has(card) && !nearby.has(card)) cancelCardLoad(card);
+    }
+    scheduleImageLoads();
   },
   clearPriority() {
     let canceled = false;
@@ -694,7 +728,7 @@ window.mochimonoThumbnails = {
     }
     prioritized.clear();
     visible.clear();
-    if (canceled) pumpImageLoads();
+    if (canceled) scheduleImageLoads();
   },
   state() {
     return {
@@ -702,11 +736,11 @@ window.mochimonoThumbnails = {
       nearby:nearby.size,
       prioritized:prioritized.size,
       pooled:imagePool.size,
-      queuedImages:loadWork.reduce((sum, queue) => sum + queue.length, 0),
+      queuedImages:loadWork[0].size + loadWork[1].size,
       activeImageLoads,
       states:states.size,
       external:externalQueue.size,
-      checking
+      checking:checking[0] || checking[1]
     };
   }
 };
@@ -715,6 +749,7 @@ if (files) {
   prepare(files);
   new MutationObserver(records => {
     for (const record of records) {
+      if (record.target.classList?.contains('media-thumb')) continue;
       // Moving/reusing a card during layout is not an unmount. Cleaning up a
       // connected card here strips its decoded image from the new grid.
       for (const node of record.removedNodes) if (node instanceof Element && !node.isConnected) release(node);
@@ -723,12 +758,32 @@ if (files) {
   }).observe(files, { childList:true, subtree:true });
   document.addEventListener('visibilitychange', () => {
     if (!document.hidden) {
-      pumpImageLoads();
+      scheduleImageLoads();
       scheduleOutstanding();
     }
   });
+  window.addEventListener('mochimono:grid-fast-scroll-start', () => {
+    // Finish in-flight work for still-mounted cards, but don't start downloads
+    // or thumbnail-generation checks for tiles that are flying past.
+    gridLoadsPaused = true;
+    if (loadTimer) clearTimeout(loadTimer);
+    loadTimer = 0;
+    if (checkTimer && !externalQueue.size) {
+      clearTimeout(checkTimer);
+      checkTimer = checkAt = 0;
+    }
+  });
+  window.addEventListener('mochimono:grid-fast-scroll-end', () => {
+    requestAnimationFrame(() => {
+      if (window.mochimonoGridInteraction?.rapid?.()) return;
+      gridLoadsPaused = false;
+      // These tasks run after the grid has reprioritized the resting viewport.
+      scheduleImageLoads();
+      scheduleOutstanding();
+    });
+  });
   window.addEventListener('mochimono:grid-interaction-end', () => {
-    pumpImageLoads();
+    scheduleImageLoads();
     scheduleOutstanding();
   });
   window.addEventListener('mochimono:catalog-updated', () => {
@@ -749,10 +804,14 @@ if (files) {
   });
   if (viewer && typeof MutationObserver === 'function') {
     new MutationObserver(() => {
-      if (viewer.hidden) pumpImageLoads();
+      if (viewer.hidden) {
+        scheduleImageLoads();
+        scheduleOutstanding();
+      }
     }).observe(viewer, { attributes:true, attributeFilter:['hidden'] });
   }
   addEventListener('beforeunload', () => {
+    if (loadTimer) clearTimeout(loadTimer);
     if (checkTimer) clearTimeout(checkTimer);
   }, { once:true });
 }

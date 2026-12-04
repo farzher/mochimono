@@ -1,3 +1,5 @@
+import { ignoreFolderMenu, ignoreTargetForImport } from './source-ignore.js';
+
 const views = document.querySelector('#views');
 const gridFolderToggle = document.querySelector('#gridFolderToggle');
 const gridFolderStrip = document.querySelector('#gridFolderStrip');
@@ -151,6 +153,17 @@ gridFolderToggle.addEventListener('click', () => {
   gridFoldersEnabled = !gridFoldersEnabled;
   localStorage.setItem(GRID_FOLDERS_KEY, gridFoldersEnabled ? '1' : '0');
   refresh();
+});
+
+gridFolderStrip.addEventListener('contextmenu', event => {
+  if (!CLIENT) return;
+  const card = event.target.closest('.grid-folder-card');
+  if (!card) return;
+  const {importId,path} = state();
+  const child = card.dataset.gridFolderName;
+  ignoreFolderMenu(event, () => child
+    ? ignoreTargetForImport(importId,[path,child].filter(Boolean).join('/'))
+    : ignoreTargetForImport(card.dataset.gridFolderSource,''));
 });
 
 gridFolderStrip.addEventListener('click', event => {

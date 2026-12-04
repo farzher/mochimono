@@ -53,12 +53,11 @@ export function reviewIntake(folders, { inaccessible = 0, looseFiles = 0 } = {})
   void browserApi().catch(() => {});
 }
 
-export async function chooseLibraryFolder(fallback) {
-  if (!window.showDirectoryPicker) return fallback();
+export async function chooseLibraryFolder(onError, onPicked) {
   try {
-    reviewIntake([await window.showDirectoryPicker({ mode:'read' })]);
+    onPicked([await window.showDirectoryPicker({ mode:'read' })]);
   } catch (error) {
-    if (error.name !== 'AbortError') fallback();
+    if (error.name !== 'AbortError') onError(error);
   }
 }
 

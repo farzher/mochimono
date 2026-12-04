@@ -284,7 +284,8 @@ function navigateList(key) {
 
 files.addEventListener('pointermove', event => {
   if (event.pointerType === 'touch') return;
-  setPointerHash(event.target.closest('.file-card[data-hash]')?.dataset.hash || '');
+  const card = event.target.closest('.file-card[data-hash]') || event.target.closest('.grid-source-shortcut')?.previousElementSibling;
+  setPointerHash(card?.dataset.hash || '');
 });
 files.addEventListener('pointerleave', () => setPointerHash(''));
 files.addEventListener('focusin', event => {
@@ -305,6 +306,7 @@ search?.addEventListener('input', () => {
 });
 
 document.addEventListener('keydown', event => {
+  if (event.target.closest?.('dialog[open],.exact-folder-bar,.exact-subfolders,.library-filter-menu')) return;
   const viewerOpenNow = !viewer.hidden;
   if (typingTarget(event.target) && !viewerOpenNow) return;
   if (viewerOpenNow) {
@@ -332,6 +334,7 @@ document.addEventListener('keydown', event => {
   }
   if (!['grid','list'].includes(view)) return;
   if (event.code === 'Space' || event.key === 'Enter') {
+    if (event.target.closest?.('.grid-source-shortcut')) return;
     if (openCard(currentCard())) {
       event.preventDefault();
       event.stopImmediatePropagation();

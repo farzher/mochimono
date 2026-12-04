@@ -1,11 +1,12 @@
+import { TRANSFORMERS_URL, SIGLIP_MODEL, DINO_MODEL } from './ai-models.js';
+
 const AI_DB='mochimono-ai',AI_VERSION=2,EMBEDDINGS='embeddings',EMBEDDING_SCHEMA=3;
-const DINO_VERSION='dinov3-vitb16-v2',SIGLIP_VERSION='siglip2-base-224-v2';
+const DINO_VERSION=DINO_MODEL.indexVersion,SIGLIP_VERSION=SIGLIP_MODEL.indexVersion;
 const VIS_DB='mochimono-visual-similarity',VIS_VERSION=1,VIS_STORE='fingerprints';
 const HASH_RE=/^[a-f0-9]{64}$/;
 const PROJ_DIM=64,LSH_TABLES=16,LSH_BITS=14,APPROX_K=8,EXACT_K=10,MAX_BUCKET_SCAN=40;
 const DINO_BASE=.84,SIGLIP_BASE=.90;
-const TRANSFORMERS_URL='https://cdn.jsdelivr.net/npm/@huggingface/transformers@4.2.0';
-const SIGLIP_MODEL_ID='onnx-community/siglip2-base-patch16-224-ONNX';
+const SIGLIP_MODEL_ID=SIGLIP_MODEL.id;
 const COLOR_CACHE_VERSION='ai-sort-color-v1',STRUCTURE_CACHE_VERSION='ai-sort-structure-v1';
 const TOPICS=[
   ['People','a photo of a person, portrait, face or people'],

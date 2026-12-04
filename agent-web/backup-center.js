@@ -36,7 +36,7 @@ function render(){
     return !stat||!stat.available||!stat.lastSynced||stat.lastError||stat.pending;
   });
   const browserRoots=[...document.querySelectorAll('#folders [data-browser-folder][data-source-cloud="1"]')];
-  for(const row of browserRoots)if(row.dataset.sourceChecked!=='1'||row.dataset.sourceHealth!=='ok'||row.matches('.source-busy,.source-queued'))unknown.push({path:row.querySelector('.storage-title strong')?.textContent || 'Browser folder'});
+  for(const row of browserRoots)if(row.dataset.sourceChecked!=='1'||row.dataset.sourceHealth!=='ok'||row.matches('.source-busy,.source-queued'))unknown.push({path:row.dataset.browserPath || 'Browser folder'});
   const places=new Map();
   for(const location of model.locations || [])if(location.place)places.set(location.place.trim().toLowerCase(),location.place);
   section.querySelector('#backupPlaceNames').innerHTML=[...places.values()].sort().map(place=>`<option value="${esc(place)}"></option>`).join('');
@@ -55,7 +55,7 @@ function render(){
   const chips=[];
   const chip=(label,attributes='',warning=false)=>`<button class="backup-status-chip${warning?' warning':''}" ${attributes}>${label}</button>`;
   if(unknown.length)chips.push(chip(`${number(unknown.length)} to check`,'data-backup-status-details',true));
-  if(browseFolders)chips.push(chip(`${number(browseFolders)} browse only`,'data-backup-status-details'));
+  if(browseFolders)chips.push(chip(`${number(browseFolders)} library only`,'data-backup-status-details'));
   if(summary.ignoredSourceFiles)chips.push(chip(`${number(summary.ignoredSourceFiles)} excluded`,'data-backup-status-details'));
   if(oneCopy)chips.push(chip(`${number(oneCopy)} one copy`,'data-backup-status-details',true));
   if(summary.unlinkedFiles)chips.push(chip(`${number(summary.unlinkedFiles)} to review`,'data-view="unlinked"',true));

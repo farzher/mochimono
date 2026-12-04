@@ -1,3 +1,5 @@
+import { quickMenu } from './quick-menu.js';
+
 const UI_KEY = 'mochimono-library-ui';
 const UI_VERSION = 2;
 const files = document.querySelector('#files');
@@ -7,6 +9,18 @@ const collectionFilter = document.querySelector('#collectionFilter');
 const search = document.querySelector('#search');
 const typeFilter = document.querySelector('#typeFilter');
 const sort = document.querySelector('#sort');
+document.addEventListener('contextmenu', event => {
+  if (!event.target.closest('.date-rail') || !sort) return;
+  event.preventDefault();
+  quickMenu('Sort by', {x:event.clientX,y:event.clientY}, [...sort.options].filter(option => !option.disabled && !option.hidden).map(option => ({
+    label:option.label, current:option.selected,
+    run:() => {
+      if (sort.value === option.value) return;
+      sort.value = option.value;
+      sort.dispatchEvent(new Event('change', {bubbles:true}));
+    }
+  })));
+});
 const selectToggle = document.querySelector('#selectFiles');
 const selectionBar = document.querySelector('#selectionBar');
 const selectionCount = document.querySelector('#selectionCount');

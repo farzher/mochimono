@@ -1,6 +1,7 @@
-import { buildSearchText, fileKind as kind, matchesDetails, matchesSmart, normalizeText, queryTerms } from './search-query.js';
+import { buildSearchText, fileKind as kind, isVisualMedia, matchesDetails, matchesSmart, normalizeText, queryTerms } from './search-query.js';
 import { sortRandom } from './random-sort.js';
 import { installRailHover } from './rail-hover.js';
+import { preferDate } from './local-date.js';
 
 const $ = selector => document.querySelector(selector);
 const $$ = selector => [...document.querySelectorAll(selector)];
@@ -101,7 +102,8 @@ function typeLabel(file) {
 function matchesType(file) {
   if (!type) return true;
   const value = kind(file);
-  if (type === 'media') return value === 'image' || value === 'video';
+  if (type === 'media') return isVisualMedia(value);
+  if (type === 'not-media') return !isVisualMedia(value);
   if (type === 'application') return value === 'application' || value === 'text';
   if (type === 'other') return !['image','video','audio','text','application'].includes(value);
   return value === type;
@@ -209,6 +211,7 @@ function rebuildIndexes() {
   sourceNames = new Map(imports.map(item => [Number(item.id), String(item.sourceName || '')]));
   searchIndexDirty = true;
   if (String($('#search')?.value || '').trim()) rebuildSearchIndex();
+  renderLibraryTotal();
 }
 
 function catalogFile(hash) {
@@ -216,18 +219,24 @@ function catalogFile(hash) {
   return Number.isInteger(index) ? catalog[index] : exactFolderFiles?.get(hash) || null;
 }
 
+function renderLibraryTotal() {
+  const total = $('#libraryTotal');
+  let photos = 0;
+  for (const file of catalog) if (kind(file) === 'image') photos++;
+  total.textContent = `${catalog.length.toLocaleString()} ${catalog.length === 1 ? 'file' : 'files'} total · ${photos.toLocaleString()} ${photos === 1 ? 'photo' : 'photos'}`;
+  total.hidden = false;
+}
+
 function renderFileCount(count = filtered.length) {
   const element = $('#fileCount');
   if (!element) return;
   if (exactFolderFiles) {
-    element.textContent = `${Number(count).toLocaleString()} ${count === 1 ? 'image' : 'images'}`;
-    element.title = 'Images directly in this folder';
+    element.textContent = `${Number(count).toLocaleString()} ${count === 1 ? 'file' : 'files'}`;
+    element.title = 'Photos and videos in this folder and its subfolders';
     return;
   }
-  element.textContent = CLIENT && count === catalog.length
-    ? `${Number(count).toLocaleString()} ${count === 1 ? 'file' : 'files'}`
-    : `${Number(count).toLocaleString()} / ${catalog.length.toLocaleString()} files`;
-  element.title = `${Number(count).toLocaleString()} in this view · ${catalog.length.toLocaleString()} total`;
+  element.textContent = `${Number(count).toLocaleString()} shown`;
+  element.title = 'Files in this view';
 }
 
 function timelineMs(file) { return sort === 'date-added' ? file.addedMs || file.dateMs || 0 : file.dateMs || 0; }
@@ -1060,7 +1069,7 @@ function paintCatalogUpdates() {
     for (const hash of pendingCatalogRemovals) { searchIndex.delete(hash); fileDates.delete(hash); }
     pendingCatalogRemovals.clear();
     rebuildIndexes();
-  }
+  } else renderLibraryTotal();
   applyFilters(false, true, currentAnchor()?.hash || selected?.hash || '');
 }
 
@@ -1076,9 +1085,10 @@ window.mochimonoLibrary = {
   setSort(value) { sort = String(value || 'date-desc'); $('#sort').value = sort; applyFilters(true); },
   setSourcePath(path) { sourcePath = normalizedPath(path); applyFilters(true); },
   setExactFolder(files) {
-    exactFolderFiles = files ? new Map(files.filter(file => kind(file) === 'image' && !excludedLibraryPath(file))
-      .map(file => [file.hash, normalizeFile(file)])) : null;
+    const rows = files?.filter(file => isVisualMedia(kind(file)) && !excludedLibraryPath(file));
+    exactFolderFiles = rows ? new Map(rows.map(file => [file.hash, normalizeFile(file)])) : null;
     applyFilters(true);
+    return rows;
   },
   finishLoading:finishBoot,
   saveCache(options = {}) { return window.mochimonoCatalogCache?.save?.(catalog.slice(), { version:catalogVersion || 'agent-local', imports, ...options }).catch(error => console.warn('Could not save library cache.', error)); },
@@ -1141,7 +1151,7 @@ window.mochimonoLibrary = {
         }
         const incoming={...raw};
         incoming.localId ||= current.localId || (current.hash !== hash ? current.hash : '');
-        if (current.capturedAt && !incoming.capturedAt) {
+        if (current.hash === hash && preferDate(incoming, current) && current.dateSource !== incoming.dateSource) {
           incoming.fileDate = current.fileDate;
           incoming.dateSource = current.dateSource;
           incoming.capturedAt = current.capturedAt;
@@ -1233,7 +1243,10 @@ async function restoreLocalCatalog() {
 
 function finishBoot() {
   document.documentElement.classList.remove('mochimono-library-booting');
-  if (!catalog.length && view === 'grid') publishGridModel();
+  if (!catalog.length) {
+    renderLibraryTotal();
+    if (view === 'grid') publishGridModel();
+  }
 }
 
 async function boot() {

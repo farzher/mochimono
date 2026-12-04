@@ -23,7 +23,7 @@ if (document.documentElement.classList.contains('client-library')) {
   function render() {
     const state = window.mochimonoLibrary?.state?.();
     const failed = document.querySelector('.library-loading-status.error:not([hidden])');
-    const ready = settled && state && !failed && !window.mochimonoLocalCatalogLoading;
+    const ready = settled && state && !failed && !window.mochimonoLocalCatalogLoading && !document.documentElement.dataset.exactFolder;
     const noMatches = state?.view !== 'folders' && !state?.filtered && files.querySelector(':scope > .empty:not(.loading)');
     const next = !ready ? '' : !state.total ? 'new' : noMatches ? 'filtered' : '';
     empty.hidden = !next;
