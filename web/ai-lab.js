@@ -355,7 +355,6 @@ if (commandbar && files) {
   dialog.querySelector('.ai-lab-close').addEventListener('click', () => { cancel(); dialog.close(); });
   dialog.addEventListener('cancel', cancel);
   dialog.addEventListener('close', cancel);
-  dialog.addEventListener('click', event => { if (event.target === dialog) { cancel(); dialog.close(); } });
   toggle.addEventListener('click', () => {
     document.querySelector('.library-filter-menu').open = false;
     openLab('', '').catch(error => { status.textContent = error.message; });

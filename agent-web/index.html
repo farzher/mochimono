@@ -16,12 +16,9 @@
     <nav class="client-primary-nav" aria-label="Mochimono"><button data-library-home>Library</button><button data-client-tab="storage">Backup</button></nav>
     <div class="client-head-actions">
       <details class="client-menu">
-        <summary aria-label="Settings and account" title="Settings and account"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="m8 3 .5-1h3l.5 1 .5 1.5 1.5.8 1.6-.3 1.5 2.6-1.1 1.2v1.8l1.1 1.2-1.5 2.6-1.6-.3-1.5.8-.5 1.5-.5 1h-3l-.5-1-.5-1.5-1.5-.8-1.6.3-1.5-2.6 1.1-1.2V8.8L3.4 7.6l1.5-2.6 1.6.3 1.5-.8Z"/><circle cx="10" cy="9.7" r="2.7"/></svg></summary>
+        <summary aria-label="Settings" title="Settings"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="m8 3 .5-1h3l.5 1 .5 1.5 1.5.8 1.6-.3 1.5 2.6-1.1 1.2v1.8l1.1 1.2-1.5 2.6-1.6-.3-1.5.8-.5 1.5-.5 1h-3l-.5-1-.5-1.5-1.5-.8-1.6.3-1.5-2.6 1.1-1.2V8.8L3.4 7.6l1.5-2.6 1.6.3 1.5-.8Z"/><circle cx="10" cy="9.7" r="2.7"/></svg></summary>
         <div class="client-menu-popover">
-          <div id="serverStorage" class="client-storage" hidden title="Cloud storage"><span id="serverStorageText"></span><i><b id="serverStorageBar"></b></i></div>
           <button id="deviceButton" class="device-button"><span>Settings</span><span id="deviceLabel"></span></button>
-          <button id="clientConnect" class="client-logout" hidden>Connect Cloud</button>
-          <button id="clientLogout" class="client-logout" hidden>Log out</button>
         </div>
       </details>
     </div>
@@ -53,13 +50,39 @@
     </section>
   </main>
 
-  <dialog id="connectionDialog" class="small-dialog">
-    <div class="dialog-head"><h3>Cloud</h3><button class="icon" data-close>×</button></div>
-    <div class="connect-fields"><input id="serverUrl" placeholder="Cloud URL"><input id="serverUsername" autocomplete="username" placeholder="Username" value="admin"><input id="serverPassword" type="password" autocomplete="current-password" placeholder="Password"><input id="serverToken" type="hidden"></div>
-    <div class="dialog-actions"><div class="spacer"></div><button id="saveSettings" class="primary">Connect</button></div>
+  <dialog id="connectionDialog" class="small-dialog connection-dialog" aria-labelledby="connectionTitle">
+    <div class="dialog-head">
+      <h3 id="connectionTitle">Log in</h3>
+      <button type="button" class="icon" data-close aria-label="Close connection dialog">×</button>
+    </div>
+    <div class="connection-body">
+      <div id="cloudSession" class="cloud-session" hidden>
+        <p id="cloudStatus" class="cloud-status"></p>
+        <p id="cloudAddress" class="cloud-address"></p>
+      </div>
+      <form id="connectionForm" class="sign-in-form" method="post">
+        <div id="serverPreset" class="server-preset" hidden>
+          <svg viewBox="0 0 20 20" aria-hidden="true"><rect x="3" y="3" width="14" height="6" rx="2"/><rect x="3" y="11" width="14" height="6" rx="2"/><path d="M6 6h2m-2 8h2"/></svg>
+          <span id="serverPresetAddress"></span><button id="changeServer" type="button" aria-label="Change server URL">Change</button>
+        </div>
+        <label id="serverUrlField">Server URL<input id="serverUrl" name="server" type="url" autocomplete="url" placeholder="https://mochimono.farzher.com" required></label>
+        <label>Username<input id="serverUsername" name="username" autocomplete="username" autocapitalize="none" spellcheck="false" value="admin" required></label>
+        <div class="auth-password">
+          <label for="serverPassword">Password</label>
+          <div class="auth-password-control"><input id="serverPassword" name="password" type="password" autocomplete="current-password" autocapitalize="none" spellcheck="false" required><button id="toggleServerPassword" type="button" aria-label="Show password" aria-controls="serverPassword">Show</button></div>
+        </div>
+        <p id="connectionError" class="auth-error" role="alert"></p>
+        <button id="connectSubmit" type="submit" class="primary">Log in</button>
+      </form>
+      <div id="cloudLogout" class="cloud-logout" hidden>
+        <p id="cloudLogoutNote">Backups that use this server pause until you reconnect.</p>
+        <p id="cloudLogoutError" class="auth-error" role="alert"></p>
+        <button id="clientLogout" type="button" class="secondary" aria-describedby="cloudLogoutNote">Log out</button>
+      </div>
+    </div>
   </dialog>
 
-  <dialog id="settingsDialog" class="small-dialog" aria-labelledby="settingsTitle" closedby="closerequest">
+  <dialog id="settingsDialog" class="small-dialog" aria-labelledby="settingsTitle">
     <div class="dialog-head"><h3 id="settingsTitle">Settings</h3><button class="icon" data-close aria-label="Close settings">×</button></div>
     <form id="agentSettings">
       <fieldset class="agent-settings-fields" disabled hidden>
@@ -88,13 +111,13 @@
   <datalist id="backupPlaceNames"></datalist>
 
   <dialog id="backupDialog" class="small-dialog">
-    <div class="dialog-head"><div><h3>Backup</h3><div id="backupPathLabel" class="picker-path"></div></div><button class="icon" data-close>×</button></div>
+    <div class="dialog-head"><div><h3>Backup</h3><div id="backupPathLabel" class="picker-path"></div></div><button class="icon" data-close aria-label="Close backup dialog">×</button></div>
     <div class="field-stack"><input id="backupName" placeholder="Backup name"><input id="backupQuota" type="number" min="0" step="1" inputmode="decimal" placeholder="Limit in GB · 0 = available space"></div>
     <div class="dialog-actions"><button id="removeBackup" class="secondary" hidden>Disconnect</button><div class="spacer"></div><button data-close class="secondary">Cancel</button><button id="initializeBackup" class="primary">Save</button></div>
   </dialog>
 
   <dialog id="restoreDialog">
-    <div class="dialog-head"><div><h3>Restore</h3><div id="restoreBackupLabel" class="picker-path"></div></div><button class="icon" data-close>×</button></div>
+    <div class="dialog-head"><div><h3>Restore</h3><div id="restoreBackupLabel" class="picker-path"></div></div><button class="icon" data-close aria-label="Close restore dialog">×</button></div>
     <div id="restoreSummary" class="restore-summary">Loading…</div><div id="restoreSources" class="restore-sources"></div><div id="restoreFiles" class="restore-files"></div>
     <div class="dialog-actions"><div class="spacer"></div><button data-close class="secondary">Cancel</button><button id="startRestore" class="primary">Restore to Mochimono</button></div>
   </dialog>

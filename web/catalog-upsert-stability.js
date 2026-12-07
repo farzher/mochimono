@@ -24,6 +24,11 @@ function signature(file) {
     Boolean(file?.localAvailable),
     Boolean(file?.localManaged),
     Boolean(file?.cloudBacked),
+    file?.lifecycle,
+    file?.protectionState,
+    file?.protectionLevel,
+    file?.protected,
+    file?.backupGoalSimulated,
     normalizedIds(file?.importIds),
     normalizedIds(file?.exactImportIds),
     String(file?.searchText || '')

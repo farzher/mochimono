@@ -163,13 +163,16 @@ async function openSourceFolder(row, link) {
   const child = frame?.contentWindow;
   const scope = child?.mochimonoSourceFolder;
 
-  if (!scope?.apply || !scope?.commit || !child?.mochimonoHome) {
+  if (!scope?.apply || !scope?.commit || !child?.mochimonoHome || (!browserId && !child.mochimonoClientCatalog)) {
     location.href = link.href;
     return;
   }
 
   link.classList.add('opening');
   try {
+    const from = location.href;
+    if (!browserId) await child.mochimonoClientCatalog.loadSource({ path, importId:Number(row.dataset.folderImportId) });
+    if (location.href !== from) return;
     const result = await scope.apply(path, { reset:true, browserId, scope:row.dataset.sourceScope });
     if (!result) return;
     history.pushState(history.state, '', sourceLibraryUrl(result.path));

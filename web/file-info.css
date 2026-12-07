@@ -46,6 +46,10 @@
 .exact-subfolders{display:flex;gap:6px;width:100%;max-width:920px;margin:5px auto 8px;padding:2px 4px;overflow-x:auto;scrollbar-width:thin}
 .client-library .exact-subfolders{max-width:1320px}
 .exact-subfolders[hidden]{display:none}
+.exact-folder-error{width:min(100%,440px);margin:clamp(24px,8vh,72px) auto;padding:18px;border:1px solid var(--line);border-radius:12px;background:var(--surface);text-align:center}
+.exact-folder-error p{margin:0;color:var(--text);font-size:14px;line-height:1.5}
+.exact-folder-error div{display:flex;justify-content:center;flex-wrap:wrap;gap:6px;margin-top:12px}
+.exact-folder-error button{min-height:36px;font-size:13px}
 .exact-subfolders button{display:flex;align-items:center;gap:7px;flex:none;max-width:240px;min-height:32px;padding:0 8px;border:1px solid var(--line);border-radius:6px;background:transparent;color:var(--text);text-align:left}
 .exact-subfolders button:hover,.exact-subfolders button:focus-visible{background:var(--surface2)}
 .exact-subfolders svg{flex:none;width:14px;height:14px;fill:none;stroke:var(--muted);stroke-width:1.5;stroke-linejoin:round}
@@ -55,9 +59,9 @@
 .exact-folder-bar small{color:var(--muted,#999);font-size:10px;white-space:nowrap}
 .exact-folder-bar small:empty{display:none}
 html[data-exact-folder]:not([data-exact-folder=""]) body .commandbar{gap:6px;padding:3px 5px;min-height:0;flex-wrap:nowrap;border-radius:7px;box-shadow:none}
-html[data-exact-folder]:not([data-exact-folder=""]) :is(.library-total,.command-home,.library-search,.agent-origin,.library-filter-menu,.library-view-switch,.library-view-menu,.agent-active-filters,.source-folder-scopebar,.similarity-bar,.similarity-sort-bar,.visual-sort-bar,.ai-global-sort-bar,.similarity-rail,.visual-rail,.ai-global-rail,#folderbar,#gridFolderStrip,#gridFolderToggle){display:none!important}
-html[data-exact-folder]:not([data-exact-folder=""]) body .library-meta>.file-count{display:block!important}
-html[data-exact-folder-state] body .library-meta>.file-count{display:none!important}
+html[data-exact-folder]:not([data-exact-folder=""]) :is(.library-total,.library-search,.agent-origin,.library-filter-menu,.library-view-switch,.library-view-menu,.agent-active-filters,.source-folder-scopebar,.similarity-bar,.similarity-sort-bar,.visual-sort-bar,.ai-global-sort-bar,.similarity-rail,.visual-rail,.ai-global-rail,#folderbar,#gridFolderStrip,#gridFolderToggle){display:none!important}
+html[data-exact-folder]:not([data-exact-folder=""]) body .library-count>.file-count{display:block!important}
+html[data-exact-folder-state] body .library-count>.file-count{display:none!important}
 html[data-exact-folder]:not([data-exact-folder=""]) #files>.library-skeleton{gap:6px;padding-top:8px}
 html[data-exact-folder]:not([data-exact-folder=""]) #files>.library-skeleton>span{border-radius:8px}
 html[data-exact-folder]:not([data-exact-folder=""]) #files>.empty{min-height:100%}

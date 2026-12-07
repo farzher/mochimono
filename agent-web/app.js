@@ -3,7 +3,6 @@ const $ = selector => document.querySelector(selector);
 const $$ = selector => [...document.querySelectorAll(selector)];
 
 const activityCard = $('#activityCard');
-const connectionDialog = $('#connectionDialog');
 const backupDialog = $('#backupDialog');
 const restoreDialog = $('#restoreDialog');
 const VERIFY_STALE_MS = 180 * 24 * 60 * 60 * 1000;
@@ -143,7 +142,7 @@ function folderRow(folder) {
     <a class="storage-folder-samples storage-source-link" href="#" tabindex="-1" aria-label="View ${esc(name)} in Library"></a>
     <div class="storage-copy">
       <button type="button" class="source-path" data-open-source-folder title="Open in file manager" aria-label="Open ${esc(name)} in file manager">${parent ? `<span class="source-path-parent"><bdi dir="ltr">${esc(parent)}</bdi></span>` : ''}<span class="source-path-name" dir="auto">${esc(parent ? name : folder.path)}</span></button>
-      <div class="source-meta"><span class="source-stats" data-folder-stats></span><span class="source-scope">Media</span></div>
+      <div class="source-meta"><span class="source-stats" data-folder-stats></span><span class="source-scope">Media</span><button type="button" class="source-ignored" data-edit-ignored aria-haspopup="dialog" title="Edit ignored paths" hidden></button></div>
     </div>
     <div class="source-controls">
       <div><span class="item-state" data-folder-status>Checking…</span><span class="source-coverage" data-folder-coverage hidden></span></div>
@@ -245,8 +244,10 @@ function renderItemProgress(row, job, container = row?.querySelector('[data-item
 
 function renderSourceStats(row, folder) {
   const stats = row.querySelector('[data-folder-stats]');
-  stats.textContent = folder.lastIndexed || folder.lastSynced || folder.files
-    ? `${Number(folder.files || 0).toLocaleString()} ${Number(folder.files)===1?'file':'files'} · ${bytes(folder.bytes)}` : '';
+  const count = folder.uniqueFiles;
+  stats.textContent = folder.lastIndexed || folder.lastSynced || count
+    ? `${count.toLocaleString()} ${count === 1 ? 'file' : 'files'} · ${bytes(folder.uniqueBytes)}` : '';
+  stats.title = folder.files > count ? `${folder.files.toLocaleString()} files on disk, including duplicates` : '';
 }
 
 function sourceStatus(row, folder) {
@@ -277,6 +278,11 @@ function renderFolders(folders) {
     if (!folder) continue;
     row.dataset.sourceScope = folder.scope === 'media' ? 'media' : 'all';
     row.dataset.protectionLevel = folder.protectionLevel || '';
+    const ignored = row.querySelector('[data-edit-ignored]');
+    const count = folder.ignoredPathCount;
+    const label = count ? `${count.toLocaleString()} ignored` : '';
+    if (ignored.textContent !== label) ignored.textContent = label;
+    ignored.hidden = !count;
     if (folder.protected === false) sourceStatus(row, folderStatsByPath.get(String(folder.path || '').replace(/[\\/]+$/, '').toLowerCase()) || folder);
   }
   renderFolderProtection(protectionSummary);
@@ -371,7 +377,11 @@ function finishedToast(job) {
   if (job.status === 'canceled') return 'Canceled';
   if (job.status !== 'done') return job.error;
   if (job.type === 'sync') return /^(?:Check|Update) /.test(String(job.label || '')) ? 'Indexed' : 'Synced';
-  if (job.type === 'restore') return 'Restored';
+  if (job.type === 'restore') {
+    if (job.label !== 'Friend restore from folder') return 'Restored';
+    const { restored = 0, missing = 0, catalogError, pathErrors } = job.result || {};
+    return [`${restored.toLocaleString()} recovered`, missing ? `${missing.toLocaleString()} unavailable` : '', catalogError || pathErrors ? 'See recovery report' : ''].filter(Boolean).join(' · ');
+  }
   if (job.type === 'verify') {
     const result = job.result || {};
     const parts = ['Verified'];
@@ -389,7 +399,6 @@ async function state() {
   try {
     const current = await req('/api/state');
     currentJob = current.job;
-    if (!connectionDialog.open) $('#serverUrl').value = current.settings.server;
     defaultDevice = current.settings.device || defaultDevice;
     $('#deviceLabel').textContent = defaultDevice;
     renderFolders(current.settings.folders || []);

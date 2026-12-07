@@ -5,7 +5,7 @@ import { join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawn } from 'node:child_process';
 import http from 'node:http';
-import { api, cancelJob, currentJob, DEVICE, json, pathKey, persistSettings, preemptBackgroundJob, readJson, serverState, settings, startJob } from './lib/agent-context.js';
+import { api, cancelJob, currentJob, DEFAULT_SERVER_URL, DEVICE, json, pathKey, persistSettings, preemptBackgroundJob, readJson, serverState, settings, startJob } from './lib/agent-context.js';
 import { backgroundWorkStatus, noteBackgroundActivity } from './lib/background-work.js';
 import { setWorkFocus, noteWorkRequested } from './lib/work-demand.js';
 import { addFolder, folderFor, folderStats, queueFolderSync, removeFolder, startSyncService } from './lib/agent-sync.js';
@@ -13,6 +13,7 @@ import { backupContents, backupDisconnect, backupInit, backupLocations, backupRe
 import { invalidateClientProviders } from './lib/client-provider-cache.js';
 import { pickFolder } from './lib/folder-picker.js';
 import { handleSourceExclusions } from './lib/source-exclusion-routes.js';
+import { ignoredFoldersForSource, sourceExclusions } from './lib/source-exclusions.js';
 import { thumbnailAgentStatus } from './lib/thumbnail-agent.js';
 import { handleProtectionAgent } from './lib/protection-agent.js';
 
@@ -114,7 +115,7 @@ function visibleFolders() {
   return [
     ...settings.folders.map(folder => ({ ...folder, protected:true })),
     ...settings.browseFolders.map(path => ({ path, importId:null, lastSynced:null, protected:false, scope:browseScope(path) }))
-  ];
+  ].map(folder => ({ ...folder, ignoredPathCount:sourceExclusions(folder.path).length + ignoredFoldersForSource(folder.path).length }));
 }
 
 function sameLocalPath(a, b) {
@@ -265,7 +266,7 @@ async function handleLocalApi(req, res, url) {
     const previousServer = settings.server;
     const previousToken = settings.token;
     const previousLanAccess = settings.lanAccess;
-    if (body.server !== undefined) settings.server = String(body.server || 'http://127.0.0.1:8642').trim().replace(/\/$/, '');
+    if (body.server !== undefined) settings.server = String(body.server || DEFAULT_SERVER_URL).trim().replace(/\/$/, '');
     if (body.token !== undefined) settings.token = String(body.token || '');
     if (body.device !== undefined) {
       const nextDevice = String(body.device || DEVICE).trim() || DEVICE;
@@ -298,7 +299,7 @@ async function handleLocalApi(req, res, url) {
   }
 
   if (req.method === 'POST' && url.pathname === '/api/auth/revoke-self') {
-    if (settings.token) await api('/api/auth/revoke-self', { method:'POST' }).catch(() => {});
+    if (settings.token) await api('/api/auth/revoke-self', { method:'POST', signal:AbortSignal.timeout(3000) }).catch(() => {});
     settings.token = '';
     deviceIdentityReconciled = false;
     await persistSettings();

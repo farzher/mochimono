@@ -320,6 +320,7 @@ function backupBadgeState(file) {
   const lifecycle=String(file.lifecycle||'');
   const state=String(file.protectionState||'');
   if(lifecycle==='unlinked')return 'unlinked';
+  if(file.backupGoalSimulated)return 'simulated-protected';
   if(lifecycle==='remote-only')return file.protected===false?'needs-backup':file.protectionLevel==='disposable'?'one-copy':'remote-only';
   if(['preparing','pending'].includes(state))return 'backing-up';
   if(state==='protected'||file.protected===true)return file.protectionLevel==='disposable'?'one-copy':'protected';
@@ -327,11 +328,12 @@ function backupBadgeState(file) {
   return file.serverStored===false?'not-backed-up':'';
 }
 
-function backupBadgeMarkup(file) {
+function backupBadgeMarkup(file, showLabel = false) {
   const state=backupBadgeState(file);
   if(!state)return '';
   const value={
     protected:['✓','Backed up'],
+    'simulated-protected':['✓','Backup goal met in dev simulation'],
     'one-copy':['1','One copy · no redundancy'],
     'not-backed-up':['—','Not backed up'],
     'backing-up':['↻','Backing up'],
@@ -339,7 +341,8 @@ function backupBadgeMarkup(file) {
     'remote-only':['☁','Stored without a source'],
     unlinked:['?','Needs review']
   }[state];
-  return `<span class="file-backup-badge ${state}" title="${value[1]}" aria-label="${value[1]}">${value[0]}</span>`;
+  const label = showLabel ? `<span class="backup-badge-label">${value[1]}</span>` : '';
+  return `<span class="file-backup-badge ${state}" role="img" title="${value[1]}" aria-label="${value[1]}">${value[0]}${label}</span>`;
 }
 
 function gridCard(file) {
@@ -891,6 +894,9 @@ function updateViewerNav() {
   const index = viewerIndex(items);
   $('#viewer-prev').disabled = index <= 0;
   $('#viewer-next').disabled = index < 0 || index >= items.length - 1;
+  const backup = $('#viewer-backup');
+  const badge = selected ? backupBadgeMarkup(selected, true) : '';
+  if (backup.innerHTML !== badge) backup.innerHTML = badge;
 }
 
 function viewerMeta(file) {
@@ -1325,9 +1331,11 @@ async function boot() {
   } catch (error) {
     if (error.unauthorized) {
       finishBoot();
+      document.documentElement.classList.remove('viewer-restore-pending');
       login.hidden = false;
       app.hidden = true;
       logout.hidden = true;
+      login.querySelector('input[name="username"]').focus();
       return;
     }
     if (catalog.length) {
@@ -1342,16 +1350,6 @@ async function boot() {
   }
 }
 
-$('#login-form').addEventListener('submit', async event => {
-  event.preventDefault();
-  $('#login-error').textContent = '';
-  try {
-    await request('/api/login', { method: 'POST', body: { token: $('#token').value } });
-    $('#token').value = '';
-    await boot();
-  } catch (error) { $('#login-error').textContent = error.message; }
-});
-logout.addEventListener('click', async () => { await request('/api/logout', { method: 'POST' }).catch(() => {}); catalog = []; catalogVersion = ''; await boot(); });
 $('#search').addEventListener('input', () => { clearTimeout(searchTimer); searchTimer = setTimeout(() => applyFilters(true), 55); });
 $('#source').addEventListener('change', event => {
   if (view === 'folders') {

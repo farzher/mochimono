@@ -5,19 +5,38 @@ import {
   timingSafeEqual,
   verify as verifyBytes
 } from 'node:crypto';
+import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { DATA_DIR } from './lib/server-context.js';
 
 const PREFIX = '/friend-signal';
 const MAX_BODY = 256 * 1024;
 const SESSION_IDLE_MS = 5 * 60 * 1000;
 const ONLINE_MS = 20 * 1000;
 const POLL_WAIT_MS = 15 * 1000;
-const PAIR_MS = 10 * 60 * 1000;
 const CHALLENGE_MS = 60 * 1000;
+const CLEANUP_MS = 30 * 1000;
+let nextCleanup = 0;
 
 const challenges = new Map();
 const sessionsByToken = new Map();
 const sessionsByDevice = new Map();
-const pairs = new Map();
+const pairs = new DatabaseSync(join(DATA_DIR, 'friend-signaling.sqlite'));
+pairs.exec(`
+  CREATE TABLE IF NOT EXISTS invites (
+    id TEXT PRIMARY KEY,
+    host_id TEXT NOT NULL,
+    share_id TEXT NOT NULL,
+    verifier TEXT NOT NULL,
+    host_bundle TEXT NOT NULL,
+    host_mac TEXT NOT NULL,
+    joiner_id TEXT,
+    claim TEXT,
+    accepted INTEGER NOT NULL DEFAULT 0,
+    UNIQUE (host_id, share_id)
+  ) STRICT;
+`);
+const pendingClaims = pairs.prepare('SELECT id, claim FROM invites WHERE host_id=? AND claim IS NOT NULL AND accepted=0');
 
 const now = () => Date.now();
 
@@ -41,16 +60,23 @@ async function readJson(req) {
     chunks.push(chunk);
   }
   if (!size) return {};
-  try { return JSON.parse(Buffer.concat(chunks).toString('utf8')); }
-  catch { throw Object.assign(new Error('Invalid JSON'), { status: 400 }); }
+  try {
+    const body = JSON.parse(Buffer.concat(chunks, size).toString('utf8'));
+    if (body && typeof body === 'object' && !Array.isArray(body)) return body;
+  } catch {}
+  throw Object.assign(new Error('Expected a JSON object'), { status:400 });
 }
 
 function validDeviceId(value) {
   return /^[a-f0-9]{64}$/.test(String(value || ''));
 }
 
-function validPairId(value) {
-  return /^[a-f0-9]{64}$/.test(String(value || ''));
+function validPairProof(value) {
+  return typeof value === 'string' && /^[A-Za-z0-9_-]{43}$/.test(value);
+}
+
+function matchesPairIdentity(session, bundle) {
+  return bundle?.version === 1 && bundle.deviceId === session.deviceId && bundle.publicKey === session.publicKey;
 }
 
 function publicKeyId(publicKey) {
@@ -83,8 +109,9 @@ function removeSession(session) {
 
 function cleanupExpired() {
   const timestamp = now();
+  if (timestamp < nextCleanup) return;
+  nextCleanup = timestamp + CLEANUP_MS;
   for (const [id, challenge] of challenges) if (challenge.expires < timestamp) challenges.delete(id);
-  for (const [id, pair] of pairs) if (pair.expires < timestamp) pairs.delete(id);
   for (const session of sessionsByToken.values()) {
     if (timestamp - session.lastSeen > SESSION_IDLE_MS) removeSession(session);
   }
@@ -132,7 +159,7 @@ function queue(deviceId, event) {
 }
 
 function waitForMessages(session, res) {
-  if (session.queue.length) return Promise.resolve();
+  if (session.queue.length || pendingClaims.get(session.deviceId)) return Promise.resolve();
   return new Promise(resolve => {
     let settled = false;
     const done = () => {
@@ -151,7 +178,7 @@ function waitForMessages(session, res) {
 }
 
 export async function handleFriendSignaling(req, res, url) {
-  if (!url.pathname.startsWith(PREFIX)) return false;
+  if (url.pathname !== PREFIX && !url.pathname.startsWith(`${PREFIX}/`)) return false;
   const path = url.pathname.slice(PREFIX.length) || '/';
   cleanupExpired();
 
@@ -193,10 +220,11 @@ export async function handleFriendSignaling(req, res, url) {
       }
       let valid = false;
       try {
-        valid = verifyBytes(
+        const key = publicKeyObject(publicKey);
+        valid = key.asymmetricKeyType === 'ed25519' && verifyBytes(
           null,
           Buffer.from(registrationPayload(challengeId, challenge.challenge, deviceId)),
-          publicKeyObject(publicKey),
+          key,
           Buffer.from(String(body.signature || ''), 'base64url')
         );
       } catch {}
@@ -224,56 +252,98 @@ export async function handleFriendSignaling(req, res, url) {
       const verifier = String(body.verifier || '');
       const bundle = body.bundle;
       const mac = String(body.mac || '');
-      if (!validPairId(pairId) || Buffer.from(verifier, 'base64url').length !== 32 || !bundle || typeof bundle !== 'object' || !mac) {
+      if (!validDeviceId(pairId) || !validPairProof(verifier) || !validPairProof(mac) ||
+          !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(bundle?.shareId)) {
         json(res, 400, { error: 'Invalid friend invite' });
         return true;
       }
-      if (bundle.deviceId !== session.deviceId || bundle.publicKey !== session.publicKey) {
+      if (!matchesPairIdentity(session, bundle)) {
         json(res, 400, { error: 'Invite identity does not match this Agent' });
         return true;
       }
-      pairs.set(pairId, {
-        pairId,
-        verifier,
-        hostDeviceId: session.deviceId,
-        hostBundle: bundle,
-        hostMac: mac,
-        expires: now() + PAIR_MS
-      });
-      json(res, 200, { ok: true, expiresAt: new Date(now() + PAIR_MS).toISOString() });
+      const existing = pairs.prepare('SELECT host_id, share_id FROM invites WHERE id=?').get(pairId);
+      if (existing && (existing.host_id !== session.deviceId || existing.share_id !== bundle.shareId)) {
+        json(res, 409, { error:'Friend invite already exists' });
+        return true;
+      }
+      if (!existing) {
+        pairs.prepare(`
+          INSERT INTO invites(id,host_id,share_id,verifier,host_bundle,host_mac) VALUES(?,?,?,?,?,?)
+          ON CONFLICT(host_id,share_id) DO UPDATE SET id=excluded.id, verifier=excluded.verifier,
+            host_bundle=excluded.host_bundle, host_mac=excluded.host_mac, joiner_id=NULL, claim=NULL, accepted=0
+        `).run(pairId, session.deviceId, bundle.shareId, verifier, JSON.stringify(bundle), mac);
+      }
+      json(res, 200, { ok:true });
       return true;
     }
 
     if (req.method === 'POST' && path === '/pair/join') {
       const body = await readJson(req);
       const pairId = String(body.pairId || '');
-      const pair = pairs.get(pairId);
-      if (!pair || pair.expires < now()) {
-        pairs.delete(pairId);
-        json(res, 404, { error: 'Friend invite expired or was not found' });
+      const pair = pairs.prepare('SELECT * FROM invites WHERE id=?').get(pairId);
+      if (!pair) {
+        json(res, 404, { error:'Friend invite was revoked, replaced, or not found' });
         return true;
       }
       if (!sameSecretValue(pair.verifier, body.verifier)) {
-        json(res, 401, { error: 'Friend invite is invalid' });
-        return true;
-      }
-      if (!online(pair.hostDeviceId)) {
-        json(res, 409, { error: 'Friend Agent is offline' });
+        json(res, 403, { error: 'Friend invite is invalid' });
         return true;
       }
       const bundle = body.bundle;
       const mac = String(body.mac || '');
-      if (!bundle || typeof bundle !== 'object' || !mac || bundle.deviceId !== session.deviceId || bundle.publicKey !== session.publicKey) {
+      if (!matchesPairIdentity(session, bundle) || bundle.shareId !== undefined || !validPairProof(mac)) {
         json(res, 400, { error: 'Pairing identity is invalid' });
         return true;
       }
-      if (session.deviceId === pair.hostDeviceId) {
+      if (session.deviceId === pair.host_id) {
         json(res, 400, { error: 'Cannot pair an Agent with itself' });
         return true;
       }
-      queue(pair.hostDeviceId, { kind: 'pair-joined', pairId, bundle, mac });
-      pairs.delete(pairId);
-      json(res, 200, { bundle: pair.hostBundle, mac: pair.hostMac });
+      if (pair.joiner_id && pair.joiner_id !== session.deviceId) {
+        json(res, 409, { error:'Friend invite has already been claimed' });
+        return true;
+      }
+      if (pair.accepted) {
+        json(res, 200, { bundle:JSON.parse(pair.host_bundle), mac:pair.host_mac });
+        return true;
+      }
+      if (!online(pair.host_id)) {
+        json(res, 409, { error:'Friend Agent is offline. Try again when it’s online.' });
+        return true;
+      }
+      if (!pair.joiner_id) {
+        pairs.prepare('UPDATE invites SET joiner_id=?, claim=? WHERE id=?')
+          .run(session.deviceId, JSON.stringify({ bundle, mac }), pairId);
+        sessionsByDevice.get(pair.host_id)?.wake?.();
+      }
+      json(res, 202, { pending:true });
+      return true;
+    }
+
+    if (req.method === 'POST' && path === '/pair/ack') {
+      const { pairId, accepted } = await readJson(req);
+      if (accepted === true) {
+        pairs.prepare('UPDATE invites SET accepted=1, claim=NULL WHERE id=? AND host_id=? AND claim IS NOT NULL')
+          .run(String(pairId || ''), session.deviceId);
+      } else {
+        pairs.prepare('DELETE FROM invites WHERE id=? AND host_id=? AND accepted=0')
+          .run(String(pairId || ''), session.deviceId);
+      }
+      json(res, 200, { ok:true });
+      return true;
+    }
+
+    if (req.method === 'POST' && path === '/pair/complete') {
+      const { pairId } = await readJson(req);
+      pairs.prepare('DELETE FROM invites WHERE id=? AND joiner_id=? AND accepted=1').run(String(pairId || ''), session.deviceId);
+      json(res, 200, { ok:true });
+      return true;
+    }
+
+    if (req.method === 'POST' && path === '/pair/revoke') {
+      const { pairId } = await readJson(req);
+      pairs.prepare('DELETE FROM invites WHERE host_id=? AND id=?').run(session.deviceId, String(pairId || ''));
+      json(res, 200, { ok:true });
       return true;
     }
 
@@ -300,9 +370,15 @@ export async function handleFriendSignaling(req, res, url) {
     if (req.method === 'GET' && path === '/poll') {
       await waitForMessages(session, res);
       if (res.destroyed) return true;
+      if (sessionsByDevice.get(session.deviceId) !== session) {
+        json(res, 401, { error:'Signaling session expired' });
+        return true;
+      }
       session.lastSeen = now();
-      const messages = session.queue.splice(0, 100);
-      json(res, 200, { messages });
+      const claims = pendingClaims.all(session.deviceId).map(({ id, claim }) => ({
+        kind:'pair-claim', pairId:id, ...JSON.parse(claim)
+      }));
+      json(res, 200, { messages:[...claims, ...session.queue.splice(0, 100)] });
       return true;
     }
 

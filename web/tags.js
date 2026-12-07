@@ -259,7 +259,6 @@ async function afterTagMutation() {
 
 pickerInput.addEventListener('input', () => renderPicker().catch(console.error));
 picker.querySelector('[data-tag-picker-close]').addEventListener('click', () => picker.close());
-picker.addEventListener('click', event => { if (event.target === picker) picker.close(); });
 pickerOptions.addEventListener('click', async event => {
   const button = event.target.closest('[data-picker-tag]');
   if (!button) return;
@@ -428,7 +427,6 @@ async function openManager(id = '') {
 }
 
 manager.querySelector('[data-tag-manager-close]').addEventListener('click', () => manager.close());
-manager.addEventListener('click', event => { if (event.target === manager) manager.close(); });
 managerList.addEventListener('click', event => {
   const button = event.target.closest('[data-manage-tag]');
   if (!button) return;

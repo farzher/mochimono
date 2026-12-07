@@ -4,12 +4,20 @@ const filesPane = $('#filesPane');
 const storagePane = $('#storagePane');
 const frame = $('#filesFrame');
 const connection = $('#connectionDialog');
-const connectButton = $('#saveSettings');
-const connectMenuButton = $('#clientConnect');
+const connectionForm = $('#connectionForm');
+const connectionError = $('#connectionError');
+const logoutError = $('#cloudLogoutError');
+const connectButton = $('#connectSubmit');
+const closeConnection = connection.querySelector('[data-close]');
+const serverUrl = $('#serverUrl');
+const serverUrlField = $('#serverUrlField');
+const serverPreset = $('#serverPreset');
+const changeServer = $('#changeServer');
+const serverUsername = $('#serverUsername');
+const serverPassword = $('#serverPassword');
+const toggleServerPassword = $('#toggleServerPassword');
+const cloudStatus = $('#cloudStatus');
 const logoutButton = $('#clientLogout');
-const serverStorage = $('#serverStorage');
-const serverStorageText = $('#serverStorageText');
-const serverStorageBar = $('#serverStorageBar');
 const header = document.querySelector('.client-header');
 const brand = document.querySelector('.app-brand');
 const manageButton = tabs.find(button => button.dataset.clientTab === 'storage');
@@ -17,6 +25,8 @@ const clientMenu = document.querySelector('.client-menu');
 const TAB_KEY = 'mochimono:client-tab';
 let libraryScrollY = 0;
 let libraryLoaded = false;
+let connectionDevice;
+let connectionBusy = false;
 
 const fileHash = value => /^[a-f0-9]{64}$/.test(String(value || '')) ? String(value) : '';
 function shellFileHash() {
@@ -48,6 +58,7 @@ if (brand && manageButton) {
   manageButton.setAttribute('aria-label', 'Backup');
   brand.tabIndex = 0;
   brand.setAttribute('role', 'button');
+  brand.setAttribute('aria-label', 'Mochimono Library');
   brand.title = 'Library';
 }
 
@@ -150,98 +161,112 @@ function notify(text) {
   toast.timer = setTimeout(() => toast.classList.remove('show'), 2800);
 }
 
-function bytes(number) {
-  const units = ['B', 'KB', 'MB', 'GB', 'TB', 'PB'];
-  let value = Number(number) || 0;
-  let unit = 0;
-  while (value >= 1000 && unit < units.length - 1) { value /= 1000; unit++; }
-  return `${value < 10 && unit ? value.toFixed(2) : value.toFixed(unit ? 1 : 0)} ${units[unit]}`;
-}
-
 function unauthorized(state) {
   return /(?:^|\b)(?:401|unauthorized)(?:\b|$)/i.test(String(state?.server?.error || ''));
 }
 
-function renderServerStorage(state) {
+export function openConnection(state) {
+  if (connection.open) return;
   const hasToken = Boolean(state?.settings?.hasToken);
-  const stats = state?.server?.online ? state.server.stats : null;
   const expired = hasToken && unauthorized(state);
-  connectMenuButton.hidden = hasToken && !expired;
-  connectMenuButton.textContent = expired ? 'Reconnect Cloud' : 'Connect Cloud';
-  logoutButton.hidden = !hasToken;
-  if (!stats) {
-    serverStorage.hidden = true;
+  const showSession = hasToken && !expired;
+  const server = state?.settings?.server || '';
+  connectionDevice = state?.settings?.device;
+  $('#connectionTitle').textContent = showSession ? 'Mochimono server' : expired ? 'Log in again' : 'Log in';
+  $('#cloudSession').hidden = !showSession;
+  cloudStatus.dataset.online = String(Boolean(state?.server?.online));
+  cloudStatus.textContent = state?.server?.online ? 'Connected' : 'Server unavailable';
+  $('#cloudAddress').textContent = server;
+  connectionForm.hidden = showSession;
+  $('#cloudLogout').hidden = !hasToken;
+  serverUrl.value = server;
+  const preset = serverUrl.validity.valid && /^https?:\/\//i.test(server);
+  $('#serverPresetAddress').textContent = server.replace(/^https:\/\//i, '');
+  serverPreset.hidden = !preset;
+  serverUrlField.hidden = preset;
+  connectionError.textContent = logoutError.textContent = '';
+  connection.showModal();
+  if (!showSession) (preset ? (serverUsername.value ? serverPassword : serverUsername) : serverUrl).focus();
+}
+changeServer.addEventListener('click', () => {
+  serverPreset.hidden = true;
+  serverUrlField.hidden = false;
+  serverUrl.focus();
+  serverUrl.select();
+});
+function showPassword(visible) {
+  serverPassword.type = visible ? 'text' : 'password';
+  toggleServerPassword.textContent = visible ? 'Hide' : 'Show';
+  toggleServerPassword.setAttribute('aria-label', visible ? 'Hide password' : 'Show password');
+}
+toggleServerPassword.addEventListener('click', () => showPassword(serverPassword.type === 'password'));
+connection.addEventListener('cancel', event => { if (connectionBusy) event.preventDefault(); });
+connection.addEventListener('close', () => {
+  serverPassword.value = '';
+  showPassword(false);
+});
+
+function setConnectionBusy(busy) {
+  connectionBusy = closeConnection.disabled = connectButton.disabled = logoutButton.disabled = busy;
+  changeServer.disabled = toggleServerPassword.disabled = busy;
+  serverUrl.readOnly = serverUsername.readOnly = serverPassword.readOnly = busy;
+}
+
+connectionForm.addEventListener('submit', async event => {
+  event.preventDefault();
+  if (connectionBusy) return;
+  const server = serverUrl.value.trim();
+  const username = serverUsername.value.trim();
+  if (!/^https?:\/\//i.test(server) || !username) {
+    connectionError.textContent = !username ? 'Enter a username.' : 'Enter a server URL starting with https:// or http://.';
+    (!username ? serverUsername : serverUrl).focus();
     return;
   }
-  const used = Number(stats.bytes) || 0;
-  const capacity = Number(stats.capacityBytes) || 0;
-  const percent = capacity ? Math.min(100, used / capacity * 100) : 0;
-  serverStorageText.textContent = `${bytes(used)} / ${bytes(capacity)}`;
-  serverStorageBar.style.width = used ? `max(2px, ${percent}%)` : '0';
-  serverStorage.title = `${bytes(used)} of ${bytes(capacity)} used`;
-  serverStorage.hidden = false;
-}
 
-async function refreshShellState() {
+  connectionError.textContent = '';
+  setConnectionBusy(true);
+  connectButton.textContent = 'Logging in…';
   try {
-    const state = await json('/api/state');
-    renderServerStorage(state);
-    return state;
-  } catch {
-    serverStorage.hidden = true;
-    return null;
-  }
-}
-
-function openConnection() {
-  if (!connection.open) connection.showModal();
-}
-connectMenuButton?.addEventListener('click', openConnection);
-
-connectButton.addEventListener('click', async event => {
-  event.preventDefault();
-  event.stopImmediatePropagation();
-  const server = $('#serverUrl').value.trim();
-  const username = $('#serverUsername').value.trim();
-  const password = $('#serverPassword').value;
-  if (!server || !username || !password) return notify('Server, username, and password are required.');
-
-  connectButton.disabled = true;
-  try {
-    const state = await json('/api/state').catch(() => ({ settings: {} }));
     const login = await json('/api/client/login', {
       method: 'POST',
-      body: { server, username, password, device: state.settings?.device || 'Mochimono' }
+      body: { server, username, password: serverPassword.value, device: connectionDevice }
     });
     await json('/api/settings', { method: 'POST', body: { server, token: login.token } });
-    $('#serverPassword').value = '';
-    $('#serverToken').value = '';
     connection.close();
     libraryScrollY = 0;
     syncShellFileUrl('');
-    loadLibrary(`/files/?connected=${Date.now()}`);
-    showTab('files');
-    await refreshShellState();
-    notify('Connected');
+    if (libraryLoaded) loadLibrary(`/files/?connected=${Date.now()}`);
+    dispatchEvent(new Event('mochimono:storage-changed'));
+    notify('Connected to Mochimono server');
   } catch (error) {
-    notify(error.message);
+    connectionError.textContent = error.message;
   } finally {
-    connectButton.disabled = false;
+    setConnectionBusy(false);
+    connectButton.textContent = 'Log in';
+    if (connection.open) serverPassword.focus();
   }
-}, { capture: true });
+});
 
 logoutButton.addEventListener('click', async () => {
-  logoutButton.disabled = true;
-  try { await json('/api/auth/revoke-self', { method: 'POST' }); } catch {}
-  libraryScrollY = 0;
-  syncHeaderScroll();
-  serverStorage.hidden = true;
-  logoutButton.hidden = true;
-  connectMenuButton.hidden = false;
-  logoutButton.disabled = false;
-  syncShellFileUrl('');
-  if (libraryLoaded) loadLibrary(`/files/?offline=${Date.now()}`);
-  notify('Logged out');
+  setConnectionBusy(true);
+  logoutError.textContent = '';
+  logoutButton.textContent = 'Logging out…';
+  try {
+    await json('/api/auth/revoke-self', { method: 'POST' });
+    connection.close();
+    libraryScrollY = 0;
+    syncHeaderScroll();
+    syncShellFileUrl('');
+    if (libraryLoaded) loadLibrary(`/files/?offline=${Date.now()}`);
+    dispatchEvent(new Event('mochimono:storage-changed'));
+    notify('Logged out');
+  } catch (error) {
+    logoutError.textContent = `Couldn’t log out: ${error.message}`;
+  } finally {
+    setConnectionBusy(false);
+    logoutButton.textContent = 'Log out';
+    if (connection.open) logoutButton.focus();
+  }
 });
 
 function refreshLibraryFrame() {
@@ -274,7 +299,6 @@ async function chooseLocalFolder(mode, hint = '') {
     }
 
     showTab('files');
-    await refreshShellState();
     refreshLibraryFrame();
     setTimeout(refreshLibraryFrame, 500);
     notify(normalized === 'browse' ? 'Browsing local folder' : 'Protecting local folder');
@@ -283,10 +307,46 @@ async function chooseLocalFolder(mode, hint = '') {
   }
 }
 
+async function openFolderHelp({ server, path, browserId }) {
+  manageButton.click();
+  if (server === true) {
+    try {
+      const state = await json('/api/state');
+      if (!storagePane.hidden) openConnection(state);
+    } catch { notify('Couldn’t open server connection settings.'); }
+    return;
+  }
+
+  const list = $('#folders');
+  let source;
+  if (typeof browserId === 'string' && browserId) {
+    source = list.querySelector(`[data-browser-folder="${CSS.escape(browserId)}"]`);
+  } else if (typeof path === 'string') {
+    let longest = 0;
+    for (const row of list.querySelectorAll('[data-folder-path]')) {
+      const raw = row.dataset.folderPath.replaceAll('\\', '/');
+      const parts = raw.split('/').filter(Boolean);
+      if (raw.startsWith('/')) parts.unshift('Root');
+      const prefix = parts.join('/');
+      const windows = /^[a-z]:\//i.test(raw) || raw.startsWith('//');
+      const root = windows ? prefix.toLowerCase() : prefix;
+      const wanted = windows ? path.toLowerCase() : path;
+      if (root.length > longest && (wanted === root || wanted.startsWith(`${root}/`))) {
+        longest = root.length;
+        source = row;
+      }
+    }
+  }
+  (source || list).scrollIntoView({ block:'nearest' });
+  const settings = source?.querySelector('[data-source-settings]');
+  settings?.focus();
+  settings?.click();
+}
+
 window.addEventListener('message', event => {
-  if (event.source !== frame.contentWindow) return;
-  if (event.data?.type === 'mochimono-auth-required') {
-    refreshShellState();
+  if (event.source !== frame.contentWindow || event.origin !== location.origin) return;
+  if (event.data?.type === 'mochimono-folder-help') {
+    void openFolderHelp(event.data);
     return;
   }
   if (event.data?.type === 'mochimono-folder-intent') {
@@ -304,10 +364,3 @@ window.addEventListener('message', event => {
   }
 });
 
-refreshShellState();
-setInterval(() => {
-  if (document.visibilityState === 'visible') refreshShellState();
-}, 5000);
-document.addEventListener('visibilitychange', () => {
-  if (document.visibilityState === 'visible') refreshShellState();
-});

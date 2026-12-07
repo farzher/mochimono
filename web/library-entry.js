@@ -201,7 +201,15 @@ async function pollProgress() {
 
 if (CLIENT) {
   void startLoading();
-  window.mochimonoClientCatalog = { refresh:startLoading, sources:() => sourcePaths, loading:() => Boolean(loading) };
+  window.mochimonoClientCatalog = {
+    refresh:startLoading,
+    sources:() => sourcePaths,
+    loading:() => Boolean(loading),
+    async loadSource(source) {
+      const { files } = await page(source, '', FIRST_PAGE);
+      publish(files, source);
+    }
+  };
   connectEvents();
   pollTimer = setTimeout(pollProgress, 2000);
   addEventListener('mochimono:library-retry', () => { void startLoading(); void window.mochimonoLibrary.refresh().catch(() => {}); });

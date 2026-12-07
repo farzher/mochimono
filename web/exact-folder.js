@@ -21,6 +21,14 @@ subfolders.className = 'exact-subfolders';
 subfolders.setAttribute('aria-label', 'Subfolders');
 subfolders.hidden = true;
 document.querySelector('#folderbar').after(subfolders);
+const failurePanel = document.createElement('div');
+failurePanel.className = 'exact-folder-error';
+failurePanel.hidden = true;
+failurePanel.innerHTML = '<p role="status"></p><div><button type="button" class="secondary" data-folder-retry>Retry</button><button type="button" class="text-button" data-folder-help hidden></button></div>';
+subfolders.after(failurePanel);
+const failureMessage = failurePanel.querySelector('p');
+const retry = failurePanel.querySelector('[data-folder-retry]');
+const help = failurePanel.querySelector('[data-folder-help]');
 const folderParam = () => new URL(location.href).searchParams.get('inFolder') || '';
 const library = () => window.mochimonoLibrary;
 const parts = path => String(path || '').replaceAll('\\', '/').split('/').filter(part => part && part !== '.' && part !== '..');
@@ -89,9 +97,35 @@ async function folderContents(folder) {
   const query = new URLSearchParams({ path:folder.path, recursive:'1' });
   if (folder.kind === 'recorded') query.set('device', folder.device);
   const path = CLIENT && folder.kind === 'local' ? '/api/client/folder-tree' : '/api/folder-tree';
-  const response = await fetch(`${path}?${query}`, { cache:'no-store' });
-  if (!response.ok) throw new Error('Folder unavailable');
+  const response = await fetch(`${path}?${query}`, { cache:'no-store' }).catch(error => {
+    throw Object.assign(new Error('Connection failed', { cause:error }), { code:'network' });
+  });
+  if (!response.ok) {
+    const data = await response.json().catch(() => null);
+    throw Object.assign(new Error(data?.error || 'Folder unavailable'), { status:response.status, code:data?.code });
+  }
   return response.json();
+}
+
+function showFolderFailure(folder, error) {
+  const serverFolder = folder.kind === 'recorded';
+  const connectionProblem = serverFolder && (error.status === 401 || error.status === 503);
+  failureMessage.textContent = error.code === 'server-not-connected' || error.status === 401
+    ? 'Log in to browse this folder.'
+    : connectionProblem ? 'The Mochimono server is unavailable.'
+    : error.code === 'network' ? 'Couldn’t reach Mochimono. Try again.'
+    : error.status === 404 || error.name === 'NotFoundError' ? 'This folder was moved or is no longer available.'
+    : error.status === 403 || ['NotAllowedError', 'SecurityError'].includes(error.name) ? 'Mochimono doesn’t have access to this folder.'
+    : serverFolder ? 'The server couldn’t load this folder.' : 'Mochimono couldn’t read this folder’s index.';
+  help.hidden = !CLIENT || window.parent === window || (serverFolder && !connectionProblem);
+  help.textContent = connectionProblem ? 'Server connection' : 'Folder settings';
+  help.onclick = () => window.parent.postMessage({
+    type:'mochimono-folder-help', server:connectionProblem,
+    path:folder.path, browserId:folder.browserId
+  }, location.origin);
+  ignore.hidden = true;
+  failurePanel.hidden = false;
+  if (viewer.hidden) retry.focus({ preventScroll:true });
 }
 
 function restorePosition() {
@@ -172,6 +206,7 @@ function renderSubfolders(folder, children, rows) {
 function render(folder) {
   nav.hidden = !folder;
   delete nav.dataset.ignored;
+  failurePanel.hidden = true;
   subfolders.hidden = true;
   subfolders.replaceChildren();
   if (!folder) return;
@@ -241,12 +276,12 @@ async function sync() {
       const visibleRows = library().setExactFolder(rows);
       renderSubfolders(folder, folders, visibleRows);
       pendingPosition = { hash:history.state?.mochimonoFolderEntry?.key === key ? history.state.mochimonoFolderEntry.hash : '', center:true };
-    } catch {
+    } catch (error) {
       if (id !== loadId) return;
       root.dataset.exactFolderState = 'error';
       status.textContent = '';
       library().setExactFolder([]);
-      if (viewer.hidden) back.focus({ preventScroll:true });
+      showFolderFailure(folder, error);
       return;
     }
   }
@@ -312,6 +347,11 @@ export function chooseFolder(anchor, folders, hash, onBrowse) {
   popup.querySelector('button').focus({ preventScroll:true });
 }
 
+retry.onclick = () => {
+  activeKey = '';
+  void sync();
+  title.focus({ preventScroll:true });
+};
 back.onclick = () => {
   const entry = history.state?.mochimonoFolderEntry;
   if (entry?.key === activeKey) history.go(-(entry.steps || 1));

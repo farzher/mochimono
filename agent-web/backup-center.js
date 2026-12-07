@@ -4,12 +4,13 @@ const pane = document.querySelector('#storagePane');
 const section = document.createElement('section');
 section.className = 'backup-overview';
 section.id = 'backupCenter';
+section.hidden = true;
 section.setAttribute('aria-label', 'Backup status');
 section.innerHTML = `
   <div class="backup-health-panel">
     <div class="backup-health-heading">
       <div class="backup-health-copy">
-        <div data-backup-health aria-live="polite">Checking backup status…</div>
+        <div data-backup-health aria-live="polite"></div>
         <span class="backup-simulation" data-backup-simulation hidden title="The dev server counts as a separate drive here. No extra redundancy is created.">Dev simulation</span>
         <div class="backup-file-counts" data-backup-counts hidden></div>
       </div>
@@ -54,16 +55,26 @@ function update(node, html) {
   node.dataset.rendered = html;
 }
 
-function fileCount(value, label, mode, warning = false) {
-  if (!value) return '';
-  const content = `<strong>${number(value)}</strong> ${label}`;
+function fileCount(value, label, mode, { warning = false, total = 0 } = {}) {
+  if (!value && !total) return '';
+  const count = total ? `${number(value)}/${number(total)}` : number(value);
+  const content = `<strong>${count}</strong> ${label}`;
   const style = `backup-file-count${warning ? ' warning' : ''}`;
   return mode
-    ? `<button type="button" class="${style}" data-view="${mode}" title="View files">${content}</button>`
+    ? `<button type="button" class="${style}" data-view="${mode}" title="${mode === 'managed' ? 'View all files selected for backup' : 'View files'}">${content}</button>`
     : `<span class="${style}">${content}</span>`;
 }
 
 function render(localState, stats) {
+  if (!localState.settings.hasToken) {
+    section.hidden = true;
+    runError.textContent = '';
+    setDetailsOpen(false);
+    window.dispatchEvent(new CustomEvent('mochimono:protection-summary', {detail:null}));
+    window.dispatchEvent(new CustomEvent('mochimono:backup-state', {detail:model}));
+    return;
+  }
+
   const summary = model.summary;
   const folders = localState.settings.folders || [];
   const selected = folders.filter(folder => folder.protected !== false);
@@ -102,6 +113,7 @@ function render(localState, stats) {
   const oneCopy = Number(summary.levels?.disposable?.files) || 0;
   const oneCopyMet = Number(summary.levels?.disposable?.protectedFiles) || 0;
   const backedUp = Math.max(0, met - oneCopyMet);
+  const backupTotal = Math.max(0, total - oneCopy);
   const keys = (model.locations || []).filter(location => location.encrypted && location.recoveryReady !== true);
   const paused = model.config.background === 'paused';
   const needsAttention = remaining || keys.length || summary.unlinkedFiles;
@@ -117,10 +129,11 @@ function render(localState, stats) {
   simulation.hidden = !summary.simulatedRemoteBackup;
   counts.hidden = !total;
   update(counts, [
-    fileCount(Number(summary.currentFiles), 'selected', 'managed'),
-    fileCount(backedUp, 'backed up', simulation.hidden ? 'protected' : ''),
-    fileCount(remaining, remaining === 1 ? 'needs backup' : 'need backup', simulation.hidden ? 'needs-backup' : '', true),
-    fileCount(oneCopyMet, 'one-copy goal met')
+    backupTotal
+      ? fileCount(backedUp, 'backed up', 'managed', { total:backupTotal })
+      : fileCount(oneCopyMet, 'one-copy goals met', 'managed', { total:oneCopy }),
+    fileCount(remaining, remaining === 1 ? 'needs backup' : 'need backup', simulation.hidden ? 'needs-backup' : '', { warning:true }),
+    backupTotal ? fileCount(oneCopyMet, 'one-copy goal met') : ''
   ].join(''));
 
   const rows = [];
@@ -203,6 +216,7 @@ run.onclick = async () => {
 document.querySelector('#clientProtection')?.remove();
 window.addEventListener('mochimono:protection-changed', refresh);
 window.addEventListener('mochimono:sources-changed', refresh);
+window.addEventListener('mochimono:storage-changed', refresh);
 window.addEventListener('focus', refresh);
 document.addEventListener('visibilitychange', refresh);
 new MutationObserver(refresh).observe(pane, {attributes:true, attributeFilter:['hidden']});

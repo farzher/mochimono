@@ -1,44 +1,59 @@
 if (!document.documentElement.classList.contains('client-library')) {
-  addEventListener('DOMContentLoaded', () => {
-    const form = document.querySelector('#login-form');
-    const token = document.querySelector('#token');
-    const logout = document.querySelector('#logout');
-    if (form && token) {
-      token.type = 'text';
-      token.id = 'username';
-      token.placeholder = 'Username';
-      token.value = 'admin';
-      token.autocomplete = 'username';
-      const password = document.createElement('input');
-      password.id = 'password';
-      password.type = 'password';
-      password.placeholder = 'Password';
-      password.autocomplete = 'current-password';
-      token.after(password);
-      form.addEventListener('submit', async event => {
-        event.preventDefault();
-        event.stopImmediatePropagation();
-        const error = document.querySelector('#login-error');
-        if (error) error.textContent = '';
-        try {
-          const response = await fetch('/api/auth/session', {
-            method: 'POST',
-            headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({ username: token.value, password: password.value })
-          });
-          const data = await response.json().catch(() => ({}));
-          if (!response.ok) throw new Error(data.error || response.statusText);
-          location.reload();
-        } catch (failure) {
-          if (error) error.textContent = failure.message;
-        }
-      }, true);
+  const form = document.querySelector('#login-form');
+  const submit = form.querySelector('button');
+  const loginError = document.querySelector('#login-error');
+  const logout = document.querySelector('#logout');
+  const logoutError = document.querySelector('#logout-error');
+
+  form.addEventListener('submit', async event => {
+    event.preventDefault();
+    if (submit.disabled) return;
+    const username = form.elements.username.value.trim();
+    const password = form.elements.password.value;
+    if (!username) {
+      loginError.textContent = 'Enter a username.';
+      form.elements.username.focus();
+      return;
     }
-    if (logout) logout.addEventListener('click', async event => {
-      event.preventDefault();
-      event.stopImmediatePropagation();
-      await fetch('/api/auth/logout', { method: 'POST' }).catch(() => {});
+    loginError.textContent = '';
+    submit.disabled = true;
+    form.elements.username.readOnly = form.elements.password.readOnly = true;
+    submit.textContent = 'Logging in…';
+    try {
+      const response = await fetch('/api/auth/session', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ username, password })
+      });
+      if (!response.ok) {
+        loginError.textContent = response.status === 401 ? 'Invalid username or password.' : 'Couldn’t log in. Try again.';
+      } else {
+        form.elements.password.value = '';
+        location.reload();
+        return;
+      }
+    } catch {
+      loginError.textContent = 'Couldn’t reach the server. Try again.';
+    }
+    submit.disabled = false;
+    form.elements.username.readOnly = form.elements.password.readOnly = false;
+    submit.textContent = 'Log in';
+    form.elements.password.focus();
+  });
+
+  logout.addEventListener('click', async () => {
+    logout.disabled = true;
+    logout.textContent = 'Logging out…';
+    logoutError.textContent = '';
+    try {
+      const response = await fetch('/api/auth/logout', { method: 'POST' });
+      if (!response.ok) throw new Error();
       location.reload();
-    }, true);
+    } catch {
+      logoutError.textContent = 'Couldn’t log out. Try again.';
+      logout.disabled = false;
+      logout.textContent = 'Log out';
+      logout.focus();
+    }
   });
 }

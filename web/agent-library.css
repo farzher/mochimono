@@ -1,24 +1,17 @@
-html.client-library body .shell { padding-top: 72px !important; }
-.client-library body .commandbar {
-  width: 100%; max-width: none; top: 0;
-  padding: 6px 0;
-}
-.client-library body .commandbar .command-home,
+html.client-library body .shell { padding-top: calc(var(--client-header-height) + 8px); }
+.client-library body :is(.commandbar, .library-meta) { max-width: none; }
 .client-library .library-filter-popover label:has(#source) { display: none; }
-.client-library body .commandbar .library-search .search {
-  height: 42px; min-height: 42px; background: var(--surface);
-}
-.client-library body .commandbar .library-search .search:focus { border-color: var(--accent-line); }
-.client-library body .commandbar :is(.library-filter-menu,.library-size-menu) > summary {
-  height: 42px; color: var(--muted);
-}
-.client-library body .commandbar .library-filter-menu > summary { min-width: 0; }
 
-.client-library body .agent-origin {
-  flex: 0 1 clamp(122px,16vw,186px); width: 186px; min-width: 0; height: 42px;
-  padding: 0 32px 0 11px; border-color: var(--line); border-radius: 9px;
-  background-color: var(--surface); color: var(--text); text-overflow: ellipsis;
+.client-library body .commandbar > select.agent-origin {
+  flex: 0 1 clamp(112px, 14vw, 160px); min-width: 0;
+  height: var(--toolbar-control); min-height: var(--toolbar-control);
+  padding: 0 32px 0 12px; border-color: transparent; border-radius: 8px;
+  background-color: transparent; color: var(--text); text-overflow: ellipsis;
 }
+.client-library body .commandbar > select.agent-origin:hover { background-color: var(--surface2); }
+.client-library body .commandbar > select.agent-origin:has(option:checked:not([value=""])) { color: var(--accent); }
+.client-library body .commandbar > select.agent-origin option,
+.client-library body .commandbar > select.agent-origin optgroup { background-color: var(--surface); color: var(--text); }
 .agent-active-filters { display: flex; gap: 6px; flex-wrap: wrap; min-width: 0; }
 .agent-active-filters[hidden] { display: none; }
 .agent-active-filters button {
@@ -59,9 +52,12 @@ html.client-library body .shell { padding-top: 72px !important; }
 @media (prefers-reduced-motion: reduce) { .client-drop-target { transition: none; } }
 .client-library .viewer-action[aria-expanded="true"] { color: var(--accent); background: var(--accent-soft); }
 @media (max-width: 560px) {
-  .client-library body .commandbar { flex-wrap: wrap; gap: 6px; }
-  .client-library body .commandbar .library-search { flex: 1 0 100%; }
-  .client-library body .commandbar .agent-origin { flex: 1 1 0; }
-  .client-library body .commandbar .library-filter-menu > summary { width: 36px; }
-  .client-library body .commandbar .library-size-menu > summary { width: 36px; }
+  .client-library body .commandbar { flex-wrap: wrap; }
+  .client-library body .commandbar .library-search { flex-basis: calc(100% - var(--toolbar-control) - 4px); }
+  .client-library body .commandbar > select.agent-origin { flex: 1 1 0; font-size: 16px; }
+  .client-library body .commandbar > .library-filter-menu { margin-inline-start: auto; }
+}
+@media (max-width: 440px) {
+  .client-library body .filter-label { display: none; }
+  .client-library body :is(.library-filter-menu, .library-size-menu) > summary { min-width: 44px; padding: 0 6px; }
 }

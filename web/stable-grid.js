@@ -234,6 +234,7 @@ function backupBadge(item) {
   if(!state)return '';
   const value={
     protected:['✓','Protected'],
+    'simulated-protected':['✓','Backup goal met in dev simulation'],
     'backing-up':['↻','Backing up'],
     'needs-backup':['!','Needs backup'],
     'remote-only':['☁','Remote only'],
@@ -611,20 +612,21 @@ function installEmpty() {
   files.className = 'files grid stable-grid-files';
   const exactFolder = model?.exactFolder;
   const folderState = document.documentElement.dataset.exactFolderState;
+  const failed = exactFolder && folderState === 'error';
   const loading = exactFolder ? folderState === 'loading' :
     document.documentElement.classList.contains('mochimono-library-booting') ||
     (window.mochimonoLocalCatalogLoading === true && !document.querySelector('#search')?.value);
   if (exactFolder && loading) files.setAttribute('aria-busy', 'true');
   else files.removeAttribute('aria-busy');
-  files.style.height = loading ? `${Math.max(400, innerHeight * .65)}px` : exactFolder ? '40vh' : '1px';
-  if (loading && window.mochimonoLibraryLoading) {
+  files.style.height = loading ? `${Math.max(400, innerHeight * .65)}px` : exactFolder && !failed ? '40vh' : '1px';
+  if (failed) files.replaceChildren();
+  else if (loading && window.mochimonoLibraryLoading) {
     if (!files.querySelector(':scope > .library-skeleton')) files.innerHTML = window.mochimonoLibraryLoading.skeleton();
   } else {
     const empty = document.createElement('div');
     empty.className = loading ? 'empty loading' : 'empty';
     empty.textContent = loading ? 'Loading…' : !exactFolder ? 'No files.' :
-      folderState === 'ignored' ? 'Folder ignored.' :
-      folderState === 'error' ? 'Could not load this folder.' : 'No indexed photos or videos in this folder.';
+      folderState === 'ignored' ? 'Folder ignored.' : 'No indexed photos or videos in this folder.';
     files.replaceChildren(empty);
   }
   ensureRailShell();

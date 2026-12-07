@@ -371,12 +371,11 @@ function openPicker(hashes) {
 }
 
 function closePicker() {
-  pickerHashes = [];
   if (picker.open) picker.close();
 }
 
 picker.querySelector('[data-picker-close]').addEventListener('click', closePicker);
-picker.addEventListener('click', event => { if (event.target === picker) closePicker(); });
+picker.addEventListener('close', () => { if (!picker.open) pickerHashes = []; });
 pickerInput.addEventListener('input', renderPickerOptions);
 
 async function addHashes(id, hashes) {

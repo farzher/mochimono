@@ -1,4 +1,4 @@
-import { db, json, now, readJson, DATA_DIR } from './lib/server-context.js';
+import { db, json, now, readJson, DATA_DIR, simulateRemoteBackup } from './lib/server-context.js';
 import { objectPath, removeObject } from './lib/store.js';
 import { stat } from 'node:fs/promises';
 import { cleanupThumbnail } from './thumbnail-server.js';
@@ -7,7 +7,6 @@ import { storageIdentity } from './lib/storage-identity.js';
 
 const LEVELS = ['disposable', 'normal', 'important', 'critical'];
 const TARGETS = BACKUP_TARGETS;
-const simulateRemoteBackup = process.env.MOCHIMONO_DEV_SIMULATE_REMOTE === '1';
 const rank = level => Math.max(0, LEVELS.indexOf(level));
 const validLevel = level => LEVELS.includes(String(level || ''));
 const validHash = hash => /^[a-f0-9]{64}$/.test(String(hash || ''));
@@ -413,7 +412,7 @@ function protectionSnapshot(simulated = false) {
     if(!copies)copiesByHash.set(hash,copies=[]);
     if(!copies.some(existing=>existing.id===copy.id && existing.representation===copy.representation)){
       const placement={...getPlacement(copy.id)};
-      // Simulate placement for the Backup overview only, never for safety checks.
+      // Simulate placement for display only, never for safety checks.
       if (simulated && copy.id === 'primary') {
         placement.failureDomain = 'dev:simulated-remote';
         placement.place = 'Dev simulated remote';
@@ -540,13 +539,11 @@ function protectionSnapshot(simulated = false) {
     else group.needsProtection++;
   }
 
-  const sourceSeen=new Set();
+  // Folder coverage counts file paths, like the local folder card. The
+  // dashboard totals above still count each distinct piece of content once.
   for(const intent of intents){
     const hash=validHash(intent.hash)?intent.hash:'';
     const sourceKey=`${intent.deviceName}\0${intent.rootPath}`;
-    const itemKey=`${sourceKey}\0${hash||intent.relativePath}`;
-    if(sourceSeen.has(itemKey))continue;
-    sourceSeen.add(itemKey);
     const group=sources.get(sourceKey);
     if(!group)continue;
     group.files++;
@@ -591,11 +588,13 @@ function protectionSnapshot(simulated = false) {
 
 export function protectionCatalogStates(hashes=[]){
   const states=protectionSnapshot().states;
+  const simulated=simulateRemoteBackup ? protectionSnapshot(true).states : null;
   return (hashes||[]).map(hash=>{
     const state=states.get(String(hash));
     return state?{
       hash:state.hash,lifecycle:state.lifecycle,protectionState:state.protectionState,
-      protectionLevel:state.level,protected:state.meets
+      protectionLevel:state.level,protected:state.meets,
+      backupGoalSimulated:!state.meets && simulated?.get(state.hash)?.meets === true
     }:null;
   }).filter(Boolean);
 }

@@ -84,6 +84,7 @@ if (folders) {
     const hasStats=Number.isFinite(detail.files);
     const meta=hasStats&&(source.lastSynced||detail.files)?`${Number(detail.files||0).toLocaleString()} ${detail.files===1?'file':'files'} · ${bytes(detail.bytes)}`:'';
     const previews=(detail.previews || []).map(({hash,mime}) => `<span class="storage-folder-sample${mime.startsWith('video/')?' video':''}" data-preview-hash="${esc(hash)}"><img src="/api/thumbs/${encodeURIComponent(hash)}" alt="" decoding="async" onload="this.parentElement.classList.add('thumb-ready')"></span>`).join('');
+    const ignored=source.ignored?.length || 0;
     const permissionState=detail.permission||'';
     const health=permissionState&&permissionState!=='granted'?'warn':source.lastError?'bad':permissionState==='granted'?'ok':'';
     const live=liveSyncs.get(String(source.id));
@@ -93,7 +94,7 @@ if (folders) {
       <a class="storage-folder-samples storage-source-link" href="#" tabindex="-1" aria-label="View ${esc(source.name)} in Library">${previews}</a>
       <div class="storage-copy">
         <a class="source-path storage-source-link" href="#"><span class="source-path-parent">Browser</span><span class="source-path-name" dir="auto">${esc(source.name)}</span></a>
-        <div class="source-meta"><span class="source-stats">${esc(meta)}</span><span class="source-scope">Media</span></div>
+        <div class="source-meta"><span class="source-stats">${esc(meta)}</span><span class="source-scope">Media</span>${ignored ? `<button type="button" class="source-ignored" data-edit-ignored aria-haspopup="dialog" title="Edit ignored paths">${ignored.toLocaleString()} ignored</button>` : ''}</div>
       </div>
       <div class="source-controls">
         <div><span class="item-state" data-folder-status>Checking…</span><span class="source-coverage" data-folder-coverage hidden></span></div>
@@ -104,7 +105,7 @@ if (folders) {
 
   function sourceKey(source) {
     const detail=detailCache.get(String(source.id));
-    return [source.id,source.name,source.rootPath,source.importId,source.scope,Boolean(source.cloud),source.lastError||'',source.lastSynced||'',detail?.permission||'',detail?.files??null,detail?.bytes??null,detail?.previews?.map(file=>file.hash),liveSyncs.has(String(source.id))];
+    return [source.id,source.name,source.rootPath,source.importId,source.scope,Boolean(source.cloud),source.lastError||'',source.lastSynced||'',source.ignored?.length||0,detail?.permission||'',detail?.files??null,detail?.bytes??null,detail?.previews?.map(file=>file.hash),liveSyncs.has(String(source.id))];
   }
 
   function render(sources) {

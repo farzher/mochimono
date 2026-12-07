@@ -42,7 +42,7 @@ Token      dev
 Data       ./dev-data
 ```
 
-To try backup status with just one physical drive, run `npm run dev -- --simulate-remote-backup`. The Backup page counts verified originals on the dev server as a separate drive. It doesn't create redundancy or change real protection and deletion checks.
+To try backup status with just one physical drive, run `npm run dev -- --simulate-remote-backup`. Backup status counts verified originals on the dev server as a separate drive. The Library shows a dashed checkmark when a goal is met only in simulation. It doesn't create redundancy or change real protection and deletion checks.
 
 Run separately with:
 
@@ -79,13 +79,18 @@ The Agent stores its local settings in `~/.mochimono/agent.json`. Its friend-sto
 
 Friend signaling is served at `/friend-signal` on the normal Mochimono Cloud origin, so the same HTTPS/reverse-proxy setup used by the rest of Mochimono also carries pairing and ICE signaling. No separate public signaling port is required. `MOCHIMONO_SIGNAL_URL` can provide another signaling endpoint when needed.
 
-Friend invites are self-contained `M2-...` values: they carry both the short-lived pairing secret and the rendezvous endpoint. Pasting an invite automatically moves the joining Agent to the host's rendezvous, so the two people do not need matching Cloud settings. The first successful Friend Drive invite or join pins that rendezvous locally so paired friends can reconnect after Agent restarts. A failed or expired invite does not change the pinned rendezvous.
+Friend invites are self-contained `M2-...` values: they carry the pairing secret and rendezvous endpoint. Pasting an invite automatically selects the host’s rendezvous, so the two people do not need matching Cloud settings. The first successful Friend Drive invite or join pins that rendezvous locally so paired friends can reconnect after Agent restarts.
 
 Both Agents connect outbound to signaling, exchange WebRTC ICE information, authenticate pinned Ed25519 device identities, and transfer encrypted objects over a reliable DataChannel. ICE tries direct peer-to-peer connectivity first. Configure TURN with `MOCHIMONO_TURN_URLS` for networks where direct NAT traversal fails. TURN credentials can be included in each TURN URL or supplied with `MOCHIMONO_TURN_USERNAME` and `MOCHIMONO_TURN_PASSWORD`.
 
-Pairing invites are valid for ten minutes. The signaling service receives only a one-way pairing identifier/verifier; the invite secret itself is not uploaded. The invite authenticates the two public device identities before they are pinned locally.
+Pairing invites are single-use and do not expire. If the host is offline, retry the same code when they’re online. Replacing an invite, revoking it, or pausing the share makes the old code unusable. Pending invites are stored in the host’s Agent settings and the signaling server’s `friend-signaling.sqlite` data file, so ordinary restarts don’t invalidate them. The signaling service receives a one-way pairing identifier and verifier, not the invite secret.
 
 Backup contents retain their independent application encryption even though WebRTC also encrypts transport. Objects and the catalog are AES-256-GCM encrypted before transmission, and their remote object IDs are HMAC-derived opaque identifiers. The storage host never receives the recovery key, original filenames, or plaintext catalog.
+
+Pausing a share blocks new requests without deleting files or pairing settings. Resume uses the same share.
+
+- **Add Friend Drive → Restore from folder:** Select the original offered folder or a copy of the individual share folder (including `objects`), enter your recovery key, and choose a destination. No Cloud connection, pairing, or host configuration is needed. Recovery writes verified files, the decrypted catalog when available, and a `recovery-report.json` in a new destination subfolder. If the encrypted catalog is unavailable, files can still be recovered by content hash when the encrypted backup index is intact.
+- **Offer space:** If the host Agent settings were lost, choose the original folder here. Mochimono detects existing shares and lets you recover one instead of creating a new share. Send a fresh invite using the original signaling endpoint if the backup owner’s Agent is pinned to it. Mochimono verifies the backup index with the owner’s saved key if it recognizes the share, or asks for the key if needed. The folder does not contain the old host’s private identity or the backup owner’s recovery key.
 
 Port 8644 is only a loopback management API used by the local Agent UI. Friend object data never travels through it.
 

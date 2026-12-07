@@ -41,7 +41,6 @@ if (location.pathname.startsWith('/files')) {
   async function request(path, options = {}) {
     const response = await fetch(path, options);
     const data = await response.json().catch(() => ({}));
-    if (response.status === 401) window.parent.postMessage({ type: 'mochimono-auth-required' }, location.origin);
     if (!response.ok) throw new Error(data.error || response.statusText);
     return data;
   }

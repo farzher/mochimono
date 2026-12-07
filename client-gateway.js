@@ -65,13 +65,21 @@ async function login(req, res) {
   const username = String(body.username || '');
   const password = String(body.password || '');
   if (!server || !username || !password) return json(res, 400, { error: 'Server, username, and password are required' });
-  const response = await fetch(`${server}/api/auth/login`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ username, password, device: String(body.device || 'Mochimono Client') })
-  });
-  const data = await response.json().catch(() => ({}));
-  return json(res, response.status, response.ok ? { token: data.token, username: data.username } : { error: data.error || 'Login failed' });
+  let response;
+  try {
+    response = await fetch(`${server}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ username, password, device: String(body.device || 'Mochimono Client') }),
+      signal: AbortSignal.timeout(8000)
+    });
+  } catch {
+    return json(res, 502, { error: 'Couldn’t reach the server. Check the URL and try again.' });
+  }
+  const data = await response.json().catch(() => null);
+  if (!response.ok) return json(res, response.status, { error: data?.error || 'Couldn’t log in to the server.' });
+  if (!data?.token) return json(res, 502, { error: 'Unexpected server response. Check the server URL.' });
+  return json(res, 200, { token: data.token, username: data.username });
 }
 
 function streamLocalCatalogEvents(req, res) {
@@ -286,7 +294,7 @@ function openNativePath(path, selectFile = false) {
 }
 
 async function proxyApi(req, res, url) {
-  if (!settings.token) return json(res, 503, { error: 'Mochimono Server is offline or not connected' });
+  if (!settings.token) return json(res, 503, { error: 'Mochimono server is not connected', code:'server-not-connected' });
   const headers = { authorization: `Bearer ${settings.token}` };
   for (const name of ['content-type','content-length','range','if-none-match','if-modified-since','x-mochimono-mime','x-mochimono-thumb-version','x-mochimono-width','x-mochimono-height','x-mochimono-duration','x-mochimono-source-mime','x-mochimono-delete-password']) {
     if (req.headers[name] != null) headers[name] = req.headers[name];
