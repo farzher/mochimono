@@ -7,6 +7,7 @@ import { storageIdentity } from './lib/storage-identity.js';
 
 const LEVELS = ['disposable', 'normal', 'important', 'critical'];
 const TARGETS = BACKUP_TARGETS;
+const simulateRemoteBackup = process.env.MOCHIMONO_DEV_SIMULATE_REMOTE === '1';
 const rank = level => Math.max(0, LEVELS.indexOf(level));
 const validLevel = level => LEVELS.includes(String(level || ''));
 const validHash = hash => /^[a-f0-9]{64}$/.test(String(hash || ''));
@@ -111,9 +112,8 @@ db.exec(`
   CREATE INDEX IF NOT EXISTS source_deletions_device ON source_deletions(device_name, requested_at);
 `);
 
-let snapshot = null;
-let snapshotAt = 0;
-const invalidate = () => { snapshot = null; snapshotAt = 0; };
+const snapshots = new Map();
+const invalidate = () => snapshots.clear();
 const bumpCatalog = () => db.prepare('UPDATE catalog_revision SET revision = revision + 1 WHERE singleton = 1').run();
 
 function locationJson(row) {
@@ -362,8 +362,9 @@ function protectionState(hash, { excludeSourceDevice = '' } = {}) {
   return { object: { ...object, size: Number(object.size) || 0 }, level, overrideLevel, lifecycle, protectionState, excluded, ...evaluated, copies };
 }
 
-function protectionSnapshot(force = false) {
-  if (!force && snapshot && Date.now() - snapshotAt < 10_000) return snapshot;
+function protectionSnapshot(simulated = false) {
+  const cached = snapshots.get(simulated);
+  if (cached && Date.now() - cached.at < 10_000) return cached;
 
   const objects = db.prepare("SELECT hash,size FROM objects WHERE state='active' ORDER BY hash").all();
   const objectByHash = new Map(objects.map(row => [row.hash,row]));
@@ -412,6 +413,11 @@ function protectionSnapshot(force = false) {
     if(!copies)copiesByHash.set(hash,copies=[]);
     if(!copies.some(existing=>existing.id===copy.id && existing.representation===copy.representation)){
       const placement={...getPlacement(copy.id)};
+      // Simulate placement for the Backup overview only, never for safety checks.
+      if (simulated && copy.id === 'primary') {
+        placement.failureDomain = 'dev:simulated-remote';
+        placement.place = 'Dev simulated remote';
+      }
       if(copy.kind==='source'&&!placement.failureDomain)placement.place='';
       copies.push({ ...copy, ...placement });
     }
@@ -575,15 +581,12 @@ function protectionSnapshot(force = false) {
     needsProtection,needsBytes,pendingFiles,preparingFiles,ignoredSourceFiles,
     unlinkedFiles:unlinked.length,unlinkedBytes:unlinked.reduce((sum,row)=>sum+(Number(row.size)||0),0),
     remoteOnlyFiles:remote.length,remoteOnlyBytes:remote.reduce((sum,row)=>sum+(Number(row.size)||0),0),
+    simulatedRemoteBackup:simulated,
     levels,imports:[...imports.values()].filter(item=>item.importId||item.files),sources:[...sources.values()],trash,generatedAt:now()
   };
-  snapshot={summary,states};
-  snapshotAt=Date.now();
+  const snapshot = {summary,states,at:Date.now()};
+  snapshots.set(simulated, snapshot);
   return snapshot;
-}
-
-function protectionSummary(force=false){
-  return protectionSnapshot(force).summary;
 }
 
 export function protectionCatalogStates(hashes=[]){
@@ -729,7 +732,7 @@ export async function handleProtectionServer(req, res, url) {
   if (!url.pathname.startsWith('/api/protection/')) return false;
 
   if (req.method === 'GET' && url.pathname === '/api/protection/summary') {
-    json(res, 200, protectionSummary());
+    json(res, 200, protectionSnapshot(simulateRemoteBackup).summary);
     return true;
   }
 

@@ -36,11 +36,17 @@ let type = '';
 let importId = '';
 let collectionHashes = null;
 let locationFilter = '';
-let sourcePath = '';
-let exactFolderFiles = null;
 const normalizedPath = value => String(value || '').replaceAll('\\', '/').replace(/\/+$/, '').toLowerCase();
+let sourcePath = CLIENT ? normalizedPath(new URL(location.href).searchParams.get('folder')) : '';
+let exactFolderFiles = null;
+const localScopes = new Map();
+const browserScopes = new Map();
+let localScopesReady = false;
+let browserScopesReady = false;
+const selectedSourceScope = () => localScopes.get(sourcePath) || browserScopes.get(sourcePath) ||
+  (CLIENT && (!localScopesReady || !browserScopesReady) ? 'pending' : 'all');
 let locationHashes = null;
-let protectionFilter = '';
+let protectionFilter = $('#protectionFilter')?.value || '';
 let view = 'grid';
 let sort = 'date-desc';
 let selected = null;
@@ -120,8 +126,7 @@ function matchesProtection(file) {
   if (!protectionFilter) return true;
   const state=String(file.protectionState||'');
   const lifecycle=String(file.lifecycle||'');
-  if(protectionFilter==='managed')return lifecycle==='current'||lifecycle==='remote-only'||file.backupIntent===true;
-  if(protectionFilter==='current')return lifecycle==='current'||file.backupIntent===true;
+  if(protectionFilter==='managed')return lifecycle==='current'||(file.backupIntent===true && lifecycle!=='remote-only' && lifecycle!=='unlinked');
   if(protectionFilter==='not-backed-up')return !file.backupIntent && !lifecycle && file.serverStored===false;
   if(protectionFilter==='protected')return file.protectionLevel!=='disposable'&&lifecycle!=='unlinked'&&(state==='protected'||file.protected===true);
   if(protectionFilter==='needs-backup')return lifecycle!=='unlinked'&&(['needs-backup','pending','preparing'].includes(state)||(lifecycle==='remote-only'&&file.protected===false));
@@ -223,7 +228,8 @@ function renderLibraryTotal() {
   const total = $('#libraryTotal');
   let photos = 0;
   for (const file of catalog) if (kind(file) === 'image') photos++;
-  total.textContent = `${catalog.length.toLocaleString()} ${catalog.length === 1 ? 'file' : 'files'} total · ${photos.toLocaleString()} ${photos === 1 ? 'photo' : 'photos'}`;
+  total.textContent = `${catalog.length.toLocaleString()} ${catalog.length === 1 ? 'file' : 'files'}`;
+  total.title = `${photos.toLocaleString()} ${photos === 1 ? 'photo' : 'photos'} in the library`;
   total.hidden = false;
 }
 
@@ -527,10 +533,12 @@ function applyFilters(reset = true, preserve = false, keepHash = '') {
   const terms = exactFolderFiles ? [] : queryTerms($('#search').value, $('#source').options);
   if (terms.length) ensureSearchIndex();
   const sourceId = Number(importId) || 0;
+  const scope = sourcePath ? selectedSourceScope() : 'all';
   const folderHashes = folderImportId && folderPath && folderData ? new Set(folderData.files.map(file => file.hash)) : null;
   filtered = exactFolderFiles
     ? [...exactFolderFiles.values()].map(file => catalogFile(file.hash) || file).sort((a, b) => b.dateMs - a.dateMs || a.hash.localeCompare(b.hash))
     : sortFiles(catalog.filter(file => {
+    if (scope === 'pending' || (scope === 'media' && !isVisualMedia(kind(file)))) return false;
     if (sourcePath && ![file.rootPath, ...(file.localRoots || [])].some(path => normalizedPath(path) === sourcePath)) return false;
     if (!matchesType(file) || !matchesLocation(file) || !matchesProtection(file) || (collectionHashes && !collectionHashes.has(file.hash))) return false;
     if (sourceId && !file.importIds.includes(sourceId)) return false;
@@ -821,7 +829,11 @@ function setView(next) {
   $('#collectionFilter').hidden = folderMode;
   $('#locationFilter').hidden = folderMode;
   $('#mediaSizeControl').hidden = view !== 'grid';
-  $$('#views button').forEach(item => item.classList.toggle('active', item.dataset.view === view));
+  for (const item of $$('#views button')) {
+    const active = item.dataset.view === view;
+    item.classList.toggle('active', active);
+    item.setAttribute('aria-pressed', String(active));
+  }
   if (folderMode) {
     // Entering Folders leaves source/path scoping behind. folder-tree.js is the
     // sole renderer and URL owner for this view.
@@ -1083,7 +1095,20 @@ window.mochimonoLibrary = {
     }
   },
   setSort(value) { sort = String(value || 'date-desc'); $('#sort').value = sort; applyFilters(true); },
-  setSourcePath(path) { sourcePath = normalizedPath(path); applyFilters(true); },
+  setSourcePath(path, { scope, browserId } = {}) {
+    sourcePath = normalizedPath(path);
+    if (sourcePath && scope) (browserId ? browserScopes : localScopes).set(sourcePath, scope);
+    applyFilters(true);
+  },
+  setSourceScopes(sources, { browser = false } = {}) {
+    const before = selectedSourceScope();
+    const scopes = browser ? browserScopes : localScopes;
+    scopes.clear();
+    for (const { path, scope } of sources) if (path && scope) scopes.set(normalizedPath(path), scope);
+    if (browser) browserScopesReady = true;
+    else localScopesReady = true;
+    if (sourcePath && before !== selectedSourceScope()) applyFilters(true);
+  },
   setExactFolder(files) {
     const rows = files?.filter(file => isVisualMedia(kind(file)) && !excludedLibraryPath(file));
     exactFolderFiles = rows ? new Map(rows.map(file => [file.hash, normalizeFile(file)])) : null;
@@ -1095,23 +1120,6 @@ window.mochimonoLibrary = {
   setLocationFilter(mode, hashes = null) {
     locationFilter = String(mode || '');
     locationHashes = hashes instanceof Set ? hashes : hashes ? new Set(hashes) : null;
-    applyFilters(true);
-  },
-  setProtectionFilter(mode) {
-    protectionFilter=String(mode||'');
-    const select=$('#protectionFilter');
-    if(select)select.value=protectionFilter;
-    applyFilters(true);
-  },
-  showProtection(mode) {
-    protectionFilter=String(mode||'');
-    const protection=$('#protectionFilter');if(protection)protection.value=protectionFilter;
-    $('#search').value='';
-    importId='';$('#source').value='';
-    type='';$('#typeFilter').value='';
-    locationFilter='';locationHashes=null;$('#locationFilter').value='';
-    collectionHashes=null;$('#collectionFilter').value='';
-    if(view==='folders')setView('grid');
     applyFilters(true);
   },
   setLocationSearch(entries) {
@@ -1187,7 +1195,7 @@ window.mochimonoLibrary = {
     }
   },
   extend: extendWindow,
-  refresh: () => syncCatalog(true),
+  refresh: ({ force = true } = {}) => syncCatalog(force),
   ensureIndex: ensureIndexRendered,
   allHashes: () => catalog.map(file => file.hash),
   filteredHashes: () => filtered.map(file => file.hash),

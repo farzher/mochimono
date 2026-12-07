@@ -17,7 +17,7 @@ const controls = [
 ].filter(Boolean);
 
 function activeCount() {
-  let count = !CLIENT && new URL(location.href).searchParams.has('folder') ? 1 : 0;
+  let count = 0;
   const gridView = (views?.querySelector('[data-view].active')?.dataset.view || 'grid') === 'grid';
   for (const control of controls) {
     if (control.hidden || (CLIENT && control.id === 'source')) continue;
@@ -39,11 +39,7 @@ function sync() {
   badge.textContent = count ? String(count) : '';
   filterMenu.querySelector('summary').title = count ? `Filters · ${count} active` : 'Filters';
   const searching = Boolean(search.value.trim());
-  if (fileCount) fileCount.hidden = !searching && !count;
-  if (sizeMenu && mediaSizes) {
-    sizeMenu.hidden = mediaSizes.hidden;
-    if (sizeMenu.hidden) sizeMenu.open = false;
-  }
+  if (fileCount) fileCount.hidden = !searching && !count && !new URL(location.href).searchParams.has('folder') && !document.querySelector('.agent-origin')?.value;
 }
 
 for (const control of controls) control.addEventListener('change', sync);
@@ -55,9 +51,11 @@ mediaSizes?.addEventListener('click', event => {
   if (event.target.closest('[data-media-size]') && sizeMenu) sizeMenu.open = false;
 });
 views?.addEventListener('click', event => {
-  if (!event.target.closest('[data-view]')) return;
-  sync();
+  if (!event.target.closest('[data-view]') || !sizeMenu.open) return;
+  sizeMenu.open = false;
+  sizeMenu.querySelector('summary').focus();
 });
+window.addEventListener('mochimono:view-changed', sync);
 
 const menus = [filterMenu, sizeMenu].filter(Boolean);
 for (const menu of menus) {

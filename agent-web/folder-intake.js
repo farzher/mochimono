@@ -53,14 +53,6 @@ export function reviewIntake(folders, { inaccessible = 0, looseFiles = 0 } = {})
   void browserApi().catch(() => {});
 }
 
-export async function chooseLibraryFolder(onError, onPicked) {
-  try {
-    onPicked([await window.showDirectoryPicker({ mode:'read' })]);
-  } catch (error) {
-    if (error.name !== 'AbortError') onError(error);
-  }
-}
-
 cancel.onclick = () => dialog.close();
 dialog.addEventListener('cancel', event => { if (saving) event.preventDefault(); });
 dialog.addEventListener('close', () => { pending = []; });

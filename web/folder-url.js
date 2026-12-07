@@ -10,6 +10,8 @@ let restoring = false;
 let restoreComplete = false;
 let pendingHistoryMode = '';
 const CLIENT = document.documentElement.classList.contains('client-library');
+let gridSources = [];
+let stripHtml = '';
 let gridFoldersEnabled = (localStorage.getItem(GRID_FOLDERS_KEY) ?? (CLIENT ? '0' : '1')) !== '0';
 
 const library = () => window.mochimonoLibrary;
@@ -58,6 +60,15 @@ function sourceCards(items) {
     </button>`).join('');
 }
 
+function localSourceCards() {
+  return gridSources.map(({root}) => {
+    const name = root.split(/[\\/]/).filter(Boolean).at(-1) || root;
+    return `<button type="button" class="grid-folder-card source-card" data-grid-folder-path="${escapeHtml(root)}" title="${escapeHtml(root)}">
+      <span class="grid-folder-icon" aria-hidden="true"></span><span class="grid-folder-copy"><strong>${escapeHtml(name)}</strong></span><span class="grid-folder-arrow" aria-hidden="true">›</span>
+    </button>`;
+  }).join('');
+}
+
 function folderCards(items) {
   return items.map(folder => `
     <button class="grid-folder-card" data-grid-folder-name="${escapeHtml(folder.name)}">
@@ -68,13 +79,15 @@ function folderCards(items) {
 }
 
 function renderStrip(label, cards) {
-  if (!cards) {
+  if (!label) {
     gridFolderStrip.hidden = true;
     gridFolderStrip.replaceChildren();
+    stripHtml = '';
     return;
   }
   gridFolderStrip.hidden = false;
-  gridFolderStrip.innerHTML = `<div class="grid-folder-head"><span>${escapeHtml(label)}</span></div><div class="grid-folder-grid">${cards}</div>`;
+  const html = cards ? `<div class="grid-folder-head"><span>${label}</span></div><div class="grid-folder-grid">${cards}</div>` : '<p class="grid-folder-head">No folders to show</p>';
+  if (stripHtml !== html) gridFolderStrip.innerHTML = stripHtml = html;
 }
 
 function refresh() {
@@ -85,7 +98,7 @@ function refresh() {
   if (!grid || !gridFoldersEnabled || restoring || exactView()) return renderStrip('', '');
 
   const folder = state();
-  if (!folder.importId) return renderStrip('Sources', sourceCards(library()?.sources?.() || []));
+  if (!folder.importId) return renderStrip('Sources', gridSources.length ? localSourceCards() : sourceCards(library()?.sources?.() || []));
   return renderStrip('Folders', folderCards(library()?.folderContents?.()?.folders || []));
 }
 
@@ -153,12 +166,18 @@ gridFolderToggle.addEventListener('click', () => {
   gridFoldersEnabled = !gridFoldersEnabled;
   localStorage.setItem(GRID_FOLDERS_KEY, gridFoldersEnabled ? '1' : '0');
   refresh();
+  const menu = gridFolderToggle.closest('details');
+  menu.open = false;
+  menu.querySelector('summary').focus({preventScroll:true});
+  if (!gridFolderStrip.hidden && gridFolderStrip.getBoundingClientRect().top < menu.getBoundingClientRect().bottom) window.scrollTo(0,0);
 });
 
 gridFolderStrip.addEventListener('contextmenu', event => {
   if (!CLIENT) return;
   const card = event.target.closest('.grid-folder-card');
   if (!card) return;
+  const local = gridSources.find(source => source.root === card.dataset.gridFolderPath);
+  if (local) return ignoreFolderMenu(event, () => local);
   const {importId,path} = state();
   const child = card.dataset.gridFolderName;
   ignoreFolderMenu(event, () => child
@@ -167,6 +186,8 @@ gridFolderStrip.addEventListener('contextmenu', event => {
 });
 
 gridFolderStrip.addEventListener('click', event => {
+  const local = event.target.closest('[data-grid-folder-path]');
+  if (local) return void window.mochimonoSourceFolder?.open(local.dataset.gridFolderPath).catch(console.warn);
   const sourceCard = event.target.closest('[data-grid-folder-source]');
   if (sourceCard) return void openFolder(sourceCard.dataset.gridFolderSource).catch(console.warn);
   const folderCard = event.target.closest('[data-grid-folder-name]');
@@ -198,7 +219,8 @@ window.addEventListener('popstate', () => {
     if (!treeView()) restoreFolder(true).catch(console.warn);
   });
 });
-views.addEventListener('click', refresh);
+window.addEventListener('mochimono:grid-sources', event => { gridSources = event.detail; refresh(); });
+window.addEventListener('mochimono:view-changed', refresh);
 
 refresh();
 restoreFolder().catch(console.warn);

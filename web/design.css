@@ -53,8 +53,8 @@ body .primary { min-height: 40px; border-radius: 9px; background: var(--accent);
 body .primary:hover { background: #f1c6df; }
 body .secondary { min-height: 40px; border: 1px solid var(--line); border-radius: 9px; background: var(--surface2); color: var(--text); }
 body .secondary:hover { background: var(--surface3); }
-body .mini { width: 28px; height: 23px; border: 1px solid #f1c6df66; background: linear-gradient(145deg, #f8ddeb, var(--accent)); box-shadow: inset 0 -3px 0 #9b527014, 0 2px 8px #e6b5d10a; }
-body .mini::before, body .mini::after { top: 9px; width: 2px; height: 3px; background: #51394e; }
+body .mini { width: 28px; height: 23px; border: 1px solid #fff; background: #fff; }
+body .mini::before, body .mini::after { top: 9px; width: 2px; height: 3px; background: #3f3f3f; }
 body .mini::before { left: 8px; }
 body .mini::after { right: 8px; }
 body .app-brand { gap: 10px; }
@@ -107,11 +107,11 @@ body .storage-head i { height: 2px; background: var(--surface3); }
 body .storage-head b { background: var(--accent); }
 body .commandbar {
   position: sticky; top: 12px; gap: 8px; width: 100%; max-width: 920px;
-  margin-inline: auto; padding: 6px; border: 1px solid var(--line); border-radius: 16px;
-  background: var(--surface) !important; box-shadow: var(--shadow); backdrop-filter: none;
+  margin-inline: auto; padding: 6px; border: 0; border-radius: 0;
+  background: transparent; box-shadow: none; backdrop-filter: none; -webkit-backdrop-filter: none;
   flex-wrap: nowrap;
 }
-body .command-home { display: grid; flex: 0 0 40px; width: 40px; height: 44px; padding: 0; border-radius: 9px; background: transparent; }
+body .command-home { display: grid; flex: 0 0 40px; width: 40px; height: 44px; padding: 0; border-radius: 9px; background: var(--surface); }
 body .command-home:hover { background: var(--surface2); }
 body .command-home .mini { transform: none; }
 body .library-search {
@@ -123,23 +123,25 @@ body .commandbar .library-search .search { width: 100%; min-width: 0; height: 44
 body .library-search:focus-within { color: var(--accent); }
 body .library-search kbd { position: absolute; right: 12px; display: grid; place-items: center; width: 20px; height: 22px; border: 1px solid var(--line); border-radius: 4px; color: var(--muted2); font-family: inherit; font-size: 11px; line-height: 1; pointer-events: none; }
 body .library-search:focus-within kbd, body .library-search:has(input:not(:placeholder-shown)) kbd { display: none; }
-body .library-filter-menu > summary, body .library-size-menu > summary { height: 44px; border: 1px solid var(--line); border-radius: 10px; color: var(--muted); }
+body .library-filter-menu > summary, body .library-size-menu > summary { height: 44px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); color: var(--muted); }
 body .library-filter-menu > summary { display: flex; justify-content: center; gap: 7px; width: auto; min-width: 86px; padding: 0 12px; }
 body .filter-label { font-size: 12px; font-weight: 500; }
-body .library-size-menu > summary { width: 44px; }
+body .library-size-menu > summary { display: flex; justify-content: center; gap: 7px; width: auto; padding: 0 11px; }
 body .library-filter-menu > summary:hover, body .library-filter-menu[open] > summary,
 body .library-size-menu > summary:hover, body .library-size-menu[open] > summary { background: var(--surface2); color: var(--text); }
 body .library-filter-count { top: -4px; right: -4px; width: 17px; height: 17px; background: var(--accent); color: var(--on-accent); font-size: 9px; }
 body .commandbar > .library-size-menu { margin: 0; }
-body .commandbar > .file-count { flex: 0 1 auto; min-width: 0; width: auto; order: 0; margin: 0 0 0 4px; overflow: hidden; text-overflow: ellipsis; color: var(--muted); font-size: 11px; font-weight: 500; }
-body .commandbar > .library-total { flex: none; order: 2; padding-inline: 4px; color: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+body .library-meta { display: flex; align-items: center; gap: 8px; margin: 6px auto 0; max-width: 920px; }
+.client-library body .library-meta { max-width: none; }
+body .library-meta:not(:has(> :not([hidden]))) { display: none; }
+body .library-meta > :is(.file-count,.library-total) { margin: 0 0 0 auto; width: auto; text-align: right; color: var(--muted); font-size: 11px; font-weight: 500; font-variant-numeric: tabular-nums; }
+body .library-meta:has(> .file-count:not([hidden]):not(:empty)) > .library-total { display: none; }
 @media (max-width: 640px) {
-  html:not([data-exact-folder]:not([data-exact-folder=""])) body .commandbar { flex-wrap: wrap; }
-  body .commandbar > .library-total { flex-basis: 100%; padding: 0 5px 2px; text-align: right; }
+  html:not(.client-library):not([data-exact-folder]:not([data-exact-folder=""])) body .commandbar { flex-wrap: wrap; }
 }
-body .library-view-switch { flex: 0 0 auto; }
-body .library-view-switch .views { gap: 2px; padding: 3px; height: 44px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); }
-body .library-view-switch .views button { width: 38px; height: 36px; border-radius: 7px; color: var(--muted2); }
+body .library-size-popover { display: grid; gap: 8px; width: 218px; }
+body .library-view-switch .views { display: flex; gap: 3px; padding: 3px; height: auto; border: 1px solid var(--line); border-radius: 10px; background: var(--bg); }
+body .library-view-switch .views button { flex: 1; width: auto; height: 34px; padding: 0 8px; border-radius: 7px; color: var(--muted); font-size: 12px; }
 body .library-view-switch .views button:hover { color: var(--text); background: var(--surface2); }
 body .library-view-switch .views button.active { color: var(--accent); background: var(--accent-soft); box-shadow: inset 0 0 0 1px var(--accent-line); }
 body .library-filter-popover, body .library-size-popover { top: 52px; padding: 10px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); box-shadow: 0 16px 48px #0006; }
@@ -153,7 +155,8 @@ body .library-filter-popover select { font-size: 12px; }
 body .library-size-popover .media-sizes { height: 40px; background: var(--bg); }
 body .media-sizes button { width: 36px; height: 36px; color: var(--muted); }
 body .media-sizes button.active { color: var(--accent); background: var(--accent-soft); }
-body .grid-folders-toggle { background: var(--surface); color: var(--muted); }
+body .grid-folders-toggle { display: flex; align-items: center; gap: 9px; width: 100%; min-height: 36px; padding: 0 9px; background: var(--bg); color: var(--muted); font-size: 12px; text-align: left; }
+body .grid-folders-toggle:hover { color: var(--text); background: var(--surface2); }
 html.library-grid-view body #files.grid { width: calc(100vw - 136px); margin-left: calc(50% - 50vw + 32px); }
 body .files.grid > .empty { width: 100%; margin-left: 0; color: var(--muted); font-size: 13px; }
 body .files.grid .file-card { border-radius: 5px; }
@@ -187,16 +190,6 @@ body .file-context-menu button:hover { background: var(--surface2); }
 /* Sources: previews first, details second, controls last. */
 body #storagePane { width: min(1220px, calc(100% - 64px)); padding: 40px 0 80px; gap: 32px; }
 body .storage-section-heading { margin: 0 0 16px; }
-body .storage-section-heading h2, body .backup-center-head h2 { color: var(--text); font-size: 18px; font-weight: 500; letter-spacing: -.025em; }
-body .storage-folders-section > .storage-section-heading { margin-bottom: 8px; }
-body #storagePane .folder-item { border: 1px solid var(--line); border-radius: 16px; background: var(--surface); box-shadow: inset 0 1px 0 #ffffff04; }
-body #storagePane .folder-item:hover, body #storagePane .folder-item:focus-within { border-color: var(--accent-line); background: var(--surface); box-shadow: var(--shadow); }
-body #storagePane .folder-item .storage-folder-samples { aspect-ratio: 2 / 1; gap: 3px !important; background: var(--bg); }
-body #storagePane .folder-item:not(:has(.storage-folder-samples))::before { aspect-ratio: 2 / 1; background: var(--surface2); }
-body #storagePane .folder-item .storage-folder-sample { background: var(--surface2); }
-body #storagePane .folder-item .storage-title strong { flex-direction: column !important; align-items: flex-start !important; gap: 5px !important; }
-body #storagePane .folder-item .storage-path-name { max-width: 100%; color: var(--text); font-size: 16px; font-weight: 550; letter-spacing: -.02em; }
-body #storagePane .folder-item .storage-path-parent { width: 100%; color: var(--muted2); font-family: inherit; font-size: 10px; line-height: 1.4; }
 body #storagePane .folder-item .item-state { background: var(--surface2); border-color: var(--line); color: var(--muted); font-size: 9px; font-weight: 500; }
 body #storagePane .folder-item .item-state.good { color: var(--green); background: #a4d4bd0c; }
 body #storagePane .folder-item .item-state.working { color: var(--lilac); background: #c9b7ee0c; }
@@ -216,31 +209,6 @@ body #storagePane .folder-item .inline-progress-head strong { color: var(--muted
 body #storagePane .folder-item .inline-progress-meta { color: var(--muted2); font-size: 10px; }
 body #storagePane .folder-item .progress-bar i { background: var(--accent); }
 
-/* Backup and destinations use quieter, compact panels. */
-body .backup-center, body .managed-storage-section { margin-top: 4px; padding-top: 28px; border-color: var(--line); }
-body .managed-storage-grid { grid-template-columns: repeat(auto-fill, minmax(min(100%, 260px), 1fr)); gap: 16px; }
-body .managed-storage-card { position: relative; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; min-height: 178px; padding: 20px; border: 1px solid var(--line); border-radius: 14px; background: var(--surface); text-align: center; }
-body .managed-storage-card:hover, body .managed-storage-card:focus-visible { border-color: var(--accent-line); background: var(--surface); }
-body .managed-storage-visual { width: 100%; height: 44px; padding: 0; place-items: center; border: 0; background: transparent; }
-body .managed-storage-icon { width: 42px; height: 42px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface2); color: var(--accent); }
-body .managed-storage-icon.mochimono { border: 0; }
-body .managed-storage-icon.mochimono .mini { transform: scale(1.2); }
-body .managed-storage-icon svg { width: 24px; height: 24px; }
-body .managed-storage-copy { width: 100%; padding: 0; }
-body .managed-storage-title { justify-content: center; }
-body .managed-storage-title strong { color: var(--text); font-size: 14px; font-weight: 500; }
-body .managed-storage-dot { width: 5px; height: 5px; background: var(--green); }
-body .managed-storage-meta { color: var(--muted2); font-size: 11px; font-weight: 400; }
-body .managed-storage-space { justify-content: center; flex-wrap: wrap; gap: 6px 12px; margin-top: 14px; color: var(--muted); font-size: 11px; font-weight: 400; }
-body .managed-storage-space > span:empty { display: none; }
-body .managed-storage-space .free { color: var(--muted); }
-body .managed-storage-meter { height: 3px; margin-top: 10px; background: var(--surface3); }
-body .managed-storage-meter i { background: var(--accent); }
-body .managed-storage-add { border-style: dashed; background: transparent; }
-body .managed-storage-add-mark { width: 42px; height: 42px; border: 1px solid var(--line); border-radius: 10px; color: var(--accent); background: var(--surface); }
-body .managed-storage-add-mark svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 1.4; stroke-linecap: round; }
-body .managed-storage-add .managed-storage-copy { min-height: 0; justify-content: center; }
-
 /* Dialogs: native focus management, contained scrolling, consistent surfaces. */
 body dialog {
   max-height: calc(100dvh - 32px); padding: 24px; overflow: auto;
@@ -253,26 +221,16 @@ body dialog .dialog-head h3 { color: var(--text); font-size: 18px; font-weight: 
 body dialog .dialog-head .icon { display: grid; place-items: center; width: 36px; height: 36px; padding: 0; border-radius: 8px; background: transparent; color: var(--muted); font-weight: 300; }
 body dialog .dialog-head .icon:hover { background: var(--surface2); color: var(--text); }
 body .dialog-actions { margin-top: 24px; }
-body dialog :is(.activity-overview, .activity-row, .backup-dialog-summary, .backup-location-row, .backup-auto-row, .backup-advanced-section, .storage-add-option) { background: var(--bg); box-shadow: inset 0 0 0 1px var(--line); }
+body dialog :is(.activity-overview, .activity-row, .backup-dialog-summary, .backup-location-row, .backup-auto-row, .backup-advanced-section) { background: var(--bg); box-shadow: inset 0 0 0 1px var(--line); }
 body .activity-overview strong { color: var(--text); font-size: 21px; font-weight: 500; }
 body .activity-overview span { color: var(--muted); font-size: 12px; font-weight: 400; }
 body .activity-row-head strong { color: var(--text); font-size: 13px; font-weight: 500; }
 body .activity-detail { color: var(--muted); font-weight: 400; }
-body .activity-task-icon, body .activity-orb, body .storage-add-option-icon, body .storage-location-inspect-icon { background: var(--surface2); color: var(--accent); }
+body .activity-task-icon, body .activity-orb, body .storage-location-inspect-icon { background: var(--surface2); color: var(--accent); }
 body .activity-progress i { background: var(--accent); }
 body .activity-mode-buttons { background: var(--bg); }
 body .activity-mode-buttons button.active { background: var(--accent-soft); color: var(--accent); }
 body .activity-dialog .dialog-head, body .backup-center-dialog .dialog-head { margin-bottom: 0; padding: 18px 24px; border-color: var(--line); }
-body dialog.multi-folder-browser { width: min(640px, calc(100vw - 24px)); max-width: 640px; max-height: calc(100dvh - 24px); padding: 0; }
-body dialog.multi-folder-browser .dialog-head h3 { font-size: 18px; font-weight: 500; }
-body .multi-folder-browser .folder-browser-mode button, body .multi-folder-browser .folder-browser-scope button { min-height: 40px !important; padding: 8px 16px !important; background: var(--bg); border-color: var(--line); color: var(--muted); }
-body .multi-folder-browser .folder-browser-mode strong, body .multi-folder-browser .folder-browser-scope strong { font-size: 12px !important; font-weight: 500; }
-body .multi-folder-browser .folder-browser-mode button.active, body .multi-folder-browser .folder-browser-scope button.active { border-color: var(--accent-line); background: var(--accent-soft); color: var(--accent); }
-body .folder-browser-list { height: min(38dvh, 360px); min-height: 120px; background: var(--bg); border-color: var(--line); }
-body .folder-browser-row { border-color: #ffffff06; }
-body .folder-browser-row:hover { background: var(--surface2); }
-body .folder-browser-open { height: 46px; color: var(--text); }
-body .folder-browser-footer { padding: 14px 17px; }
 body .folder-drop-overlay { background: #121016ee; border-color: var(--accent); backdrop-filter: none; }
 body .toast { right: 24px; bottom: 24px; max-width: calc(100vw - 48px); padding: 13px 18px; border: 1px solid var(--accent-line); border-radius: 12px; background: var(--surface2); color: var(--text); font-size: 12px; box-shadow: var(--shadow); }
 body .login { margin: 10vh auto; padding: 32px; border: 1px solid var(--line); border-radius: 16px; background: var(--surface); }
@@ -326,7 +284,6 @@ body #storagePane .source-health.bad { background: var(--red); }
 body .item-state.bad, body .error, body .danger-text { color: var(--red); }
 body .file-icon { background: var(--surface2); color: var(--lilac); }
 body .grid-folder-card:hover { border-color: var(--accent-line); }
-body .managed-storage-add:hover .managed-storage-add-mark { border-color: var(--accent-line); color: var(--accent); }
 body .activity-button.working { color: var(--lilac); }
 body .library-loading-status { background: var(--surface); border-color: var(--line); color: var(--muted); border-radius: 12px; box-shadow: var(--shadow); }
 body .library-loading-status > strong { color: var(--text); font-weight: 500; }
@@ -342,7 +299,7 @@ body .library-loading-status > button { background: var(--accent-soft); border-c
   }
   body :is(input, select, textarea) { transition: border-color 120ms ease, background-color 120ms ease, box-shadow 160ms ease; }
   body :is(.file-row, .folder-row, .grid-folder-card) { transition: background-color 100ms ease, border-color 100ms ease; }
-  body #storagePane .folder-item, body .managed-storage-card, body .storage-add-folder {
+  body #storagePane .folder-item, body :is(.managed-storage-card, .managed-storage-add, .storage-add-folder) {
     transition: transform 180ms var(--ease), border-color 140ms ease, background-color 140ms ease, box-shadow 180ms ease;
   }
   body .mini { transition: transform 180ms var(--ease); }
@@ -356,7 +313,7 @@ body .library-loading-status > button { background: var(--accent-soft); border-c
   body .viewer-info:not([hidden]) { animation: mochi-info-in 170ms var(--ease); }
   body .toast { transition: opacity 140ms ease, transform 180ms var(--ease); }
   @media (hover: hover) and (pointer: fine) {
-    body #storagePane .folder-item:hover, body .managed-storage-card:hover, body .storage-add-folder:hover { transform: translateY(-2px); }
+    body #storagePane .folder-item:hover, body :is(.managed-storage-card, .managed-storage-add, .storage-add-folder):hover { transform: translateY(-2px); }
     body .command-home:hover .mini, body .client-header .app-brand:hover .mini { transform: translateY(-1px) rotate(-5deg); }
     body .command-home:active .mini, body .client-header .app-brand:active .mini { transform: translateY(1px) scale(.94, .9); }
   }
@@ -390,9 +347,7 @@ body .library-loading-status > button { background: var(--accent-soft); border-c
   body .library-search kbd { display: none; }
   body .filter-label { display: none; }
   body .library-filter-menu > summary { width: 40px; min-width: 40px; height: 42px; padding: 0; }
-  body .library-size-menu > summary { width: 36px; height: 42px; }
-  body .library-view-switch .views { height: 42px; gap: 0; padding: 3px; }
-  body .library-view-switch .views button { width: 32px; height: 34px; }
+  body .library-size-menu > summary { width: 40px; height: 42px; padding: 0; }
   body .library-filter-menu, body .library-size-menu { position: static; }
   body .library-filter-popover { top: calc(100% + 8px); left: 0; right: 0; width: auto; max-height: calc(100dvh - 160px); overflow-y: auto; }
   body .library-size-popover { top: calc(100% + 8px); right: 0; }
@@ -402,7 +357,6 @@ body .library-loading-status > button { background: var(--accent-soft); border-c
   body #storagePane { width: calc(100% - 32px); padding: 28px 0 48px; gap: 24px; }
   body #storagePane .storage-folders-section { gap: 16px; }
   body #storagePane .folder-item .storage-copy { padding: 16px; }
-  body #storagePane .folder-item .storage-folder-samples { aspect-ratio: 2 / 1; }
   body #storagePane .source-control { width: 40px; height: 36px; }
   body .storage-add-folder { padding: 18px !important; flex-direction: row !important; align-items: center !important; gap: 14px !important; }
   body .storage-add-folder .storage-add-visual { margin-bottom: 0; flex: 0 0 40px; }
@@ -411,7 +365,6 @@ body .library-loading-status > button { background: var(--accent-soft); border-c
   body .backup-health-ring { width: 44px; height: 44px; }
   body .backup-health-title { font-size: 15px; }
   body .backup-health-actions:empty { display: none; }
-  body .managed-storage-grid { grid-template-columns: repeat(auto-fill, minmax(min(100%, 230px), 1fr)); }
   body dialog { padding: 20px; max-height: calc(100dvh - 24px); }
   body .viewer-bar { height: 60px; padding: 8px; gap: 6px; }
   body .viewer-title strong { max-width: 38vw; font-size: 11px; }
@@ -423,8 +376,7 @@ body .library-loading-status > button { background: var(--accent-soft); border-c
   body .client-menu > summary { width: 32px; }
   body .command-home { flex-basis: 32px; width: 32px; }
   body .library-filter-menu > summary { width: 32px; min-width: 32px; }
-  body .library-view-switch .views button { width: 24px; }
-  body .library-size-menu > summary { width: 28px; }
+  body .library-size-menu > summary { width: 36px; }
   body .commandbar { gap: 4px; padding: 4px; }
   body .commandbar .library-search .search { font-size: 11px; }
   body .library-search > svg { width: 14px; }

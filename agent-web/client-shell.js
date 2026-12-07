@@ -34,7 +34,11 @@ const initialFileHash = shellFileHash();
 function loadLibrary(url = '') {
   if (!frame) return;
   if (!url && libraryLoaded) return;
-  frame.src = url || (initialFileHash ? `/files/?file=${encodeURIComponent(initialFileHash)}` : '/files/');
+  const initial = new URL('/files/', location.origin);
+  initial.search = location.search;
+  initial.searchParams.delete('page');
+  if (!fileHash(initial.searchParams.get('file'))) initial.searchParams.delete('file');
+  frame.src = url || initial.href;
   libraryLoaded = true;
 }
 

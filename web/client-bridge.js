@@ -25,7 +25,7 @@ if (location.pathname.startsWith('/files')) {
   };
 
   // The Agent shell owns Storage UI. Forward only actual local catalog changes
-  // so Storage can update its three-photo source previews without polling.
+  // so Backup can update its source previews without polling.
   addEventListener('mochimono:local-catalog-event', event => {
     const files = Array.isArray(event.detail?.files) ? event.detail.files : [];
     if (files.length) window.parent.postMessage({ type:'mochimono-local-catalog-event', files }, location.origin);

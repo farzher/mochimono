@@ -5,7 +5,7 @@ if (document.documentElement.classList.contains('client-library')) {
   empty.hidden = true;
   empty.innerHTML = `
     <svg viewBox="0 0 32 32" aria-hidden="true"><path d="M4 9h9l3 3h12v12H4z"/><path d="M16 15.5v6m-3-3h6"/></svg>
-    <h2></h2><p></p><button class="primary" type="button"></button>`;
+    <h2></h2><p></p><button class="secondary" type="button" hidden>Clear filters</button>`;
   files.after(empty);
   const title = empty.querySelector('h2');
   const description = empty.querySelector('p');
@@ -13,12 +13,7 @@ if (document.documentElement.classList.contains('client-library')) {
   let mode = '';
   let settled = false;
 
-  action.onclick = () => {
-    if (mode === 'new') {
-      if (window.parent !== window) window.parent.mochimonoAddFolders?.();
-      else location.href = '/';
-    } else window.mochimonoHome?.('push');
-  };
+  action.onclick = () => window.mochimonoHome?.('push');
 
   function render() {
     const state = window.mochimonoLibrary?.state?.();
@@ -31,9 +26,8 @@ if (document.documentElement.classList.contains('client-library')) {
     if (next === mode) return;
     mode = next;
     title.textContent = mode === 'new' ? 'Your library is empty' : 'No matching files';
-    description.textContent = mode === 'new' ? 'Drop a folder here or choose one to get started.' : '';
-    action.textContent = mode === 'new' ? 'Add folders' : 'Clear filters';
-    action.className = mode === 'new' ? 'primary' : 'secondary';
+    description.textContent = mode === 'new' ? 'Drop a folder here or add folders from Backup.' : '';
+    action.hidden = mode !== 'filtered';
   }
 
   const ready = () => { settled = true; render(); };

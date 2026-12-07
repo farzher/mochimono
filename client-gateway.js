@@ -39,9 +39,7 @@ async function serveLibrary(res, pathname) {
       .replace(/(href|src)="\/(?!api\/)/g, '$1="/files/')
       .replace('</head>', `<script>document.documentElement.classList.add('client-library')</script><link rel="stylesheet" href="/files/agent-library.css"><style>
         html.client-library .topbar,html.client-library .protection,html.client-library #login{display:none!important}
-        html.client-library .shell{padding-top:64px!important;max-width:none!important}
         html.client-library body{min-height:100vh}
-        @media(max-width:700px){html.client-library .shell{padding-top:58px!important}}
       </style></head>`)
       .replace('</body>', '<script type="module" src="/files/client-drop.js"></script></body>');
     res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'content-length': Buffer.byteLength(html), 'cache-control': 'no-cache' });

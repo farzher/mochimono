@@ -15,7 +15,7 @@ function dispatch(control, typeName = 'change') {
 
 function cleanHomeUrl() {
   const url = new URL(location.href);
-  for (const key of ['collection', 'source', 'path', 'folder', 'inFolder', 'tree', 'view', 'file', 'q', 'origin', 'type', 'sort', 'where']) {
+  for (const key of ['collection', 'source', 'path', 'folder', 'inFolder', 'tree', 'view', 'file', 'q', 'origin', 'type', 'sort', 'where', 'protection']) {
     url.searchParams.delete(key);
   }
   return url;

@@ -1,32 +1,25 @@
 html.client-library body .shell { padding-top: 72px !important; }
 .client-library body .commandbar {
-  width: min(1320px, 100%); max-width: none; top: 8px;
-  gap: 8px; padding: 7px; border-radius: 13px;
-  box-shadow: 0 6px 22px #0003;
+  width: 100%; max-width: none; top: 0;
+  padding: 6px 0;
 }
 .client-library body .commandbar .command-home,
 .client-library .library-filter-popover label:has(#source) { display: none; }
-.client-library body .commandbar .search {
-  height: 38px; min-height: 38px; background: var(--bg);
+.client-library body .commandbar .library-search .search {
+  height: 42px; min-height: 42px; background: var(--surface);
 }
+.client-library body .commandbar .library-search .search:focus { border-color: var(--accent-line); }
 .client-library body .commandbar :is(.library-filter-menu,.library-size-menu) > summary {
-  height: 38px; border-color: transparent; color: var(--text);
+  height: 42px; color: var(--muted);
 }
 .client-library body .commandbar .library-filter-menu > summary { min-width: 0; }
-.client-library body .library-view-switch .views { height: 38px; }
-.client-library body .library-view-switch .views button { width: 33px; height: 30px; }
-.client-library body .commandbar .library-size-menu { order: 1; }
-.client-library body .commandbar .library-size-menu > summary { width: 34px; }
-.client-library body .commandbar .library-size-menu > summary svg { display: none; }
-.client-library body .commandbar .library-size-menu > summary::after { content: '···'; font-size: 20px; line-height: 1; }
+
 .client-library body .agent-origin {
-  width: clamp(110px, 17vw, 220px); min-width: 0; height: 38px;
-  padding: 0 30px 0 11px; border-color: var(--line); border-radius: 8px;
-  background-color: var(--surface2); color: var(--text); text-overflow: ellipsis;
+  flex: 0 1 clamp(122px,16vw,186px); width: 186px; min-width: 0; height: 42px;
+  padding: 0 32px 0 11px; border-color: var(--line); border-radius: 9px;
+  background-color: var(--surface); color: var(--text); text-overflow: ellipsis;
 }
-.agent-active-filters {
-  width: min(1320px, 100%); margin: 8px auto 0; display: flex; gap: 6px; flex-wrap: wrap;
-}
+.agent-active-filters { display: flex; gap: 6px; flex-wrap: wrap; min-width: 0; }
 .agent-active-filters[hidden] { display: none; }
 .agent-active-filters button {
   padding: 4px 9px; border: 1px solid var(--accent-line); border-radius: 7px;
@@ -65,13 +58,10 @@ html.client-library body .shell { padding-top: 72px !important; }
 .client-drop-target span { color: var(--muted); font-size: 13px; }
 @media (prefers-reduced-motion: reduce) { .client-drop-target { transition: none; } }
 .client-library .viewer-action[aria-expanded="true"] { color: var(--accent); background: var(--accent-soft); }
-@media (max-width: 700px) {
-  html.client-library body .shell { padding-top: 65px !important; }
-  .client-library body .commandbar > .file-count { display: none; }
-}
-@media (max-width: 540px) {
-  .client-library body .commandbar { flex-wrap: wrap; gap: 5px; }
-  .client-library body .commandbar .library-search { flex: 1 0 100%; order: -1; }
-  .client-library body .commandbar .library-view-switch { margin-left: auto; }
-  .client-library body .commandbar .library-size-menu > summary { width: 28px; }
+@media (max-width: 560px) {
+  .client-library body .commandbar { flex-wrap: wrap; gap: 6px; }
+  .client-library body .commandbar .library-search { flex: 1 0 100%; }
+  .client-library body .commandbar .agent-origin { flex: 1 1 0; }
+  .client-library body .commandbar .library-filter-menu > summary { width: 36px; }
+  .client-library body .commandbar .library-size-menu > summary { width: 36px; }
 }

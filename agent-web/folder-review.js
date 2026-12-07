@@ -33,9 +33,9 @@ dialog.setAttribute('aria-labelledby', 'folderReviewTitle');
 dialog.innerHTML = `<div class="dialog-head"><div><h3 id="folderReviewTitle"></h3><p class="picker-subtitle">Originals stay in their folders.</p></div><button class="icon" data-review-close aria-label="Close">×</button></div>
   <div data-review-list></div>
   <div class="folder-review-footer"><p class="backup-note" data-review-total></p><div class="backup-error" role="status" data-review-error></div>
-  <div class="dialog-actions"><button class="secondary" data-review-close data-review-back>Cancel</button><div class="spacer"></div><button class="primary" data-review-start disabled></button></div></div>`;
+  <div class="dialog-actions"><button class="secondary" data-review-close>Cancel</button><div class="spacer"></div><button class="primary" data-review-start disabled></button></div></div>`;
 document.body.append(dialog);
-let items = [], generation = 0, saving = false, cloudConnected = false, onApplied;
+let items = [], generation = 0, saving = false, cloudConnected = false;
 const list = dialog.querySelector('[data-review-list]');
 const start = dialog.querySelector('[data-review-start]');
 const error = dialog.querySelector('[data-review-error]');
@@ -66,13 +66,11 @@ function renderItem(item) {
   row.querySelector('[data-review-detail]').classList.toggle('backup-error', Boolean(item.error || estimate?.unreadable || estimate?.truncated));
   totals();
 }
-export async function reviewFolders(paths, { goal, scope, onApplied:complete, back = false } = {}) {
+export async function reviewFolders(paths, { goal, scope } = {}) {
   if (saving || !paths.length) return;
   const mine = ++generation;
-  onApplied = complete;
   items = [];
-  dialog.querySelector('h3').textContent = back ? (paths.length === 1 ? 'Review folder' : `Review ${paths.length} folders`) : 'Review backup';
-  dialog.querySelector('[data-review-back]').textContent = back ? 'Back' : 'Cancel';
+  dialog.querySelector('h3').textContent = goal !== undefined ? 'Review backup' : paths.length === 1 ? 'Review folder' : `Review ${paths.length} folders`;
   error.textContent = '';
   list.innerHTML='<p class="backup-note">Checking folder settings…</p>';
   totals();
@@ -94,8 +92,8 @@ export async function reviewFolders(paths, { goal, scope, onApplied:complete, ba
   });
   list.innerHTML = items.map((item,index) => `<section class="folder-review-row" data-review-index="${index}"><strong>${esc(item.path.split(/[\\/]/).filter(Boolean).at(-1) || item.path)}</strong><div class="folder-review-path" title="${esc(item.path)}">${esc(item.path)}</div>
     <p data-review-detail>Scanning locally…</p>
-    <div class="backup-fields"><label>Backup plan<select data-review-goal><option value="browse">Library only · no backup</option><option value="normal">Back up · 2 original copies</option><option value="important">Important · 3 copies, one off-site</option>${item.goal==='disposable'?'<option value="disposable">One copy · no redundancy</option>':''}</select></label>
-    <label>Include<select data-review-scope><option value="all">All files</option><option value="media">Photos & videos only</option></select></label></div></section>`).join('');
+    <div class="backup-fields"><label>Backup plan<select data-review-goal><option value="browse">No backup</option><option value="normal">Back up · 2 original copies</option><option value="important">Off-site backup · 3 originals, one off-site</option>${item.goal==='disposable'?'<option value="disposable">One copy · no redundancy</option>':''}</select></label>
+    <label>Include<select data-review-scope><option value="all">All files</option><option value="media">Media</option></select></label></div></section>`).join('');
   for (const [index,item] of items.entries()) {
     const row = list.children[index];
     row.querySelector('[data-review-goal]').value = item.goal;
@@ -134,14 +132,11 @@ start.onclick = async () => {
     for (const item of items) { if (!item.applied) { await setFolderGoal(item.path,item.scope,item.goal); item.applied = true; } }
     document.querySelector('#filesFrame')?.contentWindow?.mochimonoClientBridge?.followLocalIndex?.(items.map(item => item.path));
     dialog.close();
-    onApplied?.();
-    if (onApplied) {
-      const toast = document.querySelector('#toast');
-      toast.textContent = items.some(item => item.goal !== 'browse') ? 'Backup scheduled' : items.length === 1 ? 'Folder added to library' : 'Folders added to library';
-      toast.classList.add('show');
-      clearTimeout(toast.timer);
-      toast.timer = setTimeout(() => toast.classList.remove('show'), 3500);
-    }
+    const toast = document.querySelector('#toast');
+    toast.textContent = items.some(item => item.goal !== 'browse') ? 'Backup scheduled' : items.length === 1 ? 'Folder added to library' : 'Folders added to library';
+    toast.classList.add('show');
+    clearTimeout(toast.timer);
+    toast.timer = setTimeout(() => toast.classList.remove('show'), 3500);
   } catch (failure) { error.textContent = failure.message; }
   finally { saving = false; dialog.querySelectorAll('select').forEach(select => select.disabled = false); totals(); sourcesChanged(); }
 };

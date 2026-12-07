@@ -1,20 +1,10 @@
 const startupGrid = document.querySelector('#files');
 const startupViewer = document.querySelector('#viewer');
 
-function startupTypeFromUrl() {
-  const url = new URL(location.href);
-  const explicitType = url.searchParams.get('type');
-  const explicitView = String(url.searchParams.get('view') || '');
-  const view = ['grid','list','folders'].includes(explicitView)
-    ? explicitView
-    : url.searchParams.has('tree') ? 'folders' : 'grid';
-  return explicitType == null && view === 'grid' ? 'media' : (explicitType || '');
-}
-
 function syncStartupType() {
   const control = document.querySelector('#typeFilter');
   if (!control) return;
-  const wanted = startupTypeFromUrl();
+  const wanted = new URL(location.href).searchParams.get('type') || '';
   if (!control.querySelector(`option[value="${CSS.escape(wanted)}"]`)) return;
   control.value = wanted;
   // library-ui/filter-history can run before library-app's change listener exists.

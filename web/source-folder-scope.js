@@ -35,14 +35,14 @@ function writeUrl(path, mode = 'replace') {
   if (url.href !== location.href) history[mode === 'push' ? 'pushState' : 'replaceState'](history.state, '', url);
 }
 
-async function apply(path, { reset = false } = {}) {
+async function apply(path, { reset = false, scope, browserId } = {}) {
   const library = window.mochimonoLibrary;
   if (!library) throw new Error('Library is opening');
   if (reset) window.mochimonoHome?.('replace');
   activePath = String(path || '').trim();
   // Root-path metadata already accompanies every local/browser file. Switching
   // sources must not enumerate hundreds of thousands of hashes over HTTP first.
-  library.setSourcePath(activePath);
+  library.setSourcePath(activePath, { scope, browserId });
   render();
   dispatchEvent(new CustomEvent('mochimono:filters-changed'));
   return { path:activePath };

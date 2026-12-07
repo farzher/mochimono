@@ -107,8 +107,6 @@ function decorateBrowserSource(row) {
     { label:scope, className:'scope' }
   ];
   setChips(badge, chips, cloud ? 'Browser-style folder · local original + Cloud copy' : 'Browser-style folder · local only');
-  const preview = row.querySelector('.storage-folder-samples');
-  if (preview) preview.title = 'View browser folder in Library';
 }
 
 function decorateSources() {

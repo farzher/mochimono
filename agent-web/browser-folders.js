@@ -17,13 +17,6 @@ if (folders) {
   const detailCache = new Map();
   const liveSyncs = new Map();
 
-  const style = document.createElement('style');
-  style.textContent = `
-    .browser-folder-item .storage-meta:empty{display:none!important}
-    .browser-source-live{color:#d39a92;font-weight:720}.browser-folder-item.source-queued .browser-source-live{color:#9b918e}
-  `;
-  document.head.append(style);
-
   const esc = value => String(value ?? '').replace(/[&<>"']/g, char => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[char]));
   const normalize = source => source ? { ...source, scope:source.scope === 'all' ? 'all' : 'media', cloud:source.cloud === true } : source;
 
@@ -79,47 +72,39 @@ if (folders) {
     }
     return Promise.all(sources.map(async source=>{
       const manifest=groups.get(String(source.id))||[];
-      const previews=manifest
-        .filter(row=>row.hash&&(String(row.mime||'').startsWith('image/')||String(row.mime||'').startsWith('video/')))
-        .sort((a,b)=>Number(b.lastModified||0)-Number(a.lastModified||0))
-        .slice(0,5)
-        .map(row=>({hash:row.hash,mime:row.mime}));
+      const previews = [...new Map(manifest.filter(row => /^[a-f0-9]{64}$/.test(row.hash) && /^(image|video)\//.test(row.mime || ''))
+        .map(row => [row.hash, row])).values()]
+        .sort((a,b) => Number(a.mime.startsWith('video/')) - Number(b.mime.startsWith('video/')) || Number(b.lastModified || 0) - Number(a.lastModified || 0)).slice(0,5);
       return {...source,permission:await permission(source.handle),files:manifest.length,bytes:manifest.reduce((sum,row)=>sum+(Number(row.size)||0),0),previews};
     }));
   }
 
-  function previewCell(file,index) {
-    if(!file)return `<span class="storage-folder-sample">${index===0?'<span class="sample-glyph">▱</span>':''}</span>`;
-    const video=String(file.mime||'').startsWith('video/');
-    return `<span class="storage-folder-sample ${video?'video':''}" data-preview-hash="${esc(file.hash)}"><span class="sample-glyph">${video?'▶':'▧'}</span><img src="/api/thumbs/${encodeURIComponent(file.hash)}" alt="" loading="eager" decoding="async" onload="this.parentElement.classList.add('thumb-ready')"></span>`;
-  }
-
   function card(source) {
     const detail=detailCache.get(String(source.id))||source;
-    const previews=detail.previews||[];
     const hasStats=Number.isFinite(detail.files);
-    const meta=hasStats&&(source.lastSynced||detail.files)?`${Number(detail.files||0).toLocaleString()} files · ${bytes(detail.bytes)}`:'Contents not yet indexed';
+    const meta=hasStats&&(source.lastSynced||detail.files)?`${Number(detail.files||0).toLocaleString()} ${detail.files===1?'file':'files'} · ${bytes(detail.bytes)}`:'';
+    const previews=(detail.previews || []).map(({hash,mime}) => `<span class="storage-folder-sample${mime.startsWith('video/')?' video':''}" data-preview-hash="${esc(hash)}"><img src="/api/thumbs/${encodeURIComponent(hash)}" alt="" decoding="async" onload="this.parentElement.classList.add('thumb-ready')"></span>`).join('');
     const permissionState=detail.permission||'';
     const health=permissionState&&permissionState!=='granted'?'warn':source.lastError?'bad':permissionState==='granted'?'ok':'';
     const live=liveSyncs.get(String(source.id));
     const busy=live?.state==='running';
     const queued=live?.state==='queued';
-    const liveText=busy?`Indexing · ${Number(live.scanned||0).toLocaleString()} files`:queued?'Waiting to index':'';
     return `<article class="storage-item folder-item browser-folder-item${busy?' source-busy':''}${queued?' source-queued':''}" data-browser-folder="${esc(source.id)}" data-browser-path="${esc(source.rootPath||source.name)}" data-folder-import-id="${Number(source.importId)||0}" data-source-cloud="${source.cloud?'1':'0'}" data-source-scope="${esc(source.scope)}" data-source-health="${health}" data-source-checked="${source.lastSynced?'1':'0'}">
-      <a class="storage-folder-samples storage-source-link" href="#" aria-label="View folder in Library">${[0,1,2,3,4].map(index=>previewCell(previews[index],index)).join('')}</a>
-      <div class="storage-copy"><div class="storage-title"><a class="storage-source-link" href="#">${esc(source.name)}</a></div>
-      <div class="source-origin">This device · Browser access</div><div class="source-stats" data-browser-stats>${esc(meta)}</div><span class="source-scope">${source.scope==='media'?'Photos &amp; videos only':'All files'}</span>
-      <span class="browser-source-live" data-browser-live${liveText?'':" hidden"}>${esc(liveText)}</span>
+      <a class="storage-folder-samples storage-source-link" href="#" tabindex="-1" aria-label="View ${esc(source.name)} in Library">${previews}</a>
+      <div class="storage-copy">
+        <a class="source-path storage-source-link" href="#"><span class="source-path-parent">Browser</span><span class="source-path-name" dir="auto">${esc(source.name)}</span></a>
+        <div class="source-meta"><span class="source-stats">${esc(meta)}</span><span class="source-scope">Media</span></div>
+      </div>
       <div class="source-controls">
-        <div><span class="item-state" data-folder-status>Checking…</span><div class="source-coverage" data-folder-coverage hidden></div></div>
-        <button type="button" class="action-link source-manage" data-source-settings>Manage<span aria-hidden="true"> ›</span></button>
-      </div></div>
+        <div><span class="item-state" data-folder-status>Checking…</span><span class="source-coverage" data-folder-coverage hidden></span></div>
+        <button type="button" class="action-link source-manage" data-source-settings aria-haspopup="dialog" aria-label="Manage ${esc(source.name)}">Manage</button>
+      </div>
     </article>`;
   }
 
   function sourceKey(source) {
     const detail=detailCache.get(String(source.id));
-    return [source.id,source.name,source.rootPath,source.importId,source.scope,Boolean(source.cloud),source.lastError||'',source.lastSynced||'',detail?.permission||'',detail?.files??null,detail?.bytes??null,(detail?.previews||[]).map(item=>item.hash),liveSyncs.has(String(source.id))];
+    return [source.id,source.name,source.rootPath,source.importId,source.scope,Boolean(source.cloud),source.lastError||'',source.lastSynced||'',detail?.permission||'',detail?.files??null,detail?.bytes??null,detail?.previews?.map(file=>file.hash),liveSyncs.has(String(source.id))];
   }
 
   function render(sources) {
@@ -130,7 +115,7 @@ if (folders) {
     writingRows=true;
     for(const row of folders.querySelectorAll(':scope > [data-browser-folder]'))row.remove();
     if(sources.length){
-      const holder=document.createElement('div');holder.innerHTML=sources.map(card).join('');folders.append(...holder.children);
+      document.querySelector('#showFolderAdd').insertAdjacentHTML('beforebegin', sources.map(card).join(''));
     }
     requestAnimationFrame(()=>{writingRows=false;});
     window.mochimonoSourceControls?.refresh?.();
@@ -187,14 +172,10 @@ if (folders) {
   function updateLiveRow(id,detail) {
     const row=folders.querySelector(`[data-browser-folder="${CSS.escape(String(id))}"]`);
     if(!row)return;
-    const live=row.querySelector('[data-browser-live]');
     const running=detail.state==='running';
     const queued=detail.state==='queued';
     row.classList.toggle('source-busy',running);
     row.classList.toggle('source-queued',queued);
-    if(!live)return;
-    live.hidden=!(running||queued);
-    live.textContent=running?`Indexing · ${Number(detail.scanned||0).toLocaleString()} files`:queued?'Waiting to index':'';
   }
 
   function onSync(event) {

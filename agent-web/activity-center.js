@@ -1,5 +1,5 @@
 import './navigation-ux.js';
-import './thumbnail-failures.js';
+import { showThumbnailFailures } from './thumbnail-failures.js';
 
 const host = document.querySelector('.client-head-actions');
 const toastNode = document.querySelector('#toast');
@@ -33,6 +33,7 @@ if (host) {
     .activity-button:not(.working) .activity-gauge:after{inset:5px;background:#6d6668}
     .activity-button.waiting .activity-gauge:after,.activity-button.issue:not(.working) .activity-gauge:after{background:#d3a067;box-shadow:0 0 0 3px #d3a06718}
     .activity-count{color:#cfc3bf;font-size:11px;font-variant-numeric:tabular-nums}
+    .activity-missing-previews{display:flex;align-items:center;justify-content:space-between;width:100%;margin-top:16px;padding:0 12px;text-align:left;font-size:13px}
     .activity-dialog{width:min(680px,calc(100vw - 24px));max-height:min(820px,calc(100dvh - 24px));padding:0;overflow:hidden}.activity-dialog .dialog-head{padding:17px 20px 14px;border-bottom:1px solid #292529}.activity-dialog .dialog-head h3{font-size:18px;font-weight:820;letter-spacing:-.02em}.activity-body{max-height:calc(min(820px,100dvh - 24px) - 60px);overflow:auto;overscroll-behavior:contain;padding:20px;scrollbar-gutter:stable}
     .activity-overview{display:grid;grid-template-columns:54px minmax(0,1fr);gap:14px;align-items:center;padding:16px 17px;border-radius:16px;background:#151316;box-shadow:inset 0 0 0 1px #2b272b}.activity-orb{width:50px;height:50px;display:grid;place-items:center;border-radius:15px;background:#211e22}.activity-orb i{width:15px;height:15px;border:3px solid #777073;border-radius:50%}.activity-overview.working .activity-orb{background:#281d20}.activity-overview.working .activity-orb i{border-color:#e99b95;border-right-color:transparent;animation:activity-spin 1s linear infinite}.activity-overview.waiting .activity-orb i{border:0;width:12px;height:12px;background:#b08c68;box-shadow:0 0 0 7px rgba(176,140,104,.1)}.activity-overview strong{display:block;color:#f1e9e5;font-size:22px;font-weight:820;letter-spacing:-.03em}.activity-overview span{display:block;margin-top:3px;color:#988f8b;font-size:13px;font-weight:620}
     .activity-section{margin-top:22px}.activity-section-head{display:flex;align-items:center;gap:8px;margin:0 2px 9px;color:#c7beba;font-size:13px;font-weight:800}.activity-section-head b{min-width:22px;padding:2px 6px;border-radius:999px;background:#211e22;color:#8f8783;font-size:10px;font-weight:760;text-align:center}.activity-list{display:grid;gap:8px}
@@ -197,13 +198,9 @@ if (host) {
   }
 
   function thumbnailItems(state, stats){
-    const active=[],queued=[],issues=[];
+    const active=[],queued=[];
     for(const folder of stats?.folders||[]){
-      const hasFailures=folder.previewFailed>0||folder.previewDeferred>0;
-      if(!folder.previewWarming&&!folder.previewQueueActive&&!folder.previewQueueBackground){
-        if(folder.previewFailed>0)issues.push({id:`thumbs:${String(folder.path||'').toLowerCase()}`,source:'preview',kind:'Thumbnail',title:baseName(folder.path),path:folder.path,status:'done',detail:`Finished · ${Number(folder.previewReady||0).toLocaleString()} ready · ${Number(folder.previewFailed).toLocaleString()} unavailable`,thumbnailFailures:true});
-        continue;
-      }
+      if(!folder.previewWarming&&!folder.previewQueueActive&&!folder.previewQueueBackground)continue;
       const name=baseName(folder.path)||folder.path||'Folder';
       const total=Number(folder.previewTotal)||0;
       const checking=['checking','discovering'].includes(folder.previewPhase);
@@ -231,7 +228,7 @@ if (host) {
       if(queuedCount)detail.push(`${queuedCount.toLocaleString()} queued`);
       if(folder.previewFailed)detail.push(`${Number(folder.previewFailed).toLocaleString()} failed`);
       const indeterminate=!progressTotal;
-      const item={id:`thumbs:${String(folder.path||'').toLowerCase()}`,source:'preview',kind:'Thumbnail',type:'thumbnail',title:name,label:`Thumbnails ${name}`,path:folder.path,status,cancelable:false,detail:detail.join(' · '),percent:indeterminate?null:done/progressTotal*100,phase,thumbnailFailures:hasFailures,progress:{path:folder.path,phase,checked:done,total:progressTotal,unit,indeterminate}};
+      const item={id:`thumbs:${String(folder.path||'').toLowerCase()}`,source:'preview',kind:'Thumbnail',type:'thumbnail',title:name,label:`Thumbnails ${name}`,path:folder.path,status,cancelable:false,detail:detail.join(' · '),percent:indeterminate?null:done/progressTotal*100,phase,progress:{path:folder.path,phase,checked:done,total:progressTotal,unit,indeterminate}};
       (status==='running'?active:queued).push(item);
     }
 
@@ -252,7 +249,7 @@ if (host) {
       const item={id:'thumbs:library',source:'preview',kind:'Thumbnail',title:'Library',status:activeCount?'running':'queued',detail:[activeCount?`${activeCount} generating`:'',waitingCount?`${waitingCount.toLocaleString()} waiting`:'',wait].filter(Boolean).join(' · '),phase:wait||'Generating thumbnails'};
       (activeCount?active:queued).push(item);
     }
-    return {active,queued,issues};
+    return {active,queued};
   }
 
   function browserItems(){
@@ -288,7 +285,9 @@ if (host) {
     queued.push(...folders.queued,...thumbs.queued,...browser.queued,...squish.queued);
     recent.push(...(state?.job?.recent||[]).map(item=>jobItem(item,'history')),...savedRecent().map(item=>jobItem(item,'history')),...folders.recent,...squish.recent);
     const unique=[...new Map(recent.filter(item=>item.finishedAt).sort((a,b)=>new Date(b.finishedAt)-new Date(a.finishedAt)).map(item=>[item.id,item])).values()].slice(0,24);
-    return {state,folders:stats?.folders || [],active,issues:thumbs.issues,queued:queued.filter(item=>item.status!=='blocked'),blocked:queued.filter(item=>item.status==='blocked'),recent:unique};
+    const sourceFolders=stats?.folders || [];
+    const missingPreviews=sourceFolders.filter(folder=>folder.protected===false).reduce((sum,folder)=>sum+(Number(folder.previewFailed)||0)+(Number(folder.previewDeferred)||0),0);
+    return {state,folders:sourceFolders,active,missingPreviews,queued:queued.filter(item=>item.status!=='blocked'),blocked:queued.filter(item=>item.status==='blocked'),recent:unique};
   }
 
   function markInteraction(){ interactionUntil=Date.now()+900; }
@@ -301,12 +300,14 @@ if (host) {
     document.body.append(dialog);
     const body=dialog.querySelector('[data-body]');
     body.innerHTML=`<div class="activity-overview"><div class="activity-orb" aria-hidden="true"><i></i></div><div><strong></strong><span></span></div></div>
-      ${[['active','Now'],['queued','Waiting'],['blocked','Paused'],['issues','Unavailable thumbnails']].map(([key,label])=>`<section class="activity-section" data-section="${key}" hidden><div class="activity-section-head">${label} <b></b></div><div class="activity-list"></div></section>`).join('')}
+      ${[['active','Now'],['queued','Waiting'],['blocked','Paused']].map(([key,label])=>`<section class="activity-section" data-section="${key}" hidden><div class="activity-section-head">${label} <b></b></div><div class="activity-list"></div></section>`).join('')}
+      <button type="button" class="activity-missing-previews secondary" data-missing-previews hidden><span></span><span aria-hidden="true">›</span></button>
       <section class="activity-section activity-recent" data-section="recent"><div class="activity-section-head" data-recent-toggle>Recent <b></b></div><div class="activity-list"></div><div class="activity-empty">Nothing recent</div></section>`;
     body.addEventListener('wheel',markInteraction,{passive:true});
     body.addEventListener('touchmove',markInteraction,{passive:true});
     body.addEventListener('scroll',markInteraction,{passive:true});
     dialog.querySelector('[data-close]').onclick=()=>dialog.close();
+    body.querySelector('[data-missing-previews]').onclick=showThumbnailFailures;
     dialog.addEventListener('close',()=>{button.classList.remove('active');button.setAttribute('aria-expanded','false');schedule(0);});
     dialog.addEventListener('click',handleAction,true);
     return dialog;
@@ -320,13 +321,12 @@ if (host) {
     const statusClass=item.status==='error'?'error':item.status==='running'?'running':'';
     const cancel=item.cancelable&&!recent?`<button class="activity-cancel" data-cancel="${esc(item.id)}" aria-label="Cancel"></button>`:'';
     const bar=!recent&&(item.status==='running'||!indeterminate)?`<div class="activity-progress ${indeterminate?'indeterminate':''}"><i style="width:${indeterminate?'34%':`${Math.max(1,pct(percent))}%`}"></i></div>`:'';
-    const concise=item.progress||item.thumbnailFailures?detail:compactDetail(item,detail);
-    const failures=item.thumbnailFailures?`<button class="secondary" data-preview-failures="${esc(item.path)}">View failures</button>`:'';
+    const concise=item.progress?detail:compactDetail(item,detail);
     const current=item.progress?.current||'';
     const sidePercent=!recent&&!indeterminate?`<span class="activity-percent">${Math.floor(pct(percent))}%</span>`:'';
     const sideTime=recent&&when?`<time>${esc(age(when))}</time>`:'';
     const kind=item.kind||'Work';
-    return `<div class="activity-row ${statusClass}" data-activity-id="${esc(item.id)}"><div class="activity-task-icon" aria-hidden="true">${taskIcon(kind)}</div><div class="activity-row-main"><div class="activity-row-head"><strong>${esc(taskTitle(item))}</strong></div>${concise?`<div class="activity-detail">${esc(concise)}</div>`:''}${current&&!recent?`<div class="activity-current" title="${esc(current)}">${esc(current)}</div>`:''}${bar}</div><div class="activity-side">${sidePercent}${sideTime}${cancel}${failures}</div></div>`;
+    return `<div class="activity-row ${statusClass}" data-activity-id="${esc(item.id)}"><div class="activity-task-icon" aria-hidden="true">${taskIcon(kind)}</div><div class="activity-row-main"><div class="activity-row-head"><strong>${esc(taskTitle(item))}</strong></div>${concise?`<div class="activity-detail">${esc(concise)}</div>`:''}${current&&!recent?`<div class="activity-current" title="${esc(current)}">${esc(current)}</div>`:''}${bar}</div><div class="activity-side">${sidePercent}${sideTime}${cancel}</div></div>`;
   }
 
   function overview(model){
@@ -334,8 +334,7 @@ if (host) {
     if(active){const primary=model.active[0];return {className:'working',title:primary.progress?.phase||primary.phase||taskTitle(primary),detail:`${active} active${queued?` · ${queued} waiting`:''}`};}
     if(queued)return {className:'waiting',title:'Waiting',detail:`${queued} queued`};
     if(model.blocked?.length)return {className:'waiting',title:'Paused',detail:`${model.blocked.length} blocked`};
-    const unavailable=(model.folders||[]).filter(folder=>!folder.previewWarming).reduce((sum,folder)=>sum+(Number(folder.previewFailed)||0),0);
-    return {className:'',title:'Caught up',detail:unavailable?`${unavailable.toLocaleString()} thumbnails unavailable`:'Nothing running'};
+    return {className:'',title:'Caught up',detail:'Nothing running'};
   }
 
   function buttonProgress(model){
@@ -392,22 +391,21 @@ if (host) {
     lastModel=model;
     const active=model.active.length, queued=model.queued.length, blocked=model.blocked?.length||0;
     const errors=model.recent.filter(item=>item.status==='error'&&Date.now()-new Date(item.finishedAt).getTime()<86400000).length;
-    const issues=model.issues?.length||0;
     const compact=buttonProgress(model);
     const gauge=button.querySelector('.activity-gauge');
     button.classList.toggle('working',active>0);
     button.classList.toggle('waiting',!active&&(queued>0||blocked>0));
-    button.classList.toggle('issue',!active&&(errors>0||model.issues?.length>0));
+    button.classList.toggle('issue',!active&&errors>0);
     // Multiple tasks have no combined percentage. Keep the running ring alive.
     gauge?.classList.toggle('indeterminate',Boolean(active&&(!compact||compact.indeterminate)));
     button.style.setProperty('--activity-progress',`${compact?.percent||0}%`);
     const summary=active?`${active} active${queued?` · ${queued} waiting`:''}${blocked?` · ${blocked} paused`:''}`
       : queued?`${queued} waiting${blocked?` · ${blocked} paused`:''}`
-      : blocked?`${blocked} paused`:errors?`${errors} recent issue${errors===1?'':'s'}`:issues?`${issues} thumbnail issue${issues===1?'':'s'}`:'';
+      : blocked?`${blocked} paused`:errors?`${errors} recent issue${errors===1?'':'s'}`:'';
     const count=button.querySelector('.activity-count');
     count.textContent=summary;
-    count.dataset.compact=String(active||queued||blocked||errors||issues||'');
-    button.dataset.activityState=active?'running':queued?'waiting':blocked?'paused':errors||issues?'issue':'idle';
+    count.dataset.compact=String(active||queued||blocked||errors||'');
+    button.dataset.activityState=active?'running':queued?'waiting':blocked?'paused':errors?'issue':'idle';
     const details=model.active.map(item=>`${taskTitle(item)}: ${item.detail||progress(item).detail||item.phase||'Working'}`);
     button.title=[summary||'Nothing running',...details].join('\n');
     button.setAttribute('aria-label',`Activity · ${summary||'Nothing running'}`);
@@ -421,7 +419,10 @@ if (host) {
     overviewNode.className=`activity-overview ${status.className}`;
     overviewNode.querySelector('strong').textContent=status.title;
     overviewNode.querySelector('span').textContent=status.detail;
-    for(const key of ['active','queued','blocked','issues','recent'])syncRows(body.querySelector(`[data-section="${key}"]`),model[key]||[],key==='recent');
+    for(const key of ['active','queued','blocked','recent'])syncRows(body.querySelector(`[data-section="${key}"]`),model[key]||[],key==='recent');
+    const previews=body.querySelector('[data-missing-previews]');
+    previews.hidden=!model.missingPreviews;
+    previews.firstElementChild.textContent=`${model.missingPreviews.toLocaleString()} missing ${model.missingPreviews===1?'preview':'previews'}`;
     const recent=body.querySelector('.activity-recent');
     recent.classList.toggle('open',recentOpen);
     recent.querySelector('[data-recent-toggle]').setAttribute('aria-expanded',String(recentOpen));

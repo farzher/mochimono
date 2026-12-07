@@ -7,7 +7,7 @@ const header = document.querySelector('.client-header');
 const brand = document.querySelector('.client-header .app-brand');
 const toastNode = document.querySelector('#toast');
 const folders = document.querySelector('#folders');
-const NAV_PARAMS = ['view', 'tree', 'source', 'path', 'folder', 'inFolder', 'collection', 'file', 'q', 'origin', 'type', 'sort', 'where'];
+const NAV_PARAMS = ['view', 'tree', 'source', 'path', 'folder', 'inFolder', 'collection', 'file', 'q', 'origin', 'type', 'sort', 'where', 'protection'];
 
 let restoringPage = false;
 
@@ -145,7 +145,7 @@ document.head.append(sourceLinkStyle);
 
 function decorateSourceLinks() {
   if (!folders) return;
-  for (const link of folders.querySelectorAll('a.storage-folder-samples, a.storage-source-link')) {
+  for (const link of folders.querySelectorAll('a.storage-source-link')) {
     const row = link.closest('[data-folder-path],[data-browser-folder]');
     const path = sourcePath(row);
     if (!row || !path) continue;
@@ -153,7 +153,6 @@ function decorateSourceLinks() {
     link.removeAttribute('data-open-library-folder');
     link.href = sourceLibraryUrl(path).href;
     link.title = `View ${path} in Library`;
-    if (link.classList.contains('storage-folder-samples')) link.setAttribute('aria-label', link.title);
   }
 }
 
@@ -161,7 +160,6 @@ async function openSourceFolder(row, link) {
   const path = sourcePath(row);
   if (!path) throw new Error('Folder path is unavailable.');
   const browserId = String(row?.dataset.browserFolder || '').trim();
-  const importId = Number(row?.dataset.folderImportId) || 0;
   const child = frame?.contentWindow;
   const scope = child?.mochimonoSourceFolder;
 
@@ -172,7 +170,7 @@ async function openSourceFolder(row, link) {
 
   link.classList.add('opening');
   try {
-    const result = await scope.apply(path, { reset:true, browserId, importId });
+    const result = await scope.apply(path, { reset:true, browserId, scope:row.dataset.sourceScope });
     if (!result) return;
     history.pushState(history.state, '', sourceLibraryUrl(result.path));
     scope.commit(result.path, 'replace');

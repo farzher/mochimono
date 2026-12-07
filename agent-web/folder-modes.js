@@ -27,22 +27,14 @@ function candidates(path) {
 
 function render() {
   for (const row of nativeRows()) {
-    let strip = row.querySelector('.storage-folder-samples');
-    if (!strip) {
-      strip = document.createElement('a');
-      strip.className = 'storage-folder-samples storage-source-link';
-      strip.href = '#';
-      row.prepend(strip);
-    }
+    const strip = row.querySelector('.storage-folder-samples');
     const files = candidates(row.dataset.folderPath).filter(file => ready.has(file.hash)).slice(0,previewCount);
     const key = files.map(file => file.hash).join('|');
     if (strip.dataset.key === key) continue;
     strip.dataset.key = key;
-    strip.replaceChildren(...Array.from({length:previewCount},(_,index) => {
+    strip.replaceChildren(...files.map(file => {
       const cell = document.createElement('span');
       cell.className = 'storage-folder-sample';
-      const file = files[index];
-      if (!file) return cell;
       const img = document.createElement('img');
       img.alt = '';
       img.decoding = 'async';
@@ -87,7 +79,7 @@ async function refresh(force = false) {
     }
     loadedAt = Date.now();
     render();
-    if (hashes.some(hash => !ready.has(hash) && !failed.has(hash))) schedule();
+    if (rows.some(row => candidates(row.dataset.folderPath).slice(0,previewCount).some(file => !ready.has(file.hash)))) schedule();
   } catch { schedule(2500); }
   finally { loading = false; }
 }

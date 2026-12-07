@@ -61,7 +61,7 @@ function ensureDeps() {
 }
 
 function startDev() {
-  const child = spawn(process.execPath, [join(root, 'dev.js')], {
+  const child = spawn(process.execPath, [join(root, 'dev.js'), ...process.argv.slice(2)], {
     cwd: root,
     env: process.env,
     stdio: 'inherit',

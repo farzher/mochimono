@@ -16,8 +16,8 @@ Drag-and-drop has two predictable meanings:
 - dropping a **folder** into Library or Sources adds it as a persistent **Local** Source;
 - native folder setup scans locally, then reviews a goal and file selection before uploading;
 - new folders default to **All files**; browser-handle drops are indexed locally without automatic Original uploads;
-- labeled folder controls distinguish **Browse only**, **Back up**, and **Important** from the files included;
-- **Photos & videos only** is an explicit selection and warns that documents and other files are not backed up;
+- labeled folder controls distinguish **No backup**, **Back up**, and **Off-site backup** from the files included;
+- **Media** is an explicit selection and warns that documents and other files are not backed up;
 - changing Library display filters does not change folder backup selection;
 - dropping **loose files** into Library is a one-time managed add;
 - successfully added loose files are intentional **Remote only** files unless they also belong to a current protected Source.

@@ -6,13 +6,13 @@ const LEVELS = [
   ['inherit', 'Inherit'],
   ['disposable', 'One copy'],
   ['normal', 'Back up'],
-  ['important', 'Important'],
+  ['important', 'Off-site backup'],
   ['critical', '3 + off-site']
 ];
 const LEVEL_HINTS = {
   disposable: 'no redundancy',
   normal: '2 Originals · separate drives',
-  important: '3 Originals · 2 places',
+  important: '3 Originals · one off-site',
   critical: '3 Originals · 2 places'
 };
 let generation = 0;

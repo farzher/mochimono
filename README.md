@@ -42,6 +42,8 @@ Token      dev
 Data       ./dev-data
 ```
 
+To try backup status with just one physical drive, run `npm run dev -- --simulate-remote-backup`. The Backup page counts verified originals on the dev server as a separate drive. It doesn't create redundancy or change real protection and deletion checks.
+
 Run separately with:
 
 ```bash

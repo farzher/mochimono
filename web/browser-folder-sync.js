@@ -835,7 +835,7 @@ installViewerBridge();
 window.mochimonoBrowserFolders = {
   addBrowseHandles,
   list:describeSources,
-  names:async ()=> (await sourceList()).map(source=>({id:source.id,name:source.name,rootPath:source.rootPath,importId:source.importId})),
+  names:async ()=> (await sourceList()).map(source=>({id:source.id,name:source.name,rootPath:source.rootPath,importId:source.importId,scope:source.scope === 'all' ? 'all' : 'media'})),
   sync:async (id,options={})=>{
     if(activeSync){queueSourceSync(id,'',options);return {queued:true};}
     return syncSource(id,options);

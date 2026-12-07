@@ -3,6 +3,7 @@ const source = document.querySelector('#source');
 const type = document.querySelector('#typeFilter');
 const sort = document.querySelector('#sort');
 const where = document.querySelector('#locationFilter');
+const protection = document.querySelector('#protectionFilter');
 const views = document.querySelector('#views');
 const CLIENT = document.documentElement.classList.contains('client-library');
 
@@ -33,6 +34,7 @@ function targetUrl() {
   const kind = String(type?.value || '');
   const order = String(sort?.value || 'date-desc');
   const whereMode = String(where?.value || '');
+  const protectionMode = String(protection?.value || '');
 
   if (query) url.searchParams.set('q', query); else url.searchParams.delete('q');
   if (url.searchParams.has('source')) url.searchParams.delete('origin');
@@ -46,6 +48,7 @@ function targetUrl() {
 
   if (order && order !== 'date-desc') url.searchParams.set('sort', order); else url.searchParams.delete('sort');
   if (whereMode) url.searchParams.set('where', whereMode); else url.searchParams.delete('where');
+  if (protectionMode) url.searchParams.set('protection', protectionMode); else url.searchParams.delete('protection');
   return url;
 }
 
@@ -61,7 +64,7 @@ function commitControlChange(event) {
   lastHistorySignature = historySignature(url);
 }
 
-for (const control of [source, type, sort, where]) control?.addEventListener('change', commitControlChange);
+for (const control of [source, type, sort, where, protection]) control?.addEventListener('change', commitControlChange);
 
 search?.addEventListener('input', event => {
   if (restoring) return;
@@ -128,6 +131,10 @@ function restoreFilters(preserveInitialOwnedSort = false) {
     const wantedWhere = url.searchParams.get('where') || '';
     const safeWhere = where?.querySelector(`option[value="${CSS.escape(wantedWhere)}"]`) ? wantedWhere : '';
     dispatchIfChanged(where, safeWhere);
+
+    const wantedProtection = url.searchParams.get('protection') || '';
+    const safeProtection = protection?.querySelector(`option[value="${CSS.escape(wantedProtection)}"]`) ? wantedProtection : '';
+    dispatchIfChanged(protection, safeProtection);
   } finally {
     restoring = false;
     searchEditing = false;

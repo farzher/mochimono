@@ -19,45 +19,31 @@ if (storagePane && sourceSection && backupSection) {
 
   const style = document.createElement('style');
   style.textContent = `
-    .storage-section-heading{margin:0 0 10px}.storage-section-heading h2{margin:0;color:#eee6e2;font-size:19px;font-weight:780;letter-spacing:-.025em}
-    #storagePane .storage-folders-section>.storage-section-heading{grid-column:1/-1}
-    .managed-storage-section{margin-top:20px;padding-top:27px;border-top:1px solid #211e21}
-    .managed-storage-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:14px}
-    .managed-storage-card{min-width:0;padding:0;overflow:hidden;border:1px solid #2b282b;border-radius:15px;background:#121013;color:#ebe3df;text-align:left;transition:border-color .12s ease,background .12s ease}
-    .managed-storage-card:hover,.managed-storage-card:focus-visible{border-color:#494148;background:#151316;outline:none}.managed-storage-card.offline{opacity:.62}
-    .managed-storage-visual{height:96px;display:grid;place-items:center;border-bottom:1px solid #242124;background:#100f11}.managed-storage-icon{width:50px;height:50px;display:grid;place-items:center;border-radius:13px;background:#19171a;color:#aaa19e}.managed-storage-icon svg{width:29px;height:29px;fill:none;stroke:currentColor;stroke-width:1.5;stroke-linecap:round;stroke-linejoin:round}.managed-storage-icon.mochimono{background:transparent}.managed-storage-icon.mochimono .mini{transform:scale(1.45)}
-    .managed-storage-copy{padding:13px 14px 14px}.managed-storage-title{display:flex;align-items:center;gap:8px;min-width:0}.managed-storage-title strong{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#f0e8e4;font-size:16px;font-weight:760}.managed-storage-dot{width:7px;height:7px;flex:0 0 auto;border-radius:50%;background:#78b98a}.offline .managed-storage-dot{background:#71696a}
-    .managed-storage-meta{display:block;margin-top:5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#8b8380;font-size:12px;font-weight:560}.managed-storage-space{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-top:11px;color:#a89f9b;font-size:12px;font-weight:680}.managed-storage-space .free{color:#d4cbc7}.managed-storage-meter{display:block;height:5px;margin-top:7px;overflow:hidden;border-radius:999px;background:#292529}.managed-storage-meter i{display:block;height:100%;border-radius:inherit;background:#d99892}.managed-storage-card[data-location-type="friend"] .managed-storage-meter i{background:#9184c5}
-    .managed-storage-add{border-style:dashed;background:#100f11}.managed-storage-add-mark{width:48px;height:48px;display:grid;place-items:center;border:1px dashed #4a4347;border-radius:13px;color:#777073;font-size:29px;font-weight:250}.managed-storage-add:hover .managed-storage-add-mark{border-color:#665b61;color:#b8aeaa}.managed-storage-add .managed-storage-copy{min-height:62px;display:flex;align-items:center}
-    .managed-storage-shares{margin-top:20px;padding-top:17px;border-top:1px solid #211e21}.managed-storage-shares[hidden]{display:none!important}.managed-storage-shares h3{margin:0 0 9px;color:#c9bfbb;font-size:14px;font-weight:740}.managed-storage-share-list{display:grid;grid-template-columns:repeat(auto-fill,minmax(250px,1fr));gap:8px}.managed-storage-share{display:flex;align-items:center;gap:9px;min-width:0;padding:11px 12px;border:1px solid #292529;border-radius:11px;background:#111012;color:#968d89;font-size:12px}.managed-storage-share strong{min-width:0;flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#ddd4d0;font-size:13px}
     .storage-location-dialog{width:min(540px,calc(100vw - 28px))}.storage-location-inspect{display:grid;gap:14px}.storage-location-inspect-head{display:grid;grid-template-columns:46px minmax(0,1fr);gap:12px;align-items:center}.storage-location-inspect-icon{width:46px;height:46px;display:grid;place-items:center;border-radius:11px;background:#19171a;color:#aaa19e}.storage-location-inspect-icon.mochimono{background:transparent}.storage-location-inspect-icon.mochimono .mini{transform:scale(1.3)}.storage-location-inspect-icon svg{width:26px;height:26px;fill:none;stroke:currentColor;stroke-width:1.5;stroke-linecap:round;stroke-linejoin:round}.storage-location-inspect-head strong{display:block;color:#ebe3df;font-size:15px}.storage-location-inspect-head span{display:block;margin-top:2px;color:#8c8380;font-size:12px}
     .storage-location-capacity{display:grid;gap:7px}.storage-location-capacity-head{display:flex;justify-content:space-between;gap:12px;color:#9a918e;font-size:12px}.storage-location-capacity-head strong{color:#d9d0cc;font-size:13px}.storage-location-capacity-track{height:6px;overflow:hidden;border-radius:999px;background:#292529}.storage-location-capacity-track i{display:block;height:100%;border-radius:inherit;background:#dc9690}.storage-location-detail-list{display:grid;margin:0}.storage-location-detail{display:grid;grid-template-columns:90px minmax(0,1fr);gap:12px;padding:9px 0;border-top:1px solid #242124;font-size:13px}.storage-location-detail:first-child{border-top:0}.storage-location-detail dt{color:#817976}.storage-location-detail dd{margin:0;min-width:0;overflow-wrap:anywhere;color:#c9c0bc}.storage-location-actions{display:flex;gap:7px;flex-wrap:wrap}
-    .storage-add-options{display:grid;gap:8px}.storage-add-option{width:100%;display:grid;grid-template-columns:40px minmax(0,1fr) auto;gap:11px;align-items:center;padding:11px;border:1px solid #2b282b;border-radius:11px;background:#121013;color:#d1c8c4;text-align:left}.storage-add-option:hover{border-color:#494148;background:#171518}.storage-add-option-icon{width:38px;height:38px;display:grid;place-items:center;border-radius:9px;background:#1b191c;color:#aaa19e}.storage-add-option-icon svg{width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:1.5;stroke-linecap:round;stroke-linejoin:round}.storage-add-option strong{font-size:14px}.storage-add-option-action{color:#9a918d;font-size:12px;font-weight:700}
-    @media(max-width:700px){.managed-storage-grid,.managed-storage-share-list{grid-template-columns:1fr}.storage-location-detail{grid-template-columns:76px minmax(0,1fr)}}
+    @media(max-width:700px){.storage-location-detail{grid-template-columns:76px minmax(0,1fr)}}
   `;
   document.head.append(style);
 
   const section = document.createElement('section');
   section.className = 'managed-storage-section';
-  section.innerHTML = '<div class="storage-section-heading"><h2>Backup locations</h2></div><div class="managed-storage-grid" data-storage-grid></div><div class="managed-storage-shares" data-storage-shares hidden><h3>Space shared with friends</h3><div class="managed-storage-share-list" data-share-list></div></div>';
+  section.setAttribute('aria-labelledby', 'backupLocationsTitle');
+  section.innerHTML = `<div class="storage-section-heading"><h3 id="backupLocationsTitle">Backup locations</h3></div>
+    <div class="managed-storage-grid"><div class="managed-storage-cards" data-storage-list><p class="storage-list-message">Loading locations…</p></div>
+      ${addCard('backup', 'Add backup drive', 'backup')}${addCard('friend', 'Pair friend drive', 'friend')}
+    </div>
+    <section class="managed-storage-shares" aria-labelledby="sharedStorageTitle"><h4 id="sharedStorageTitle">Shared with friends</h4>
+      <div class="managed-storage-grid"><div class="managed-storage-cards" data-share-list></div>${addCard('offer', 'Offer space', 'friend')}</div>
+    </section>`;
   sourceSection.after(section);
-  const grid = section.querySelector('[data-storage-grid]');
-  const sharesBlock = section.querySelector('[data-storage-shares]');
+  const list = section.querySelector('[data-storage-list]');
   const shareList = section.querySelector('[data-share-list]');
 
   const inspectDialog = document.createElement('dialog');
   inspectDialog.className = 'small-dialog storage-location-dialog';
-  inspectDialog.innerHTML = '<div class="dialog-head"><h3 data-inspect-title>Storage</h3><button class="icon" data-inspect-close>×</button></div><div data-inspect-body></div>';
+  inspectDialog.setAttribute('aria-labelledby', 'storageLocationTitle');
+  inspectDialog.innerHTML = '<div class="dialog-head"><h3 id="storageLocationTitle" data-inspect-title>Storage</h3><button class="icon" data-inspect-close aria-label="Close">×</button></div><div data-inspect-body></div>';
   document.body.append(inspectDialog);
-
-  const addDialog = document.createElement('dialog');
-  addDialog.className = 'small-dialog storage-location-dialog';
-  addDialog.innerHTML = `<div class="dialog-head"><h3>Add storage</h3><button class="icon" data-add-close>×</button></div><div class="storage-add-options">
-    <button class="storage-add-option" data-add-kind="backup"><span class="storage-add-option-icon" data-icon="backup"></span><strong>Backup drive</strong><span class="storage-add-option-action">Add</span></button>
-    <button class="storage-add-option" data-add-kind="friend"><span class="storage-add-option-icon" data-icon="friend"></span><strong>Friend drive</strong><span class="storage-add-option-action">Pair</span></button>
-    <button class="storage-add-option" data-add-kind="offer"><span class="storage-add-option-icon" data-icon="friend"></span><strong>Offer space</strong><span class="storage-add-option-action">Share</span></button>
-  </div>`;
-  document.body.append(addDialog);
 
   const esc = value => String(value ?? '').replace(/[&<>"']/g, char => ({ '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;' }[char]));
   const pathKey = value => String(value || '').trim().replace(/[\\/]+$/, '').toLowerCase();
@@ -100,19 +86,21 @@ if (storagePane && sourceSection && backupSection) {
 
   function icon(type, inspect = false) {
     const cls = inspect ? 'storage-location-inspect-icon' : 'managed-storage-icon';
-    if (type === 'cloud') return `<span class="${cls} mochimono"><span class="mini" aria-hidden="true"></span></span>`;
+    if (type === 'cloud') return `<span class="${cls} mochimono" aria-hidden="true"><span class="mini"></span></span>`;
     const svg = type === 'friend'
-      ? '<svg viewBox="0 0 32 32"><path d="M10 15a5 5 0 1 0 0-10 5 5 0 0 0 0 10Zm12 1a4 4 0 1 0 0-8 4 4 0 0 0 0 8Z"/><path d="M3.5 26c.8-5 3-7.5 6.5-7.5s5.7 2.5 6.5 7.5M17 25c.5-3.8 2.2-5.8 5-5.8 2.7 0 4.5 1.9 5 5.8"/></svg>'
-      : type === 'local'
-        ? '<svg viewBox="0 0 32 32"><rect x="5" y="7" width="22" height="18" rx="4"/><path d="M9 20h14M10 12h12"/><circle cx="11" cy="20" r="1"/></svg>'
-        : '<svg viewBox="0 0 32 32"><rect x="5" y="7" width="22" height="18" rx="4"/><path d="M9 20h14M10 12h12"/><circle cx="11" cy="20" r="1"/></svg>';
-    return `<span class="${cls}">${svg}</span>`;
+      ? '<svg viewBox="0 0 32 32"><circle cx="11" cy="11" r="5"/><circle cx="23" cy="12" r="4"/><path d="M3.5 26c.8-5 3-7.5 7.5-7.5s6.7 2.5 7.5 7.5M21 19.5c4.2-.8 6.7 1.5 7.5 5.5"/></svg>'
+      : '<svg viewBox="0 0 32 32"><rect x="5" y="7" width="22" height="18" rx="4"/><path d="M5 17h22m-7 4h3"/><circle cx="10" cy="21" r=".7"/></svg>';
+    return `<span class="${cls}" aria-hidden="true">${svg}</span>`;
   }
 
-  for (const node of addDialog.querySelectorAll('[data-icon]')) node.innerHTML = icon(node.dataset.icon).replace(/^<span[^>]*>|<\/span>$/g, '');
+  function addCard(kind, label, type) {
+    return `<button class="managed-storage-add" type="button" data-add-kind="${kind}" aria-haspopup="dialog">
+      <span class="managed-storage-add-art" aria-hidden="true">${icon(type)}<span>+</span></span><strong>${label}</strong>
+    </button>`;
+  }
 
   function title(location) {
-    if (location.type === 'cloud') return 'Mochimono Cloud';
+    if (location.type === 'cloud') return 'Mochimono server';
     if (location.type === 'local') return location.name || 'Local cache';
     return location.name || (location.type === 'friend' ? 'Friend drive' : 'Backup');
   }
@@ -126,7 +114,6 @@ if (storagePane && sourceSection && backupSection) {
       } catch { return 'Connected'; }
     }
     if (location.type === 'local' || location.type === 'backup') return location.path || 'This device';
-    if (location.type === 'friend' && location.target?.keySaved === false) return 'Save recovery key before backup';
     if (location.type === 'friend') return [location.peerName || 'Friend', location.connection === 'relayed' ? 'Relayed' : location.connection === 'direct' ? 'Direct' : ''].filter(Boolean).join(' · ');
     return '';
   }
@@ -136,19 +123,35 @@ if (storagePane && sourceSection && backupSection) {
     const basis = used + free;
     return { used, free, percent:basis ? Math.min(100, used / basis * 100) : 0 };
   }
+  function cardHeading(type, name, caption) {
+    return `<span class="managed-storage-head">${icon(type)}<span class="managed-storage-copy"><strong>${esc(name)}</strong>${caption ? `<span class="managed-storage-meta" title="${esc(caption)}">${esc(caption)}</span>` : ''}</span></span>`;
+  }
   function card(location) {
     const u = usage(location);
     const id=location.type==='cloud'?'primary':location.protectionId || location.backup?.meta?.id || location.targetId;
-    const place=remembered.find(item=>item.id===id)?.place || '';
-    const caption = !location.online ? 'Offline' : location.target?.keySaved===false ? 'Save recovery key' : [place, secondary(location)].filter(Boolean).join(' · ');
-    return `<button class="managed-storage-card ${location.online ? '' : 'offline'}" type="button" data-location-id="${esc(location.id)}" data-location-type="${esc(location.type)}">
-      <div class="managed-storage-visual">${icon(location.type)}</div><div class="managed-storage-copy"><div class="managed-storage-title"><i class="managed-storage-dot"></i><strong>${esc(title(location))}</strong></div><span class="managed-storage-meta" title="${esc(caption)}">${esc(caption)}</span><div class="managed-storage-space"><span>${u.used ? `${bytes(u.used)} used` : ''}</span><span class="free">${location.online ? (u.free ? `${bytes(u.free)} free` : 'Online') : ''}</span></div>${u.used && u.free ? `<span class="managed-storage-meter"><i style="width:${u.percent}%"></i></span>` : ''}</div>
+    const protection = remembered.find(item => item.id === id);
+    const kind = { cloud:'Cloud storage', backup:'Backup drive', friend:'Friend drive', local:'Local cache' }[location.type];
+    const caption = [protection?.place, location.online ? secondary(location) : location.path || location.server || location.peerName].filter(Boolean).join(' · ') || kind;
+    const keyNeeded = location.target?.keySaved === false || (protection?.encrypted && protection.recoveryReady !== true);
+    const warnings = [keyNeeded && 'Save recovery key', protection?.reliability === 'low' && 'Does not count toward goals'].filter(Boolean);
+    const hasSpace = location.online && (u.free > 0 || Number(location.capacityBytes) > 0);
+    const showUsage = hasSpace || u.used > 0;
+    const status = location.online ? 'Online' : location.type === 'cloud' && !location.server ? 'Not connected' : 'Offline';
+    return `<button class="managed-storage-card" type="button" data-location-id="${esc(location.id)}" data-location-type="${location.type}" aria-haspopup="dialog">
+      ${cardHeading(location.type, title(location), caption)}
+      ${showUsage ? `<span class="managed-storage-usage"><span><strong>${bytes(u.used)} used</strong>${hasSpace ? `<span>${bytes(u.free)} free</span>` : ''}</span>
+        ${hasSpace ? `<span class="managed-storage-meter" aria-hidden="true"><i style="width:${u.percent}%"></i></span>` : ''}</span>` : ''}
+      <span class="managed-storage-footer"><span class="managed-storage-status"><span class="${location.online ? 'online' : 'offline'}">${status}</span>${warnings.map(warning => `<span class="warning">${warning}</span>`).join('')}</span><span class="storage-chevron" aria-hidden="true">›</span></span>
     </button>`;
   }
   function render() {
-    grid.innerHTML = locations.map(card).join('') + '<button class="managed-storage-card managed-storage-add" type="button" data-add-storage><div class="managed-storage-visual"><span class="managed-storage-add-mark" aria-hidden="true"><svg viewBox="0 0 20 20"><path d="M10 4v12M4 10h12"/></svg></span></div><div class="managed-storage-copy"><div class="managed-storage-title"><strong>Add location</strong></div></div></button>';
-    sharesBlock.hidden = !shares.length;
-    shareList.innerHTML = shares.map(share => `<button class="managed-storage-share" type="button" data-share-id="${esc(share.id)}"><strong>${esc(share.name || 'Shared space')}</strong><span>${esc(share.paired ? share.peerName || 'Friend' : 'Not paired')}${Number(share.storage?.usedBytes) ? ` · ${bytes(share.storage.usedBytes)}` : ''}</span></button>`).join('');
+    const cards = locations.map(card).join('');
+    if (cards !== list.dataset.rendered) { list.innerHTML = cards; list.dataset.rendered = cards; }
+    const sharedCards = shares.map(share => `<button class="managed-storage-card" type="button" data-share-id="${esc(share.id)}" data-location-type="friend" aria-haspopup="dialog">
+      ${cardHeading('friend', share.name || 'Shared space', share.paired ? share.peerName || 'Paired' : 'Not paired')}
+      <span class="managed-storage-footer"><span>${bytes(share.storage?.usedBytes)} used</span><span class="storage-chevron" aria-hidden="true">›</span></span>
+    </button>`).join('');
+    if (sharedCards !== shareList.dataset.rendered) { shareList.innerHTML = sharedCards; shareList.dataset.rendered = sharedCards; }
   }
   function row(label, value) {
     if (value == null || value === '') return '';
@@ -206,8 +209,9 @@ if (storagePane && sourceSection && backupSection) {
       return snapshot.retention?.some(item=>item.locationId===id&&item.mediaType===media&&item.allowOriginalRemoval) ? 'compact-only' : 'compact';
     };
     const mediaControls = location.type === 'backup' && protection ? `<details><summary>Smaller media copies</summary><p class="backup-note">Extra smaller copies do not satisfy Original backup goals. Restore currently restores Originals.</p><div class="backup-fields">${['image','video'].map(media=>`<label>${media==='image'?'Images':'Videos'}<select data-location-media="${media}"><option value="original">Originals</option><option value="compact">Originals + smaller copies</option>${mode(media)==='compact-only'?'<option value="compact-only" disabled>Smaller only · Original missing</option>':''}</select></label>`).join('')}</div></details>` : '';
-    const settings = protection ? `<div data-protection-id="${esc(protectionId)}"><div class="backup-fields"><label>Physical place<input data-location-place list="backupPlaceNames" placeholder="Unknown · e.g. Home or Alex’s home" maxlength="120" value="${esc(protection.place || '')}"></label><label>Protection<select data-location-reliance><option value="normal">Counts toward backup</option><option value="low">Do not rely on</option></select></label></div><p class="backup-note">Use the same place name for locations in the same home. ${protection.sharedWith?.length ? `Same physical disk as ${esc(protection.sharedWith.join(', '))}; not an independent extra copy.` : protection.failureDomain ? 'Physical disk identity known.' : 'Disk identity unknown; no additional independent copies are assumed at the same place.'}</p>${protection.encrypted&&protection.recoveryReady!==true?'<p class="backup-error">Save the recovery key outside this PC before this location can count toward backup.</p>':''}${mediaControls}<button class="secondary" data-action="save-protection">Save backup settings</button><p class="backup-error" data-location-error role="status"></p></div>` : settingsError ? `<p class="backup-error">Backup settings unavailable: ${esc(settingsError)}</p>` : '';
-    inspectDialog.querySelector('[data-inspect-body]').innerHTML = `<div class="storage-location-inspect"><div class="storage-location-inspect-head">${icon(location.type, true)}<div><strong>${esc(title(location))}</strong><span>${esc(secondary(location))}</span></div></div>${(u.used || u.free) ? `<div class="storage-location-capacity"><div class="storage-location-capacity-head"><strong>${u.used ? `${bytes(u.used)} used` : ''}</strong><span>${u.free ? `${bytes(u.free)} free` : ''}</span></div>${u.used && u.free ? `<div class="storage-location-capacity-track"><i style="width:${u.percent}%"></i></div>` : ''}</div>` : ''}<dl class="storage-location-detail-list">${details.join('')}</dl>${settings}${actions ? `<div class="storage-location-actions">${actions}</div>` : ''}</div>`;
+    const keyWarning = protection?.encrypted && protection.recoveryReady!==true ? '<p class="backup-error">Save the recovery key outside this PC before this location can count toward backup.</p>' : '';
+    const settings = protection ? `<details class="location-settings" data-protection-id="${esc(protectionId)}"><summary>Backup settings</summary><div class="backup-fields"><label>Backup site (optional)<input data-location-place list="backupPlaceNames" placeholder="e.g. Home" maxlength="120" value="${esc(protection.place || '')}"></label><label>Protection<select data-location-reliance><option value="normal">Counts toward backup</option><option value="low">Do not rely on</option></select></label></div><p class="backup-note">For off-site backup, use the same site name for devices and drives kept together. ${protection.sharedWith?.length ? `Same physical disk as ${esc(protection.sharedWith.join(', '))}; not an independent extra copy.` : !protection.failureDomain ? 'Disk identity unknown; no additional independent copies are assumed at the same place.' : ''}</p>${mediaControls}<button class="secondary" data-action="save-protection">Save backup settings</button><p class="backup-error" data-location-error role="status"></p></details>` : settingsError ? `<p class="backup-error">Backup settings unavailable: ${esc(settingsError)}</p>` : '';
+    inspectDialog.querySelector('[data-inspect-body]').innerHTML = `<div class="storage-location-inspect"><div class="storage-location-inspect-head">${icon(location.type, true)}<div><strong>${esc(location.type==='cloud'?'Cloud storage':location.type==='friend'?'Friend drive':location.type==='local'?'Local cache':'Backup drive')}</strong><span>${esc(secondary(location))}</span></div></div>${(u.used || u.free) ? `<div class="storage-location-capacity"><div class="storage-location-capacity-head"><strong>${u.used ? `${bytes(u.used)} used` : ''}</strong><span>${u.free ? `${bytes(u.free)} free` : ''}</span></div>${u.used && u.free ? `<div class="storage-location-capacity-track"><i style="width:${u.percent}%"></i></div>` : ''}</div>` : ''}<dl class="storage-location-detail-list">${details.join('')}</dl>${keyWarning}${actions ? `<div class="storage-location-actions">${actions}</div>` : ''}${settings}</div>`;
     if (protection) {
       inspectDialog.querySelector('[data-location-reliance]').value = protection.reliability === 'low' ? 'low' : 'normal';
       for (const select of inspectDialog.querySelectorAll('[data-location-media]')) select.value=mode(select.dataset.locationMedia);
@@ -223,7 +227,8 @@ if (storagePane && sourceSection && backupSection) {
     if (!inspectDialog.open) inspectDialog.showModal();
   }
 
-  async function addBackup() {
+  async function addBackup(button) {
+    button.disabled = true;
     try {
       const picked = await main('/api/pick-folder');
       const path = String(picked.path || '').trim();
@@ -231,8 +236,8 @@ if (storagePane && sourceSection && backupSection) {
       const input = document.querySelector('#backupLocation');
       if (input) input.value = path;
       document.querySelector('#addBackup')?.click();
-      addDialog.close();
     } catch (error) { toast(error.message); }
+    finally { button.disabled = false; }
   }
 
   async function handleAction(action) {
@@ -379,33 +384,28 @@ if (storagePane && sourceSection && backupSection) {
     timer = setTimeout(() => refresh().catch(() => {}), Math.max(0, delay));
   }
 
-  grid.addEventListener('click', event => {
-    if (event.target.closest('[data-add-storage]')) { if (!addDialog.open) addDialog.showModal(); return; }
+  section.addEventListener('click', event => {
+    const add = event.target.closest('[data-add-kind]');
+    if (add?.dataset.addKind === 'backup') return void addBackup(add);
+    if (add?.dataset.addKind === 'friend') return window.mochimonoFriendStorage?.openAdd?.();
+    if (add?.dataset.addKind === 'offer') return window.mochimonoFriendStorage?.openOffer?.();
     const node = event.target.closest('[data-location-id]');
     const item = node && locations.find(location => location.id === node.dataset.locationId);
-    if (item) openLocation(item).catch(error=>toast(error.message));
-  });
-  shareList.addEventListener('click', event => {
-    const node = event.target.closest('[data-share-id]');
-    const share = node && shares.find(item => item.id === node.dataset.shareId);
+    if (item) return void openLocation(item).catch(error=>toast(error.message));
+    const shared = event.target.closest('[data-share-id]');
+    const share = shared && shares.find(item => item.id === shared.dataset.shareId);
     if (share) openShare(share);
-  });
-  addDialog.addEventListener('click', event => {
-    const kind = event.target.closest('[data-add-kind]')?.dataset.addKind;
-    if (kind === 'backup') addBackup();
-    else if (kind === 'friend') { addDialog.close(); window.mochimonoFriendStorage?.openAdd?.(); }
-    else if (kind === 'offer') { addDialog.close(); window.mochimonoFriendStorage?.openOffer?.(); }
   });
   inspectDialog.addEventListener('click', event => {
     const action = event.target.closest('[data-action]')?.dataset.action;
     if (action) handleAction(action).catch(error => toast(error.message));
   });
   inspectDialog.querySelector('[data-inspect-close]').onclick = () => inspectDialog.close();
-  addDialog.querySelector('[data-add-close]').onclick = () => addDialog.close();
 
   new MutationObserver(() => { if (!storagePane.hidden) schedule(0); }).observe(storagePane, { attributes:true, attributeFilter:['hidden'] });
   window.addEventListener('mochimono:friend-storage-changed', () => { if (!storagePane.hidden) schedule(100); });
   window.addEventListener('mochimono:storage-changed', () => { if (!storagePane.hidden) schedule(0); });
+  window.addEventListener('mochimono:protection-changed', () => { if (!storagePane.hidden) schedule(0); });
   window.addEventListener('focus', () => { if (!storagePane.hidden) schedule(0); });
   document.addEventListener('visibilitychange', () => { if (!document.hidden && !storagePane.hidden) schedule(0); });
   if (!storagePane.hidden) schedule(40);

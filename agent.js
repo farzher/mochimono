@@ -58,8 +58,7 @@ const browseScope = path => String(settings.browseFolderScopes?.[pathKey(path)] 
 const configuredBrowsePath = path => settings.browseFolders.find(item => pathKey(item) === pathKey(path));
 
 function clientImportRoute(pathname) {
-  return pathname === '/api/client/folder-browser' ||
-    pathname === '/api/client/folder-tree' ||
+  return pathname === '/api/client/folder-tree' ||
     pathname.startsWith('/api/client/import/') ||
     pathname.startsWith('/api/client/browser-') ||
     pathname.startsWith('/api/video-optimize/cloud-') ||
@@ -342,15 +341,14 @@ async function handleLocalApi(req, res, url) {
   }
 
   if (req.method === 'GET' && url.pathname === '/api/browse-folders/thumbnail-failures') {
-    const path = url.searchParams.get('path');
-    json(res, 200, { failures:await (await browseFolders()).browseThumbnailFailures(path) });
+    json(res, 200, { failures:await (await browseFolders()).browseThumbnailFailures() });
     return true;
   }
 
   if (req.method === 'POST' && url.pathname === '/api/browse-folders/thumbnails/retry') {
     const body = await readJson(req);
-    const retried = await (await browseFolders(true)).retryBrowseThumbnails(body.path);
-    json(res, 200, { retried });
+    const retried = (await browseFolders(true)).retryBrowseThumbnail(body.root, body.path, body.hash);
+    json(res, retried ? 200 : 409, retried ? { retried } : { error:'This preview is no longer eligible for retry.' });
     return true;
   }
 

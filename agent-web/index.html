@@ -15,12 +15,11 @@
     <div class="app-brand"><span class="mini" aria-hidden="true"></span><h1>Mochimono</h1></div>
     <nav class="client-primary-nav" aria-label="Mochimono"><button data-library-home>Library</button><button data-client-tab="storage">Backup</button></nav>
     <div class="client-head-actions">
-      <button type="button" class="primary client-add-folders" id="clientAddFolders" aria-label="Add folders"><span aria-hidden="true">+</span> <span>Add folders</span></button>
       <details class="client-menu">
         <summary aria-label="Settings and account" title="Settings and account"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="m8 3 .5-1h3l.5 1 .5 1.5 1.5.8 1.6-.3 1.5 2.6-1.1 1.2v1.8l1.1 1.2-1.5 2.6-1.6-.3-1.5.8-.5 1.5-.5 1h-3l-.5-1-.5-1.5-1.5-.8-1.6.3-1.5-2.6 1.1-1.2V8.8L3.4 7.6l1.5-2.6 1.6.3 1.5-.8Z"/><circle cx="10" cy="9.7" r="2.7"/></svg></summary>
         <div class="client-menu-popover">
           <div id="serverStorage" class="client-storage" hidden title="Cloud storage"><span id="serverStorageText"></span><i><b id="serverStorageBar"></b></i></div>
-          <button id="deviceButton" class="device-button"><span class="menu-label">Settings</span><span id="deviceLabel"></span></button>
+          <button id="deviceButton" class="device-button"><span>Settings</span><span id="deviceLabel"></span></button>
           <button id="clientConnect" class="client-logout" hidden>Connect Cloud</button>
           <button id="clientLogout" class="client-logout" hidden>Log out</button>
         </div>
@@ -33,13 +32,14 @@
   </main>
 
   <main id="storagePane" class="dashboard" hidden>
-    <section class="dashboard-section storage-folders-section" aria-labelledby="sourceFoldersTitle">
-      <div class="storage-section-heading">
-        <h2 id="sourceFoldersTitle">Source folders</h2>
-        <div class="backup-head-actions"><button type="button" class="action-link" id="showIgnoredFolders">Ignored folders</button><button type="button" class="secondary" id="showFolderAdd"><span aria-hidden="true">+</span> Add folders</button></div>
+    <section class="dashboard-section storage-folders-section" aria-label="Folders">
+      <div id="folders" class="item-list">
+        <p class="muted">Loading folders…</p>
+        <button type="button" id="showFolderAdd" class="source-add-card">
+          <span class="source-add-preview" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/><path d="M12 10v7m-3.5-3.5h7"/></svg></span>
+          <span class="source-add-label">Add folders</span>
+        </button>
       </div>
-      <div id="folders" class="item-list"><p class="muted">Loading folders…</p></div>
-      <div class="source-empty"><strong>No source folders yet</strong><p>Add a folder or drop it here. Your files stay where they are.</p></div>
     </section>
 
     <section id="activityCard" class="background-work" hidden><div id="activity"></div></section>
@@ -59,11 +59,33 @@
     <div class="dialog-actions"><div class="spacer"></div><button id="saveSettings" class="primary">Connect</button></div>
   </dialog>
 
-  <dialog id="deviceDialog" class="small-dialog">
-    <div class="dialog-head"><h3>Settings</h3><button class="icon" data-close>×</button></div>
-    <div class="field-stack"><label class="field-label" for="deviceName">Device</label><input id="deviceName" placeholder="Device"><label class="field-label" for="uploadWorkers">Upload concurrency</label><select id="uploadWorkers"><option value="1">1 upload</option><option value="2">2 uploads</option><option value="4">4 uploads</option></select></div>
-    <div class="dialog-actions"><div class="spacer"></div><button id="saveDevice" class="primary">Save</button></div>
+  <dialog id="settingsDialog" class="small-dialog" aria-labelledby="settingsTitle" closedby="closerequest">
+    <div class="dialog-head"><h3 id="settingsTitle">Settings</h3><button class="icon" data-close aria-label="Close settings">×</button></div>
+    <form id="agentSettings">
+      <fieldset class="agent-settings-fields" disabled hidden>
+        <section class="agent-settings-section" aria-labelledby="settingsBackupTitle">
+          <h4 id="settingsBackupTitle">Backup</h4>
+          <label>Automatic backup<select id="automaticBackup"><option value="auto">On</option><option value="paused">Paused</option></select></label>
+          <button type="button" class="action-link" id="settingsIgnoredFolders">Ignored folders <span aria-hidden="true">›</span></button>
+        </section>
+        <section class="agent-settings-section" aria-labelledby="settingsDeviceTitle">
+          <h4 id="settingsDeviceTitle">This device</h4>
+          <label>Device name<input id="deviceName" required></label>
+        </section>
+        <details class="agent-settings-advanced">
+          <summary>Advanced</summary>
+          <label>Backup site (optional)<input id="devicePlace" list="backupPlaceNames" placeholder="e.g. Home" maxlength="120" aria-describedby="devicePlaceHint"></label>
+          <p class="backup-note" id="devicePlaceHint">For off-site backup. Use the same name for devices and drives kept together.</p>
+          <label>Simultaneous uploads<select id="uploadWorkers"><option value="1">1</option><option value="2">2</option><option value="4">4</option></select></label>
+          <label class="lan-setting"><span>Allow other devices on this network to open Mochimono</span><input id="lanAccess" type="checkbox"></label>
+          <div id="lanUrls" class="lan-urls" hidden></div>
+        </details>
+      </fieldset>
+      <p class="backup-note" id="settingsStatus" role="status"></p>
+      <div class="dialog-actions"><div class="spacer"></div><button id="saveSettingsChanges" type="submit" class="primary" disabled>Save changes</button></div>
+    </form>
   </dialog>
+  <datalist id="backupPlaceNames"></datalist>
 
   <dialog id="backupDialog" class="small-dialog">
     <div class="dialog-head"><div><h3>Backup</h3><div id="backupPathLabel" class="picker-path"></div></div><button class="icon" data-close>×</button></div>

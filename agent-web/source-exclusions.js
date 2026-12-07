@@ -83,8 +83,6 @@ export async function openExclusions(root = '', browser = '') {
   catch (error) { status.textContent = error.message; }
 }
 
-document.querySelector('#showIgnoredFolders').addEventListener('click', () => openExclusions());
-
 dialog.querySelector('[data-ignore-close]').addEventListener('click', () => dialog.close());
 
 async function browserExclusions(path,exclude) {

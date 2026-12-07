@@ -64,7 +64,10 @@ async function loadLocalLibrary() {
   // This first request does not wait for settings, Cloud, IndexedDB, or a scan.
   const requested = new URL(location.href).searchParams.get('folder') || '';
   const first = page({ media:true, path:requested }, '', FIRST_PAGE);
-  const versionRequest = json('/api/client/local-catalog/version').catch(() => ({ version:'', sources:[] }));
+  const versionRequest = json('/api/client/local-catalog/version').then(data => {
+    if (token === generation) window.mochimonoLibrary.setSourceScopes(data.sources);
+    return data;
+  }).catch(() => ({ version:'', sources:[] }));
   const initial = await first;
   if (token !== generation) return;
   publish(initial.files);

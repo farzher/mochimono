@@ -1,11 +1,9 @@
-import './thumbnail-failures.js';
 
 const $ = selector => document.querySelector(selector);
 const $$ = selector => [...document.querySelectorAll(selector)];
 
 const activityCard = $('#activityCard');
 const connectionDialog = $('#connectionDialog');
-const deviceDialog = $('#deviceDialog');
 const backupDialog = $('#backupDialog');
 const restoreDialog = $('#restoreDialog');
 const VERIFY_STALE_MS = 180 * 24 * 60 * 60 * 1000;
@@ -17,7 +15,6 @@ let backupEditing = false;
 let restorePath = '';
 let lastFinished = '';
 let defaultDevice = '';
-let uploadWorkers = 2;
 let foldersRenderKey = '';
 let backupsRenderKey = '';
 let backupLocations = [];
@@ -25,17 +22,9 @@ let backupLoading = false;
 let lastBackupRefresh = 0;
 let currentJob = null;
 let protectionSummary = null;
-const folderActivities = new Map();
 const folderStatsByPath = new Map();
 let stateTimer = null;
 let statePolling = false;
-
-const progressStyle = document.createElement('style');
-progressStyle.textContent = `
-  .source-task-progress + .source-task-progress{margin-top:10px;padding-top:9px;border-top:1px solid #262326}
-  .source-task-progress .inline-progress-meta span:only-child{max-width:100%;text-align:left;white-space:normal;line-height:1.5}
-`;
-document.head.append(progressStyle);
 
 async function req(path, options = {}) {
   const response = await fetch(path, { headers:{ 'content-type':'application/json' }, ...options });
@@ -147,17 +136,18 @@ function toggleInline(element, button) {
 }
 
 function folderRow(folder) {
+  const name = pathName(folder.path) || folder.path;
+  const path = folder.path.replace(/[\\/]+$/, '') || folder.path;
+  const parent = path.slice(0, path.length - name.length);
   return `<article class="storage-item folder-item" data-folder-path="${esc(folder.path)}" data-folder-import-id="${Number(folder.importId) || 0}" data-folder-protected="${folder.protected!==false?'1':'0'}" data-source-scope="${folder.scope==='media'?'media':'all'}">
+    <a class="storage-folder-samples storage-source-link" href="#" tabindex="-1" aria-label="View ${esc(name)} in Library"></a>
     <div class="storage-copy">
-      <div class="storage-title"><a class="storage-source-link" href="#">${esc(pathName(folder.path) || folder.path)}</a></div>
-      <div class="source-origin" title="${esc(folder.path)}">${esc(folder.path)}</div>
-      <div class="source-stats" data-folder-stats>Checking contents…</div><span class="source-scope">${folder.scope==='media'?'Photos &amp; videos only':'All files'}</span>
-      <div class="item-progress" data-item-progress hidden></div>
-      <button class="action-link" data-preview-failures="${esc(folder.path)}" hidden></button>
-      <div class="source-controls">
-        <div><span class="item-state" data-folder-status>Checking…</span><div class="source-coverage" data-folder-coverage hidden></div></div>
-        <button type="button" class="action-link source-manage" data-source-settings>Manage<span aria-hidden="true"> ›</span></button>
-      </div>
+      <button type="button" class="source-path" data-open-source-folder title="Open in file manager" aria-label="Open ${esc(name)} in file manager">${parent ? `<span class="source-path-parent"><bdi dir="ltr">${esc(parent)}</bdi></span>` : ''}<span class="source-path-name" dir="auto">${esc(parent ? name : folder.path)}</span></button>
+      <div class="source-meta"><span class="source-stats" data-folder-stats></span><span class="source-scope">Media</span></div>
+    </div>
+    <div class="source-controls">
+      <div><span class="item-state" data-folder-status>Checking…</span><span class="source-coverage" data-folder-coverage hidden></span></div>
+      <button type="button" class="action-link source-manage" data-source-settings aria-haspopup="dialog" aria-label="Manage ${esc(name)}">Manage</button>
     </div>
   </article>`;
 }
@@ -253,65 +243,21 @@ function renderItemProgress(row, job, container = row?.querySelector('[data-item
   current.textContent = current.title = data.current;
 }
 
-function renderFolderProgress(row, job) {
-  const container = row.querySelector('[data-item-progress]');
-  if (!container) return;
-  const key = String(row.dataset.folderPath || '').replace(/[\\/]+$/, '').toLowerCase();
-  const items = [...(folderActivities.get(key) || [])];
-  if (job && !items.some(item => jobOperation(item) === jobOperation(job))) items.unshift(job);
-  const tasks = new Map(items.map(item => [jobOperation(item), item]));
-  if (!tasks.size) {
-    container.hidden = true;
-    container.replaceChildren();
-    return;
-  }
-  container.hidden = false;
-  const existing = new Map([...container.children].map(node => [node.dataset.sourceTask, node]));
-  let previous = null;
-  for (const [kind, item] of tasks) {
-    let node = existing.get(kind);
-    if (!node) {
-      node = document.createElement('div');
-      node.className = 'source-task-progress';
-      node.dataset.sourceTask = kind;
-    }
-    existing.delete(kind);
-    const at = previous ? previous.nextElementSibling : container.firstElementChild;
-    if (at !== node) container.insertBefore(node, at);
-    renderItemProgress(row, item, node);
-    previous = node;
-  }
-  for (const node of existing.values()) node.remove();
-}
-
 function renderSourceStats(row, folder) {
-  row.querySelector('[data-folder-stats]').textContent = folder.lastIndexed || folder.lastSynced || folder.files
-    ? `${Number(folder.files || 0).toLocaleString()} ${Number(folder.files)===1?'file':'files'} · ${bytes(folder.bytes)}`
-    : 'Contents not yet indexed';
+  const stats = row.querySelector('[data-folder-stats]');
+  stats.textContent = folder.lastIndexed || folder.lastSynced || folder.files
+    ? `${Number(folder.files || 0).toLocaleString()} ${Number(folder.files)===1?'file':'files'} · ${bytes(folder.bytes)}` : '';
 }
 
 function sourceStatus(row, folder) {
   if (folder?.protected !== false) return;
   const status = row.querySelector('[data-folder-status]');
-  const failures = row.querySelector('[data-preview-failures]');
-  const count = (Number(folder.previewFailed) || 0) + (Number(folder.previewDeferred) || 0);
-  if (failures) {
-    failures.hidden = !count;
-    failures.textContent = `${count.toLocaleString()} thumbnail ${folder.previewWarming ? 'failures' : 'unavailable'}`;
-  }
   const issue = folder.available === false ? 'Source unavailable' : folder.lastError ? 'Scan incomplete' : '';
-  status.textContent = issue || 'Not backed up';
+  status.textContent = issue || 'No backup';
   status.className = `item-state${issue ? ' warning' : ''}`;
   const detail = row.querySelector('[data-folder-coverage]');
-  detail.textContent = issue ? 'Not backed up' : '';
+  detail.textContent = issue ? 'No backup' : '';
   detail.hidden = !issue;
-}
-
-function folderJob(folder, job) {
-  if (!job || !['sync','hash'].includes(job.type) || job.status !== 'running') return null;
-  if (job.progress?.path && samePath(job.progress.path, folder.path)) return job;
-  const name = pathName(folder.path) || folder.path;
-  return [`Sync ${name}`, `Check ${name}`, `Update ${name}`, `Hash ${name}`].includes(job.label) ? job : null;
 }
 
 function backupJob(location, job) {
@@ -319,29 +265,26 @@ function backupJob(location, job) {
   return [`Verify ${location.path}`, `Restore ${location.path}`].includes(job.label) ? job : null;
 }
 
-function renderFolders(folders, job) {
+function renderFolders(folders) {
   const key = JSON.stringify(folders.map(folder => [folder.path, folder.importId, folder.protected !== false]));
   if (key !== foldersRenderKey) {
     foldersRenderKey = key;
-    for (const node of $('#folders').querySelectorAll(':scope > :not([data-browser-folder])')) node.remove();
+    for (const node of $('#folders').querySelectorAll(':scope > :not([data-browser-folder], #showFolderAdd)')) node.remove();
     $('#folders').insertAdjacentHTML('afterbegin', folders.map(folderRow).join(''));
   }
   for (const row of $('#folders').querySelectorAll('[data-folder-path]')) {
     const folder = folders.find(item => samePath(item.path, row.dataset.folderPath));
     if (!folder) continue;
     row.dataset.sourceScope = folder.scope === 'media' ? 'media' : 'all';
-    row.querySelector('.source-scope').textContent = folder.scope === 'media' ? 'Photos & videos only' : 'All files';
     row.dataset.protectionLevel = folder.protectionLevel || '';
     if (folder.protected === false) sourceStatus(row, folderStatsByPath.get(String(folder.path || '').replace(/[\\/]+$/, '').toLowerCase()) || folder);
-    renderFolderProgress(row, folderJob(folder, job));
   }
   renderFolderProtection(protectionSummary);
 }
 
 function renderFolderProtection(summary) {
-  protectionSummary=summary||protectionSummary;
-  if(!protectionSummary)return;
-  const sources=Array.isArray(protectionSummary.sources)?protectionSummary.sources:[];
+  protectionSummary=summary;
+  const sources=summary?.sources || [];
   for(const row of $('#folders').querySelectorAll('[data-folder-path][data-folder-protected="1"]')){
     const source=sources.find(item=>item.deviceName===defaultDevice && samePath(item.rootPath,row.dataset.folderPath));
     const detail=row.querySelector('[data-folder-coverage]');
@@ -351,8 +294,8 @@ function renderFolderProtection(summary) {
     if(!status)continue;
     status.className='item-state';
     if(!source){
-      status.textContent='Preparing…';
-      status.classList.add('working');
+      status.textContent=summary?'Preparing…':'Coverage unconfirmed';
+      status.classList.add(summary?'working':'warning');
       continue;
     }
     const files=Number(source.files)||0;
@@ -361,9 +304,13 @@ function renderFolderProtection(summary) {
     const needs=Number(source.needsProtection)||0;
     const remaining=Math.max(0,files-protectedFiles);
     const stats=folderStatsByPath.get(String(row.dataset.folderPath||'').replace(/[\\/]+$/,'').toLowerCase());
+    const coverageStale = stats && files > stats.files;
     if(!stats || stats.available===false || stats.lastError || !stats.lastSynced || stats.pending){
       status.textContent=stats?.available===false?'Source unavailable':stats?.lastError?'Scan incomplete':'Checking contents';
       status.classList.add('warning');
+    }else if(coverageStale){
+      status.textContent='Updating coverage…';
+      status.classList.add('working');
     }else if(!files){
       status.textContent='No selected files';
     }else if(preparing||Number(source.pendingFiles)){
@@ -373,12 +320,13 @@ function renderFolderProtection(summary) {
       status.textContent='Needs backup';
       status.classList.add('warning');
     }else{
-      status.textContent=source.oneCopyFiles===files?'One copy':source.oneCopyFiles?'Goals met':'Backed up';
-      status.classList.add('good');
+      status.textContent=source.oneCopyFiles===files?'One-copy goal met':source.oneCopyFiles?'Backup goals met':'Backed up';
+      status.classList.add(source.oneCopyFiles ? 'warning' : 'good');
     }
-    if (remaining && stats?.available !== false && stats?.lastSynced && !stats.lastError && !stats.pending) {
-      detail.textContent=`${protectedFiles.toLocaleString()} / ${files.toLocaleString()} meet goal`;
-      detail.hidden=false;
+    if (files && !coverageStale && stats?.available && stats.lastSynced && !stats.lastError && !stats.pending) {
+      if (remaining) detail.textContent=`${protectedFiles.toLocaleString()} of ${files.toLocaleString()} meet goal`;
+      else if (source.oneCopyFiles) detail.textContent=`${Number(source.oneCopyFiles).toLocaleString()} with no separate backup required`;
+      detail.hidden=!detail.textContent;
     }
   }
 }
@@ -395,12 +343,6 @@ async function refreshFolderStats() {
       if (item.protected === false) {
         sourceStatus(row, item);
       }
-      const diagnosticJob = item.progress ? {
-        type:item.hashing?'hash':'sync', kind:item.hashing?'Hash':'Index',
-        label:`${item.hashing?'Hash':'Index'} ${pathName(item.path) || item.path}`,
-        status:'running', cancelable:false, startedAt:item.startedAt, progress:item.progress
-      } : null;
-      renderFolderProgress(row, diagnosticJob || folderJob(item, currentJob));
     }
     renderFolderProtection(protectionSummary);
   } catch {}
@@ -449,9 +391,8 @@ async function state() {
     currentJob = current.job;
     if (!connectionDialog.open) $('#serverUrl').value = current.settings.server;
     defaultDevice = current.settings.device || defaultDevice;
-    uploadWorkers = [1, 2, 4].includes(Number(current.settings.uploadWorkers)) ? Number(current.settings.uploadWorkers) : 2;
     $('#deviceLabel').textContent = defaultDevice;
-    renderFolders(current.settings.folders || [], current.job);
+    renderFolders(current.settings.folders || []);
     renderBackupProgress(current.job);
     backgroundActivity(current.job, current.previews);
 
@@ -611,32 +552,24 @@ async function runBackup(path, action) {
   catch (error) { toast(error.message); }
 }
 
-$('#deviceButton').onclick = () => {
-  $('#deviceName').value = defaultDevice;
-  $('#uploadWorkers').value = String(uploadWorkers);
-  deviceDialog.showModal();
-};
 $('#showBackupAdd').onclick = () => toggleInline($('#backupAdd'), $('#showBackupAdd'));
 $('#chooseBackup').onclick = () => chooseFolder($('#backupLocation'));
 $('#refreshBackups').onclick = () => backups(true);
 $$('[data-close]').forEach(button => button.onclick = () => button.closest('dialog').close());
+
+$('#folders').addEventListener('click', async event => {
+  const button = event.target.closest('[data-open-source-folder]');
+  if (!button) return;
+  const path = button.closest('[data-folder-path]').dataset.folderPath;
+  try { await req('/api/open-folder', { method:'POST', body:JSON.stringify({ path }) }); }
+  catch (error) { toast(error.message); }
+});
 
 document.addEventListener('click', async event => {
   if (!event.target.closest('[data-cancel-job]')) return;
   try { await req('/api/job/cancel', { method:'POST' }); wakeState(); }
   catch (error) { toast(error.message); }
 });
-
-$('#saveDevice').onclick = async () => {
-  const device = $('#deviceName').value.trim();
-  const workers = Number($('#uploadWorkers').value);
-  if (!device || ![1, 2, 4].includes(workers)) return;
-  try {
-    await req('/api/settings', { method:'POST', body:JSON.stringify({ device, uploadWorkers:workers }) });
-    deviceDialog.close();
-    wakeState();
-  } catch (error) { toast(error.message); }
-};
 
 $('#addBackup').onclick = async () => {
   const path = $('#backupLocation').value.trim();
@@ -752,24 +685,13 @@ if (storagePane) {
   }).observe(storagePane, { attributes:true, attributeFilter:['hidden'] });
 }
 
-window.addEventListener('mochimono:protection-summary',event=>renderFolderProtection(event.detail||{}));
+window.addEventListener('mochimono:protection-summary',event=>renderFolderProtection(event.detail));
 window.addEventListener('mochimono:sources-changed',()=>{ wakeState(); refreshFolderStats(); });
 
 window.addEventListener('mochimono:activity-model', event => {
-  folderActivities.clear();
-  const kinds = new Set(['Thumbnail','Sync','Index','Hash']);
   for (const folder of event.detail?.folders || []) folderStatsByPath.set(String(folder.path || '').replace(/[\\/]+$/, '').toLowerCase(), folder);
-  for (const item of [...(event.detail?.active || []), ...(event.detail?.queued || []), ...(event.detail?.blocked || [])]) {
-    const path = String(item?.path || item?.progress?.path || '').replace(/[\\/]+$/, '');
-    const kind = String(item.kind || '');
-    if (!path || !kinds.has(kind)) continue;
-    const key = path.toLowerCase();
-    if (!folderActivities.has(key)) folderActivities.set(key, []);
-    folderActivities.get(key).push(item);
-  }
   for (const row of $('#folders').querySelectorAll('[data-folder-path]')) {
     const path = String(row.dataset.folderPath || '').replace(/[\\/]+$/, '').toLowerCase();
-    renderFolderProgress(row, folderJob({ path:row.dataset.folderPath }, currentJob));
     const stats = folderStatsByPath.get(path);
     if (stats) {
       sourceStatus(row, stats);
