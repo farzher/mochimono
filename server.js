@@ -238,9 +238,11 @@ async function handleCoreApi(req, res, url) {
   const objectMatch = /^\/api\/objects\/([a-f0-9]{64})$/.exec(url.pathname);
   if (objectMatch && req.method === 'PUT') {
     const hash = objectMatch[1];
+    const started = Date.now();
+    const timing = {};
     activeUploads++;
     try {
-      const stored = await writeVerifiedObject({ root:DATA_DIR, hash, input:req });
+      const stored = await writeVerifiedObject({ root:DATA_DIR, hash, input:req, timing });
       const mime = String(req.headers['x-mochimono-mime'] || 'application/octet-stream').slice(0, 200);
       const timestamp = now();
       db.exec('BEGIN IMMEDIATE');
@@ -259,6 +261,16 @@ async function handleCoreApi(req, res, url) {
     } finally {
       activeUploads--;
       lastUploadAt = Date.now();
+      if (lastUploadAt - started >= 5000) {
+        const { readyAt, verifiedAt, installedAt } = timing;
+        const phases = [
+          `prepare ${(readyAt || lastUploadAt) - started} ms`,
+          readyAt && `receive/hash/write ${(verifiedAt || lastUploadAt) - readyAt} ms`,
+          verifiedAt && `durable install ${(installedAt || lastUploadAt) - verifiedAt} ms`,
+          installedAt && `catalog/reply ${lastUploadAt - installedAt} ms`
+        ].filter(Boolean).join(', ');
+        console.warn(`Object PUT (${Number(req.headers['content-length']) || 0} bytes): ${phases}${req.complete ? '' : ' (incomplete body)'}`);
+      }
     }
   }
   if (objectMatch && (req.method === 'GET' || req.method === 'HEAD')) return serveObject(req, res, objectMatch[1]);

@@ -23,7 +23,9 @@ export function folderScanDetail(progress, duration, observedAt = Date.now()) {
 }
 
 function waitingForServer(progress) {
-  return progress.serverWaitSince && Date.now() - progress.serverWaitSince >= 8000;
+  const now = Date.now();
+  return progress.serverWaitSince && now - progress.serverWaitSince >= 8000 &&
+    (!progress.upload?.active || now - progress.upload.lastByteAt >= 8000);
 }
 
 export function cloudBatchDetail(progress) {
@@ -47,15 +49,18 @@ export function cloudFolderActivity(progress) {
 export function folderUploadProgress(progress, bytes, duration) {
   const upload = progress?.upload;
   if (!upload || (!upload.active && !upload.doneBytes)) return null;
-  const { active, doneBytes, totalBytes, speedBps, etaSeconds, lastByteAt, confirming } = upload;
+  const { active, doneBytes, totalBytes, speedBps, etaSeconds, lastByteAt, stalledOn } = upload;
+  const confirming = stalledOn ? stalledOn === 'response' : upload.confirming;
   const age = lastByteAt ? (Date.now() - lastByteAt) / 1000 : 0;
   const fraction = totalBytes > 0 ? Math.min(1, doneBytes / totalBytes) : null;
   const amount = fraction == null ? bytes(doneBytes) : `${bytes(doneBytes)} / ${bytes(totalBytes)}`;
-  const warning = active && age >= 15 ? (confirming ? 'Waiting for server' : `No upload for ${duration(age)}`) : '';
-  const moving = doneBytes > 0 && age < 4 && !confirming;
-  const rate = moving && speedBps > 0 ? `${bytes(speedBps)}/s` : '';
+  const waitLabel = { idle:'Waiting for idle', source:'Waiting for source drive', request:'Upload stream stalled', response:'Waiting for server' }[stalledOn];
+  const warning = active && (stalledOn === 'idle' || age >= 15) ? (waitLabel || (confirming ? 'Waiting for server' : `No upload for ${duration(age)}`)) : '';
+  const moving = doneBytes > 0 && age < 4 && !confirming && !warning;
+  // Keep the recent rate through short gaps while upload requests are still active.
+  const rate = !warning && !confirming && speedBps > 0 && (moving || (active && age < 15)) ? `${bytes(speedBps)}/s` : '';
   const eta = rate && active && fraction != null && etaSeconds >= 10 ? `~${duration(etaSeconds)} left` : '';
-  return { amount, rate, eta, warning, moving, fraction, timing:warning || [rate, eta].filter(Boolean).join(' · ') };
+  return { amount, rate, eta, warning, moving, confirming, fraction, timing:warning || [rate, eta].filter(Boolean).join(' · ') };
 }
 
 export function folderThumbnailProgress(folder) {

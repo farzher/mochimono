@@ -141,14 +141,15 @@ const server = http.createServer({ headersTimeout:15_000, requestTimeout:30 * 60
       const read = req.method === 'GET' || req.method === 'HEAD';
       const events = read && path === '/api/thumbs/events';
       const media = read && /^\/api\/(?:(?:thumbs|objects)\/[a-f0-9]{64}|renditions\/[a-f0-9]{64}\/file)$/.test(path);
-      const timing = watchLatency.has(path) ? { receivedAt:Date.now() } : null;
+      const timedPath = req.method === 'PUT' && /^\/api\/objects\/[a-f0-9]{64}$/.test(path) ? '/api/objects/:hash' : path;
+      const timing = watchLatency.has(path) || timedPath !== path ? { receivedAt:Date.now() } : null;
       if (timing) res.once('close', () => {
         const finished = Date.now();
         const elapsed = finished - timing.receivedAt;
         if (elapsed < 5000) return;
         const acquire = (timing.acquiredAt || finished) - timing.receivedAt;
         const upstream = timing.acquiredAt ? `, upstream headers ${timing.headersAt ? timing.headersAt - timing.acquiredAt + ' ms' : 'not received'}` : '';
-        console.warn(`Library ${req.method} ${path}: ${res.writableFinished ? `HTTP ${res.statusCode}` : 'client disconnected'} after ${elapsed} ms (acquire ${acquire} ms${upstream})`);
+        console.warn(`Library ${req.method} ${timedPath}: ${res.writableFinished ? `HTTP ${res.statusCode}` : 'client disconnected'} after ${elapsed} ms (acquire ${acquire} ms${upstream})`);
       });
       const worker = await libraries.acquire(() => accounts.assertCurrent(account), { events, media });
       if (timing) timing.acquiredAt = Date.now();

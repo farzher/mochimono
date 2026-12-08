@@ -213,7 +213,7 @@ if (storagePane && sourceSection && backupSection) {
         ${hasSpace ? `<span class="managed-storage-meter" aria-hidden="true"><i style="width:${u.percent}%"></i></span>` : ''}</span>` : ''}
       ${location.type === 'cloud' ? `<span class="managed-upload" data-cloud-transfer hidden>
         <span class="managed-upload-head">
-          <strong><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 13V3m-4 4 4-4 4 4"/></svg>Uploading</strong>
+          <strong><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 13V3m-4 4 4-4 4 4"/></svg><span data-transfer-label>Uploading</span></strong>
           <span class="managed-upload-detail" data-transfer-detail></span>
         </span>
         <span class="managed-upload-track" data-transfer-meter aria-hidden="true"><i></i></span>
@@ -229,7 +229,8 @@ if (storagePane && sourceSection && backupSection) {
     const transfer = folderUploadProgress(progress, bytes, duration);
     node.hidden = !transfer || (!progress.upload.active && !transfer.moving);
     if (node.hidden) return;
-    for (const [field, text] of [['detail', [transfer.amount, transfer.rate].filter(Boolean).join(' · ')], ['note', transfer.warning]]) {
+    for (const [field, text] of [['label', transfer.confirming ? 'Confirming' : 'Uploading'],
+      ['detail', [transfer.amount, transfer.rate].filter(Boolean).join(' · ')], ['note', transfer.warning]]) {
       const element = node.querySelector(`[data-transfer-${field}]`);
       if (element.textContent !== text) element.textContent = text;
     }
