@@ -63,6 +63,7 @@ const thumbnailRow = db.prepare('SELECT * FROM thumbnails WHERE object_hash=? AN
 const forgetThumbnail = db.prepare('DELETE FROM thumbnails WHERE object_hash=?');
 
 async function serveThumbnail(req, res, hash, url) {
+  const started = Date.now();
   // Open a stable byte stream before letting another upload replace the file.
   const previous = uploadLocks.get(hash) || Promise.resolve();
   const pending = previous.catch(() => {}).then(async () => {
@@ -73,7 +74,6 @@ async function serveThumbnail(req, res, hash, url) {
     if (revision && revision !== row.created_at) return null;
     const etag = `"${hash}-thumb-${THUMB_VERSION}-${row.created_at}"`;
     const cacheControl = revision ? 'private, max-age=31536000, immutable' : 'private, no-cache';
-    if (req.headers['if-none-match'] === etag) return { etag, cacheControl };
     const file = await open(thumbPath(hash), 'r').catch(error => {
       if (error.code !== 'ENOENT') throw error;
       forgetThumbnail.run(hash);
@@ -86,8 +86,10 @@ async function serveThumbnail(req, res, hash, url) {
   let entry;
   try { entry = await pending; }
   finally { if (uploadLocks.get(hash) === pending) uploadLocks.delete(hash); }
+  const lookup = `thumb_lookup;dur=${Date.now() - started}`;
   if (!entry) {
     if (!res.destroyed) {
+      res.setHeader('server-timing', lookup);
       res.setHeader('cache-control', 'no-store');
       json(res, 404, { error:'Thumbnail not found' });
     }
@@ -97,14 +99,15 @@ async function serveThumbnail(req, res, hash, url) {
   const { row, file, etag, cacheControl } = entry;
   try {
     if (res.destroyed) return;
-    if (!file) {
-      res.writeHead(304, { etag, 'cache-control':cacheControl });
+    if (req.headers['if-none-match'] === etag) {
+      res.writeHead(304, { etag, 'cache-control':cacheControl, 'server-timing':lookup });
       return res.end();
     }
     res.writeHead(200, {
       'content-type':row.mime,
       'content-length':row.size,
       'cache-control':cacheControl,
+      'server-timing':lookup,
       etag,
       'x-mochimono-width':row.width,
       'x-mochimono-height':row.height,

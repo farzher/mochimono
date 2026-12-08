@@ -37,7 +37,6 @@ let owned = false;
 let plane = null;
 let rowLayer = null;
 let headerLayer = null;
-let dayLayer = null;
 let renderedRows = new Map();
 let renderFrame = 0;
 let rowsDirty = false;
@@ -62,7 +61,6 @@ let railThumb = null;
 let railTicks = [];
 let railIndex = -1;
 let activeRailTick = null;
-const dayButtons = new Map();
 let observedWidth = 0;
 
 const metrics = {
@@ -88,7 +86,7 @@ html.stable-grid-owned{overflow-anchor:none}
 html.stable-grid-owned #top-scroll-sentinel,html.stable-grid-owned #scroll-sentinel{display:none!important}
 html.stable-grid-owned #files{position:relative!important;display:block!important;min-height:0!important;overflow:visible!important}
 .stable-media-plane{position:absolute;inset:0;contain:layout style}
-.stable-grid-rows,.stable-grid-headings,.stable-grid-days{position:absolute;inset:0;pointer-events:none}
+.stable-grid-rows,.stable-grid-headings{position:absolute;inset:0;pointer-events:none}
 .stable-grid-row{position:absolute;left:0;right:0;overflow:hidden;contain:layout paint style;pointer-events:auto}
 .stable-grid-row>.file-card{position:absolute!important;top:0!important;margin:0!important;min-width:0!important;max-width:none!important;flex:none!important}
 .stable-grid-row>.media-card>.thumb{height:100%!important}
@@ -96,7 +94,6 @@ html.stable-grid-owned #files{position:relative!important;display:block!importan
 .stable-grid-heading>.timeline-group-select{pointer-events:auto}
 .stable-grid-heading.year-heading{height:31px;display:flex;align-items:center;color:#f1e9e5;font-size:19px;font-weight:760;letter-spacing:-.025em}
 .stable-grid-heading.date-heading{height:27px;display:flex;align-items:flex-start;padding-top:2px;color:#cfc5c1;font-size:13px!important;font-weight:700}
-.stable-grid-days>.day-group-control{position:absolute;z-index:5;pointer-events:auto}
 `;
 document.head.append(style);
 
@@ -235,7 +232,7 @@ function backupBadge(item) {
   if(!state)return '';
   const value={
     protected:['','Backed up'],
-    'backing-up':['↻','Backing up'],
+    'backing-up':['','Backing up'],
     'needs-backup':['','Needs backup'],
     'remote-only':['☁','Remote only'],
     unlinked:['?','Needs review']
@@ -243,9 +240,8 @@ function backupBadge(item) {
   return value?`<span class="file-backup-badge ${state}" role="img" title="${value[1]}" aria-label="${value[1]}">${value[0]}</span>`:'';
 }
 
-function dayKey(ms) {
-  if (!ms) return 'unknown';
-  const date = new Date(Number(ms));
+function dayKey(date) {
+  if (!date) return 'unknown';
   return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2,'0')}-${String(date.getDate()).padStart(2,'0')}`;
 }
 
@@ -260,7 +256,10 @@ function cardMarkup(index, rowHeight) {
   const dataWidth = Number(sourceWidth) || Math.max(1, width);
   const dataHeight = Number(sourceHeight) || Math.max(1, rowHeight);
   const ratio = Math.max(.65, Math.min(2.1, dataWidth / dataHeight));
-  const common = `data-hash="${escapeHtml(hash)}" data-local-id="${escapeHtml(item[9] || hash)}" data-filename="${escapeHtml(filename)}" data-day="${dayKey(dateMs)}" style="left:${x.toFixed(2)}px;width:${width.toFixed(2)}px;height:${Number(rowHeight).toFixed(2)}px;flex-basis:${width.toFixed(2)}px;--ratio:${ratio}" aria-label="${escapeHtml(filename)}"`;
+  const date = new Date(Number(dateMs));
+  const timelineDate = date.getTime() ? date : null;
+  const dateLabel = timelineDate ? dayFormat.format(timelineDate) : 'Unknown date';
+  const common = `data-hash="${escapeHtml(hash)}" data-local-id="${escapeHtml(item[9] || hash)}" data-filename="${escapeHtml(filename)}" data-day="${dayKey(timelineDate)}" data-day-label="${escapeHtml(dateLabel)}" style="left:${x.toFixed(2)}px;width:${width.toFixed(2)}px;height:${Number(rowHeight).toFixed(2)}px;flex-basis:${width.toFixed(2)}px;--ratio:${ratio}" aria-label="${escapeHtml(filename)}"`;
 
   if (media) {
     return `<button class="file-card media-card ${video ? 'video-card' : ''}" ${common} data-width="${dataWidth}" data-height="${dataHeight}" data-preview-ready="${item[8] ? '1' : '0'}" data-preview-revision="${escapeHtml(item[10] || '')}"><div class="thumb media-thumb"><span class="video-thumb-pending" data-video-thumb="${escapeHtml(hash)}"></span>${video ? '<span class="play-badge">▶</span>' : ''}</div>${backupBadge(item)}</button>`;
@@ -390,47 +389,6 @@ function buildHeaderLayer() {
   }
   layer.append(fragment);
   return layer;
-}
-
-function firstDayAt(y) {
-  const days = layout?.dayStarts || [];
-  let lo = 0;
-  let hi = days.length - 1;
-  let answer = days.length;
-  while (lo <= hi) {
-    const mid = (lo + hi) >> 1;
-    if (Number(days[mid].top) >= y) {
-      answer = mid;
-      hi = mid - 1;
-    } else lo = mid + 1;
-  }
-  return Math.max(0, answer - 1);
-}
-
-function syncDayButtons(range) {
-  if (!dayLayer || !layout) return;
-  const wanted = new Set();
-  const days = layout.dayStarts || [];
-  for (let index = firstDayAt(range.start - 30); index < days.length; index++) {
-    const day = days[index];
-    if (day.top > range.end + 30) break;
-    if (day.top < range.start - 30) continue;
-    const key = `${day.year}-${String(day.month + 1).padStart(2,'0')}-${String(day.day).padStart(2,'0')}`;
-    wanted.add(key);
-    if (dayButtons.has(key)) continue;
-    const date = new Date(Number(day.year), Number(day.month), Number(day.day));
-    const button = groupButton('day', key, dayFormat.format(date));
-    button.classList.add('day-group-control');
-    button.style.left = `${Number(day.x).toFixed(2)}px`;
-    button.style.top = `${(Number(day.top) - 19).toFixed(2)}px`;
-    dayButtons.set(key, button);
-    dayLayer.append(button);
-  }
-  for (const [key, button] of dayButtons) {
-    if (wanted.has(key)) continue;
-    button.remove();
-    dayButtons.delete(key);
-  }
 }
 
 function rowForIndex(index) {
@@ -571,7 +529,6 @@ function renderCurrent() {
     mountedStart = windowRows.range.start;
     mountedEnd = windowRows.range.end;
     trimRows();
-    if (!rapid) syncDayButtons(windowRows.range);
   }
   if (!rapid && (needsRows || priorityDirty || thumbnailPriorityMoved())) {
     syncThumbnailPriority(priorityDirty);
@@ -602,19 +559,16 @@ function makePlane() {
   const nextRows = document.createElement('div');
   nextRows.className = 'stable-grid-rows';
   const nextHeaders = buildHeaderLayer();
-  const nextDays = document.createElement('div');
-  nextDays.className = 'stable-grid-days';
-  nextPlane.append(nextRows, nextHeaders, nextDays);
-  return { plane:nextPlane, rows:nextRows, headers:nextHeaders, days:nextDays };
+  nextPlane.append(nextRows, nextHeaders);
+  return { plane:nextPlane, rows:nextRows, headers:nextHeaders };
 }
 
 function installEmpty() {
   owned = true;
-  layout = { count:0, totalHeight:1, rowTops:new Float32Array(), rowHeights:new Float32Array(), rowStarts:new Uint32Array(), itemRows:new Uint32Array(), headers:[], dayStarts:[] };
+  layout = { count:0, totalHeight:1, rowTops:new Float32Array(), rowHeights:new Float32Array(), rowStarts:new Uint32Array(), itemRows:new Uint32Array(), headers:[] };
   window.mochimonoThumbnails?.clearPriority?.();
   for (const row of renderedRows.values()) window.mochimonoThumbnails?.release?.(row);
   renderedRows.clear();
-  dayButtons.clear();
   document.documentElement.classList.add('stable-grid-owned');
   files.className = 'files grid stable-grid-files';
   const exactFolder = model?.exactFolder;
@@ -674,8 +628,6 @@ function installLayout(nextLayout) {
   }
   model = buildConfig.model;
   layout = nextLayout;
-  dayButtons.clear();
-  dayLayer?.replaceChildren();
   pendingLayout = null;
   renderedRows = new Map();
   owned = true;
@@ -696,7 +648,6 @@ function installLayout(nextLayout) {
     plane = built.plane;
     rowLayer = built.rows;
     headerLayer = built.headers;
-    dayLayer = built.days;
     files.replaceChildren(plane);
   }
   measureViewport();
@@ -907,8 +858,6 @@ function release() {
   plane = null;
   rowLayer = null;
   headerLayer = null;
-  dayLayer = null;
-  dayButtons.clear();
   window.mochimonoThumbnails?.clearPriority?.();
   for (const element of renderedRows.values()) window.mochimonoThumbnails?.release?.(element);
   renderedRows.clear();
@@ -1036,8 +985,7 @@ worker?.addEventListener('message', event => {
     itemRows:message.itemRows,
     itemX:message.itemX,
     itemW:message.itemW,
-    headers:message.headers || [],
-    dayStarts:message.dayStarts || []
+    headers:message.headers || []
   };
   const snapshot = buildConfig.model;
   if (snapshot.home) homeLayout = { model:snapshot, layout:nextLayout };

@@ -47,7 +47,12 @@ export async function libraryWorkers(dataDir, limit) {
         void worker.stop();
         reject(unavailable());
       }, 120_000);
-      child.once('message', message => { if (message === 'ready') { clearTimeout(timer); resolve(); } });
+      child.once('message', message => {
+        if (message !== 'ready') return;
+        clearTimeout(timer);
+        console.info(`Library worker listening after ${Date.now() - worker.lastUsed} ms`);
+        resolve();
+      });
       child.once('error', error => { clearTimeout(timer); console.error(error); reject(unavailable()); });
       worker.done.then(() => { clearTimeout(timer); reject(unavailable()); });
     });

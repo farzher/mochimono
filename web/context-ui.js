@@ -118,10 +118,19 @@ function loadReason(card, badge) {
 
 function ensureBadge(card, raw, grid) {
   let badge = card.querySelector('.file-context-badge');
+  let date = card.querySelector('.file-context-date');
   if (!grid) {
     badge?.remove();
+    date?.remove();
     return null;
   }
+  if (!date) {
+    date = document.createElement('span');
+    date.className = 'file-context-date';
+    card.append(date);
+  }
+  const dateLabel = card.dataset.dayLabel || '';
+  if (date.textContent !== dateLabel) date.textContent = dateLabel;
   const filename = card.dataset.filename || card.getAttribute('title') || 'File';
   if (!card.dataset.filename) card.dataset.filename = filename;
   if (card.hasAttribute('title')) card.removeAttribute('title');

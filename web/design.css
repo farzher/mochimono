@@ -171,7 +171,6 @@ body .files.grid > .empty { color: var(--muted); font-size: 13px; }
 body .files.grid .file-card { border-radius: 5px; }
 body .files.grid .file-card:hover { box-shadow: none; }
 body .file-card.media-card::after { border-radius: 5px; }
-body .files.grid .date-grid > .day-start > .thumb { border-radius: 5px; }
 body .stable-grid-heading.year-heading, body .year-heading { color: var(--text); font-size: 19px; font-weight: 550; letter-spacing: -.035em; }
 body .stable-grid-heading.date-heading, body .date-heading { color: var(--muted); font-weight: 500; }
 body .file-row { padding: 12px 10px; border-bottom: 1px solid #ffffff06; border-radius: 7px; }

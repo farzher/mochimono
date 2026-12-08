@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { setImmediate as yieldToRequests } from 'node:timers/promises';
 import { db, json, now, readJson, catalogVersion } from './lib/server-context.js';
 import { THUMB_VERSION } from './thumbnail-server.js';
 import { validHash } from './lib/store.js';
@@ -21,9 +22,10 @@ function catalogPage(url) {
   const limit = Math.max(1, Math.min(5000, Number(url.searchParams.get('limit') || 5000)));
   const firstScreen = url.searchParams.get('first') === '1';
   const firstMedia = firstScreen && url.searchParams.get('media') === '1';
+  const seek = !firstScreen || Boolean(after);
   const rows = db.prepare(`
     WITH page AS MATERIALIZED (
-      SELECT hash, size, mime, created_at FROM objects WHERE state='active' AND hash > ?
+      SELECT hash, size, mime, created_at FROM objects WHERE state='active' ${seek ? 'AND hash > ?' : ''}
       ${firstMedia ? "AND (mime LIKE 'image/%' OR mime LIKE 'video/%')" : ''}
       ORDER BY ${firstScreen ? 'created_at DESC, hash' : 'hash'} LIMIT ?
     )
@@ -49,8 +51,8 @@ function catalogPage(url) {
            ), '[]') AS tagsJson,
            EXISTS (SELECT 1 FROM reviewed_hashes rh WHERE rh.hash = o.hash) AS reviewed,
            (SELECT COUNT(*) FROM replicas r WHERE r.object_hash = o.hash) AS backupCount,
-           NOT EXISTS (SELECT 1 FROM object_integrity oi WHERE oi.hash = o.hash AND oi.status != 'healthy') AS serverStored,
-           COALESCE((SELECT oi.status FROM object_integrity oi WHERE oi.hash = o.hash), 'unknown') AS integrityStatus
+           (oi.status IS NULL OR oi.status = 'healthy') AS serverStored,
+           COALESCE(oi.status, 'unknown') AS integrityStatus
     FROM page o
     LEFT JOIN sources s ON s.object_hash = o.hash
     LEFT JOIN imports i ON i.id = s.import_id
@@ -58,25 +60,31 @@ function catalogPage(url) {
     LEFT JOIN media_metadata mm ON mm.object_hash = o.hash
     LEFT JOIN thumbnails th ON th.object_hash = o.hash AND th.version = ?
     LEFT JOIN renditions rd ON rd.original_hash = o.hash
+    LEFT JOIN object_integrity oi ON oi.hash = o.hash
     GROUP BY o.hash
     ORDER BY ${firstScreen ? 'o.created_at DESC, o.hash' : 'o.hash'}
-  `).all(after, firstScreen ? Math.min(limit, 160) : limit, THUMB_VERSION);
+  `).all(...(seek ? [after] : []), firstScreen ? Math.min(limit, 160) : limit, THUMB_VERSION);
   const files = rows.map(row => withFileDate({ ...row, previewReady:Boolean(row.previewRevision) }));
   return {
-    files: firstScreen ? files : withProtection(files),
+    files,
     nextAfter: !firstScreen && rows.length === limit ? rows.at(-1).hash : null
   };
 }
 
-function sendCatalogPage(req, res, page) {
+function sendCatalogPage(req, res, page, readMs, protectionMs, etag) {
+  const started = Date.now();
   const body = JSON.stringify(page);
-  const etag = `"${createHash('sha256').update(body).digest('base64url')}"`;
-  const headers = { etag, 'cache-control':'private, no-cache' };
-  if (req.headers['if-none-match'] === etag) {
-    res.writeHead(304, headers);
-    return res.end();
+  const length = Buffer.byteLength(body);
+  const headers = {
+    'cache-control':'no-store',
+    'server-timing':`catalog_read;dur=${readMs}, protection;dur=${protectionMs}, encode;dur=${Date.now() - started}`
+  };
+  if (etag || !process.env.MOCHIMONO_LIBRARY_SOCKET) {
+    headers.etag = etag || `"${createHash('sha256').update(body).digest('base64url')}"`;
+    headers['cache-control'] = 'private, no-cache';
+    if (req.headers['if-none-match'] === headers.etag) return res.writeHead(304, headers).end();
   }
-  res.writeHead(200, { ...headers, 'content-type':'application/json; charset=utf-8', 'content-length':Buffer.byteLength(body) });
+  res.writeHead(200, { ...headers, 'content-type':'application/json; charset=utf-8', 'content-length':length });
   res.end(body);
 }
 
@@ -238,10 +246,31 @@ export async function handleMetadata(req, res, url) {
   if (!isRoute) return false;
 
   if (req.method === 'GET' && url.pathname === '/api/catalog') {
-    const page = catalogPage(url);
     const browse = url.searchParams.get('browse') === '1';
-    if (browse && !process.env.MOCHIMONO_LIBRARY_SOCKET) sendCatalogPage(req, res, page);
-    else json(res, 200, browse ? page : { ...page, version:catalogVersion() });
+    const first = url.searchParams.get('first') === '1';
+    const started = Date.now();
+    const version = browse ? `${catalogVersion()}:browse-v1` : catalogVersion();
+    // The opening page contains only revision-tracked catalog data, not live
+    // protection evaluation. A warm reload can validate it without the joins.
+    const etag = browse && first
+      ? `"${createHash('sha256').update(`${version}\n${req.url}`).digest('base64url')}"` : null;
+    if (etag && req.headers['if-none-match'] === etag) {
+      res.writeHead(304, { etag, 'cache-control':'private, no-cache', 'server-timing':`catalog_revision;dur=${Date.now() - started}` }).end();
+      return true;
+    }
+    const page = catalogPage(url);
+    const readMs = Date.now() - started;
+    const protectionStarted = Date.now();
+    if (!first && browse) {
+      for (let offset = 0; offset < page.files.length; offset += 500) {
+        await yieldToRequests();
+        if (res.destroyed) return true;
+        const rows = withProtection(page.files.slice(offset, offset + 500));
+        page.files.splice(offset, rows.length, ...rows);
+      }
+    } else if (!first) page.files = withProtection(page.files);
+    if (browse) sendCatalogPage(req, res, first ? { ...page, version } : page, readMs, Date.now() - protectionStarted, etag);
+    else json(res, 200, { ...page, version });
     return true;
   }
   if (req.method === 'GET' && url.pathname === '/api/catalog/version') {

@@ -25,9 +25,14 @@ import { warmStorageIdentity } from './lib/storage-identity.js';
 const socketPath = process.env.MOCHIMONO_LIBRARY_SOCKET;
 const handleFriendSignaling = socketPath ? null : (await import('./friend-signaling-server.js')).handleFriendSignaling;
 const quotaStarted = Date.now();
-await initializeQuota(DATA_DIR);
-const quotaElapsed = Date.now() - quotaStarted;
-if (quotaElapsed >= 5000) console.warn(`Library quota initialization: ${quotaElapsed} ms`);
+const quotaReady = initializeQuota(DATA_DIR).then(() => {
+  const elapsed = Date.now() - quotaStarted;
+  if (socketPath) console.info(`Library quota initialization: ${elapsed} ms`);
+}).catch(error => {
+  console.error('Library quota initialization failed:', error);
+  process.exit(1);
+});
+if (!socketPath) await quotaReady;
 const PORT = Number(process.env.PORT || 8642);
 const HOST = process.env.HOST || '127.0.0.1';
 const featureRoutes = [handleThumbnails, handleCollections, handleBackupPolicy, handleSourceScopeServer, handleCompressionServer, handleRepresentationPolicyServer, handleMetadata, handleIntegrity];
@@ -144,7 +149,7 @@ async function handleCoreApi(req, res, url) {
       storage = await statsDiskPending;
     } finally {
       const finished = Date.now();
-      if (finished - started >= 5000) console.warn(`Stats: catalog ${catalogReadAt - started} ms${cached ? ' (cached)' : ''}, statfs ${finished - catalogReadAt} ms`);
+      if (finished - started >= 1000) console.warn(`Stats: catalog ${catalogReadAt - started} ms${cached ? ' (cached)' : ''}, statfs ${finished - catalogReadAt} ms`);
     }
     if (res.destroyed) return;
     const quota = quotaStats();
@@ -240,6 +245,8 @@ async function handleCoreApi(req, res, url) {
     const hash = objectMatch[1];
     const started = Date.now();
     const timing = {};
+    const uploadId = req.headers['x-mochimono-upload-id'];
+    const trace = /^[a-f0-9-]{36}$/.test(uploadId || '');
     activeUploads++;
     try {
       const stored = await writeVerifiedObject({ root:DATA_DIR, hash, input:req, timing });
@@ -261,7 +268,7 @@ async function handleCoreApi(req, res, url) {
     } finally {
       activeUploads--;
       lastUploadAt = Date.now();
-      if (lastUploadAt - started >= 5000) {
+      if (trace || lastUploadAt - started >= 5000) {
         const { readyAt, verifiedAt, installedAt } = timing;
         const phases = [
           `prepare ${(readyAt || lastUploadAt) - started} ms`,
@@ -269,7 +276,7 @@ async function handleCoreApi(req, res, url) {
           verifiedAt && `durable install ${(installedAt || lastUploadAt) - verifiedAt} ms`,
           installedAt && `catalog/reply ${lastUploadAt - installedAt} ms`
         ].filter(Boolean).join(', ');
-        console.warn(`Object PUT (${Number(req.headers['content-length']) || 0} bytes): ${phases}${req.complete ? '' : ' (incomplete body)'}`);
+        console.warn(`Object PUT${trace ? ` ${uploadId}` : ''} (${Number(req.headers['content-length']) || 0} bytes): ${phases}${req.complete ? '' : ' (incomplete body)'}`);
       }
     }
   }
@@ -447,6 +454,12 @@ const server = http.createServer({ requestTimeout:30 * 60_000 }, async (req, res
     if (!socketPath && await handleServerAuth(req, res, url)) return;
     if (url.pathname.startsWith('/api/')) {
       if (!requireAuth(req, res)) return;
+      // Read the catalog and existing previews without waiting for the disk
+      // inventory. Writes and other work still wait for quota accounting.
+      const catalogRead = req.method === 'GET' && ['/api/catalog', '/api/catalog/version'].includes(url.pathname);
+      const previewRead = (req.method === 'GET' || req.method === 'HEAD') && /^\/api\/thumbs\/[a-f0-9]{64}$/.test(url.pathname);
+      if (!catalogRead && !previewRead) await quotaReady;
+      if (res.destroyed) return;
       for (const route of featureRoutes) if (await route(req, res, url) || res.headersSent) return;
       return await handleCoreApi(req, res, url);
     }
@@ -466,7 +479,7 @@ function listening() {
   if (socketPath) process.send('ready');
   else console.log(`Mochimono listening on http://${HOST}:${PORT}`);
   void warmStorageIdentity();
-  startServerThumbnailWorker(() => activeUploads > 0 || Date.now() - lastUploadAt < 2000);
+  void quotaReady.then(() => startServerThumbnailWorker(() => activeUploads > 0 || Date.now() - lastUploadAt < 2000));
 }
 if (socketPath) {
   process.on('disconnect', () => {

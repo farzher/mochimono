@@ -250,7 +250,14 @@ function folderGoals() {
   }
   const base = importId => roots.get(importId) || 'normal';
   const rules = (importId, path) => (nested.get(importId) || []).filter(rule => path.startsWith(`${rule.path}/`));
-  const level = ({importId,relativePath}) => rules(importId,relativePath).reduce((best,rule) => rank(rule.level) > rank(best) ? rule.level : best,base(importId));
+  const level = ({importId,relativePath}) => {
+    let best = base(importId);
+    const subfolders = nested.get(importId);
+    if (subfolders) for (const rule of subfolders) {
+      if (rank(rule.level) > rank(best) && relativePath.startsWith(`${rule.path}/`)) best = rule.level;
+    }
+    return best;
+  };
   return {base, nested, rules, level};
 }
 
@@ -388,22 +395,22 @@ function protectionView(state) {
     ? (evaluated.meets ? 'protected' : 'needs-backup') : state.protectionState };
 }
 
+const intentRows = `SELECT device_name AS deviceName,root_path AS rootPath,relative_path AS relativePath,
+    object_hash AS hash,size,import_id AS importId,updated_at AS publishedAt
+  FROM protection_intents intent
+  WHERE NOT EXISTS(SELECT 1 FROM ignored_hashes ignored WHERE ignored.hash=intent.object_hash)
+    AND NOT EXISTS(SELECT 1 FROM protection_trash trash WHERE trash.object_hash=intent.object_hash)`;
+const intentOrder = 'ORDER BY device_name,root_path,relative_path';
+
 function snapshotIntents(scope = '', params = []) {
-  return db.prepare(`
-    SELECT device_name AS deviceName,root_path AS rootPath,relative_path AS relativePath,
-           object_hash AS hash,size,import_id AS importId,updated_at AS publishedAt
-    FROM protection_intents intent
-    WHERE NOT EXISTS(SELECT 1 FROM ignored_hashes ignored WHERE ignored.hash=intent.object_hash)
-      AND NOT EXISTS(SELECT 1 FROM protection_trash trash WHERE trash.object_hash=intent.object_hash)${scope}
-    ${scope ? '' : 'ORDER BY device_name,root_path,relative_path'}
-  `).all(...params);
+  return db.prepare(`${intentRows}${scope} ${scope ? '' : intentOrder}`).all(...params);
 }
 
 function publishingDevices() {
   return new Set(db.prepare('SELECT device_name FROM protection_intent_publications WHERE complete=0').all().map(row => row.device_name));
 }
 
-function protectionSnapshot(simulated = false, readOnly = false, hashes = null, primary, goals) {
+function protectionSnapshot(simulated = false, readOnly = false, hashes = null, primary, goals, page) {
   const key = `${readOnly}:${simulated}`;
   if (snapshot && Date.now() - snapshot.at >= 10_000) snapshot = null;
   if (!hashes && snapshot?.key === key) return snapshot;
@@ -413,19 +420,28 @@ function protectionSnapshot(simulated = false, readOnly = false, hashes = null, 
 
   const scope = column => hashes ? ` AND ${column} IN (SELECT value FROM json_each(?))` : '';
   const params = hashes ? [JSON.stringify(hashes)] : [];
-  const objects = db.prepare(`SELECT hash,size,mime FROM objects WHERE state='active'${scope('hash')} ORDER BY hash`).all(...params);
-  const intents = snapshotIntents(hashes ? " AND intent.object_hash <> ''" + scope('intent.object_hash') : '', params);
+  const objects = page?.objects ?? db.prepare(`SELECT hash,size,mime FROM objects WHERE state='active'${scope('hash')} ORDER BY hash`).all(...params);
+  const intents = page ? [] : snapshotIntents(hashes ? " AND intent.object_hash <> ''" + scope('intent.object_hash') : '', params);
   const remoteOnly = new Set();
-  for (const row of db.prepare(`SELECT object_hash AS hash FROM object_lifecycle WHERE mode='remote-only'${scope('object_hash')}`).iterate(...params)) remoteOnly.add(row.hash);
-
   const levelsByHash = new Map();
   const overridden = new Set();
-  for (const row of db.prepare(`SELECT object_hash AS hash,level FROM object_protection WHERE 1=1${scope('object_hash')}`).iterate(...params)) {
-    overridden.add(row.hash);
-    levelsByHash.set(row.hash,row.level);
+  if (page) {
+    for (const row of objects) {
+      if (row.remoteOnly) remoteOnly.add(row.hash);
+      if (row.overrideLevel) {
+        overridden.add(row.hash);
+        levelsByHash.set(row.hash, row.overrideLevel);
+      } else if (page.levels.has(row.hash)) levelsByHash.set(row.hash, page.levels.get(row.hash));
+    }
+  } else {
+    for (const row of db.prepare(`SELECT object_hash AS hash FROM object_lifecycle WHERE mode='remote-only'${scope('object_hash')}`).iterate(...params)) remoteOnly.add(row.hash);
+    for (const row of db.prepare(`SELECT object_hash AS hash,level FROM object_protection WHERE 1=1${scope('object_hash')}`).iterate(...params)) {
+      overridden.add(row.hash);
+      levelsByHash.set(row.hash,row.level);
+    }
   }
 
-  const intentLevelByHash=new Map();
+  const intentLevelByHash=page?.levels ?? new Map();
   for(const intent of intents){
     if(!validHash(intent.hash))continue;
     const level=goals.level(intent);
@@ -446,10 +462,10 @@ function protectionSnapshot(simulated = false, readOnly = false, hashes = null, 
       if (!intentLevelByHash.has(row.hash) && !overridden.has(row.hash)) levelsByHash.set(row.hash, row.level);
     }
   }
-  for(const [hash,level] of intentLevelByHash)if(!overridden.has(hash))levelsByHash.set(hash,level);
+  if (!page) for(const [hash,level] of intentLevelByHash)if(!overridden.has(hash))levelsByHash.set(hash,level);
 
   const copiesByHash=new Map();
-  const placements=new Map();
+  const placements=page?.placements ?? new Map();
   const getPlacement=id=>{ if(!placements.has(id))placements.set(id,placementFor(id));return placements.get(id); };
   const addCopy=(hash,copy)=>{
     let copies=copiesByHash.get(hash);
@@ -462,9 +478,11 @@ function protectionSnapshot(simulated = false, readOnly = false, hashes = null, 
   };
   if (simulated) primary = previewPlacement(primary);
   placements.set('primary', primary);
-  for (const row of db.prepare(`SELECT o.hash, i.verified_at AS verifiedAt
+  const originals = page ? objects : db.prepare(`SELECT o.hash, i.verified_at AS verifiedAt
     FROM objects o LEFT JOIN object_integrity i ON i.hash=o.hash
-    WHERE o.state='active' AND (i.status IS NULL OR i.status='healthy')${scope('o.hash')}`).iterate(...params)) {
+    WHERE o.state='active' AND (i.status IS NULL OR i.status='healthy')${scope('o.hash')}`).iterate(...params);
+  for (const row of originals) {
+    if (page && row.integrityStatus && row.integrityStatus !== 'healthy') continue;
     let copies = copiesByHash.get(row.hash);
     if (!copies) copiesByHash.set(row.hash, copies = []);
     copies.push({ id:primary.id, kind:primary.kind, name:primary.name, reliability:primary.reliability,
@@ -496,7 +514,8 @@ function protectionSnapshot(simulated = false, readOnly = false, hashes = null, 
     remote:Boolean(row.remote),encrypted:Boolean(row.encrypted),verified:Boolean(row.verifiedAt),representation:'original'
   });
 
-  for(const row of db.prepare(`
+  // Compact copies are shown in detailed plans but never satisfy an Original goal.
+  if (!hashes) for(const row of db.prepare(`
     SELECT rp.original_hash AS hash,substr(rp.location_id,8) AS id,rp.verified_at AS verifiedAt,d.name,
            sl.kind,sl.device_name AS deviceName,sl.site,sl.reliability,sl.remote,sl.encrypted
     FROM representation_presence rp
@@ -514,7 +533,7 @@ function protectionSnapshot(simulated = false, readOnly = false, hashes = null, 
     representation:'compact',reducedFidelity:true
   });
 
-  const references=new Map();
+  const references=page?.references ?? new Map();
   for(const intent of intents){
     if(!validHash(intent.hash))continue;
     if(!references.has(intent.hash))references.set(intent.hash,new Set());
@@ -524,12 +543,14 @@ function protectionSnapshot(simulated = false, readOnly = false, hashes = null, 
   const states=new Map();
   for(const object of objects){
     const level=levelsByHash.get(object.hash)||'normal';
-    const evaluated=evaluate(level,copiesByHash.get(object.hash)||[],[...(references.get(object.hash)||[])]);
+    const target={ ...TARGETS[level], referencePlaces:[...(references.get(object.hash)||[])] };
+    const evaluated=evaluateBackup(target,copiesByHash.get(object.hash)||[],Boolean(hashes));
+    const meets=hashes ? evaluated : evaluated.meets;
     const lifecycle=references.has(object.hash)?'current':remoteOnly.has(object.hash)?'remote-only':'unlinked';
     states.set(object.hash,{
       hash:object.hash, lifecycle,
-      protectionState:lifecycle==='current'?(evaluated.meets?'protected':'needs-backup'):lifecycle,
-      level, meets:evaluated.meets,
+      protectionState:lifecycle==='current'?(meets?'protected':'needs-backup'):lifecycle,
+      level, meets,
       ...(hashes ? {} : { status:evaluated.status, missing:evaluated.missing })
     });
   }
@@ -550,22 +571,43 @@ async function buildProtectionSummary() {
   const primary = primaryLocation();
   const revision = protectionRevision;
   const goals = folderGoals();
-  const intents = snapshotIntents();
-  const current = new Set();
+  const intents = [];
+  const references = new Map();
+  const placements = new Map();
+  const placeLists = new Map();
   const levelsByHash = new Map();
-  for (const intent of intents) {
-    if (!validHash(intent.hash)) continue;
-    current.add(intent.hash);
-    const level = goals.level(intent);
-    const previous = levelsByHash.get(intent.hash);
-    if (!previous || rank(level) > rank(previous)) levelsByHash.set(intent.hash, level);
-  }
-  for (const row of db.prepare('SELECT object_hash AS hash,level FROM object_protection').iterate()) {
-    if (current.has(row.hash)) levelsByHash.set(row.hash, row.level);
+  const readFirst = db.prepare(`${intentRows} ${intentOrder} LIMIT 1000`);
+  const readMore = db.prepare(`${intentRows}
+    AND (device_name,root_path,relative_path) > (?,?,?) ${intentOrder} LIMIT 1000`);
+  let cursor;
+  for (;;) {
+    await yieldToRequests();
+    const batch = cursor ? readMore.all(cursor.deviceName, cursor.rootPath, cursor.relativePath) : readFirst.all();
+    for (const intent of batch) {
+      intents.push(intent);
+      if (!validHash(intent.hash)) continue;
+      const level = goals.level(intent);
+      const previous = levelsByHash.get(intent.hash);
+      if (!previous || rank(level) > rank(previous)) levelsByHash.set(intent.hash, level);
+      const id = `source:${intent.deviceName}`;
+      if (!placements.has(id)) placements.set(id, placementFor(id));
+      const placement = placements.get(id);
+      const place = placement.failureDomain ? placement.place || '' : '';
+      const places = references.get(intent.hash);
+      if (!places) {
+        if (!placeLists.has(place)) placeLists.set(place, [place]);
+        references.set(intent.hash, placeLists.get(place));
+      } else if (!places.includes(place)) references.set(intent.hash, [...places, place]);
+    }
+    if (batch.length < 1000) break;
+    cursor = batch.at(-1);
   }
   const preparedAt = Date.now();
-  const readObjects = db.prepare(`SELECT o.hash,o.size,l.object_hash IS NOT NULL AS remoteOnly
+  const readObjects = db.prepare(`SELECT o.hash,o.size,l.object_hash IS NOT NULL AS remoteOnly,
+      p.level AS overrideLevel,i.verified_at AS verifiedAt,i.status AS integrityStatus
     FROM objects o LEFT JOIN object_lifecycle l ON l.object_hash=o.hash
+    LEFT JOIN object_protection p ON p.object_hash=o.hash
+    LEFT JOIN object_integrity i ON i.hash=o.hash
     WHERE o.state='active' AND o.hash > ? ORDER BY o.hash LIMIT 1000`);
   const remote = [];
   const states = new Map();
@@ -577,12 +619,13 @@ async function buildProtectionSummary() {
     const objects = readObjects.all(after);
     const wanted = [];
     for (const row of objects) {
-      if (current.has(row.hash)) wanted.push(row.hash);
-      else if (row.remoteOnly) { remote.push(row); wanted.push(row.hash); }
+      if (references.has(row.hash)) wanted.push(row);
+      else if (row.remoteOnly) { remote.push({ hash:row.hash, size:row.size }); wanted.push(row); }
       else { unlinkedFiles++; unlinkedBytes += row.size; }
     }
     if (wanted.length) {
-      const page = protectionSnapshot(devPreview, true, wanted, primary, goals);
+      const page = protectionSnapshot(devPreview, true, wanted.map(row => row.hash), primary, goals,
+        { objects:wanted, levels:levelsByHash, references, placements });
       for (const [hash,state] of page.states) {
         states.set(hash, state.meets);
         levelsByHash.set(hash, state.level);
@@ -592,33 +635,66 @@ async function buildProtectionSummary() {
     after = objects.at(-1).hash;
   }
   const evaluatedAt = Date.now();
+  // Retain explicit goals even for pending intents pointing at inactive objects.
+  for (const row of db.prepare(`SELECT p.object_hash AS hash,p.level FROM object_protection p
+    JOIN objects o ON o.hash=p.object_hash WHERE o.state!='active'`).iterate()) {
+    if (references.has(row.hash)) levelsByHash.set(row.hash, row.level);
+  }
   const levels=Object.fromEntries(LEVELS.map(level=>[level,{files:0,bytes:0,needsProtection:0,protectedFiles:0}]));
   const imports=new Map();
   const sources=new Map();
   const desired=new Map();
   const levelFor = intent => levelsByHash.get(intent.hash) || goals.level(intent);
-  for(const intent of intents){
-    const key=validHash(intent.hash)?intent.hash:`${intent.deviceName}\0${intent.rootPath}\0${intent.relativePath}`;
-    const previous=desired.get(key);
-    if(!previous||rank(levelFor(intent))>rank(levelFor(previous)))desired.set(key,intent);
-    const importKey=Number(intent.importId)||0;
-    let group=imports.get(importKey);
-    if(!group)imports.set(importKey,group={importId:importKey,files:0,protectedFiles:0,needsProtection:0,pendingFiles:0,preparingFiles:0});
+  const importSeen = new Map();
+  // Folder coverage counts paths; library and import totals count distinct content.
+  const countIntent = (group, hash) => {
+    group.files++;
+    if (!hash) group.preparingFiles++;
+    else if (states.get(hash)) group.protectedFiles++;
+    else {
+      group.needsProtection++;
+      if (!states.has(hash)) group.pendingFiles++;
+    }
+  };
+  for (let index = 0; index < intents.length; index++) {
+    if (index % 1000 === 0) await yieldToRequests();
+    const intent = intents[index];
+    const hash = references.has(intent.hash) ? intent.hash : '';
     const sourceKey=`${intent.deviceName}\0${intent.rootPath}`;
-    if(!sources.has(sourceKey))sources.set(sourceKey,{deviceName:intent.deviceName,rootPath:intent.rootPath,importId:intent.importId,files:0,protectedFiles:0,needsProtection:0,pendingFiles:0,preparingFiles:0,oneCopyFiles:0,oneCopyProtectedFiles:0,publishedAt:intent.publishedAt});
+    const key=hash || `${sourceKey}\0${intent.relativePath}`;
+    if (!desired.has(key)) desired.set(key, intent);
+    const importId=Number(intent.importId)||0;
+    let group=imports.get(importId);
+    let seen=importSeen.get(importId);
+    if (!group) {
+      imports.set(importId,group={importId,files:0,protectedFiles:0,needsProtection:0,pendingFiles:0,preparingFiles:0});
+      importSeen.set(importId,seen=new Set());
+    }
+    if (!seen.has(key)) { seen.add(key); countIntent(group, hash); }
+    let source=sources.get(sourceKey);
+    if (!source) sources.set(sourceKey,source={deviceName:intent.deviceName,rootPath:intent.rootPath,importId:intent.importId,
+      files:0,protectedFiles:0,needsProtection:0,pendingFiles:0,preparingFiles:0,oneCopyFiles:0,oneCopyProtectedFiles:0,publishedAt:intent.publishedAt});
+    countIntent(source, hash);
+    if (intent.publishedAt < source.publishedAt) source.publishedAt = intent.publishedAt;
+    if (levelFor(intent) === 'disposable') {
+      source.oneCopyFiles++;
+      if (states.get(hash)) source.oneCopyProtectedFiles++;
+    }
   }
 
   let protectedFiles=0,protectedBytes=0,needsProtection=0,needsBytes=0,pendingFiles=0,preparingFiles=0,storedFiles=0,totalBytes=0;
-  for(const item of desired.values()){
+  let aggregated = 0;
+  for(const [hash,item] of desired){
+    if (aggregated++ % 1000 === 0) await yieldToRequests();
     const size=Math.max(0,Number(item.size)||0);
     const bucket=levels[levelFor(item)]||levels.normal;
     bucket.files++;bucket.bytes+=size;totalBytes+=size;
     let state='preparing';
-    if(validHash(item.hash)){
-      if(!states.has(item.hash)){state='pending';pendingFiles++;}
+    if(hash === item.hash){
+      if(!states.has(hash)){state='pending';pendingFiles++;}
       else{
         storedFiles++;
-        state=states.get(item.hash)?'protected':'needs-backup';
+        state=states.get(hash)?'protected':'needs-backup';
       }
     }else preparingFiles++;
 
@@ -627,46 +703,9 @@ async function buildProtectionSummary() {
 
   }
 
-  const importSeen=new Map();
-  for(const intent of intents){
-    const importId=Number(intent.importId)||0;
-    const hash=validHash(intent.hash)?intent.hash:'';
-    const key=hash||`${intent.deviceName}\0${intent.rootPath}\0${intent.relativePath}`;
-    let seen=importSeen.get(importId);
-    if(!seen)importSeen.set(importId,seen=new Set());
-    if(seen.has(key))continue;
-    seen.add(key);
-    const group=imports.get(importId);
-    if(!group)continue;
-    group.files++;
-    if(!hash){group.preparingFiles++;continue;}
-    if(!states.has(hash)){group.needsProtection++;group.pendingFiles++;continue;}
-    if(states.get(hash))group.protectedFiles++;
-    else group.needsProtection++;
-  }
-
-  // Folder coverage counts file paths, like the local folder card. The
-  // dashboard totals above still count each distinct piece of content once.
-  for(const intent of intents){
-    const hash=validHash(intent.hash)?intent.hash:'';
-    const sourceKey=`${intent.deviceName}\0${intent.rootPath}`;
-    const group=sources.get(sourceKey);
-    if(!group)continue;
-    group.files++;
-    if (intent.publishedAt < group.publishedAt) group.publishedAt = intent.publishedAt;
-    const oneCopy = (hash ? levelsByHash.get(hash) : goals.level(intent)) === 'disposable';
-    if (oneCopy) group.oneCopyFiles++;
-    if(!hash){group.preparingFiles++;continue;}
-    if(!states.has(hash)){group.needsProtection++;group.pendingFiles++;continue;}
-    if(states.get(hash)){
-      group.protectedFiles++;
-      if (oneCopy) group.oneCopyProtectedFiles++;
-    }
-    else group.needsProtection++;
-  }
-
   let remoteOnlyNeedsProtection = 0;
   for(const object of remote){
+    if (aggregated++ % 1000 === 0) await yieldToRequests();
     const size=Number(object.size)||0;
     const level=levelsByHash.get(object.hash)||'normal';
     const bucket=levels[level]||levels.normal;
@@ -678,9 +717,9 @@ async function buildProtectionSummary() {
     }
   }
   const trash=Number(db.prepare('SELECT COUNT(*) AS count FROM protection_trash').get().count)||0;
-  const ignoredSourceFiles=Number(db.prepare(`SELECT COUNT(DISTINCT object_hash) AS files FROM protection_intents intent
-    WHERE EXISTS(SELECT 1 FROM ignored_hashes ignored WHERE ignored.hash=intent.object_hash)
-      OR EXISTS(SELECT 1 FROM protection_trash trash WHERE trash.object_hash=intent.object_hash)`).get().files)||0;
+  const ignoredSourceFiles=Number(db.prepare(`SELECT COUNT(*) AS files
+    FROM (SELECT hash FROM ignored_hashes UNION SELECT object_hash FROM protection_trash) excluded
+    WHERE EXISTS(SELECT 1 FROM protection_intents intent WHERE intent.object_hash <> '' AND intent.object_hash=excluded.hash)`).get().files)||0;
   const publishing = publishingDevices();
   const summary={
     files:desired.size+remote.length,currentFiles:desired.size,bytes:totalBytes,storedFiles,protectedFiles,protectedBytes,
@@ -691,7 +730,7 @@ async function buildProtectionSummary() {
     levels,imports:[...imports.values()].filter(item=>item.importId||item.files),sources:[...sources.values()].map(source => ({...source,publishing:publishing.has(source.deviceName)})),trash,generatedAt:now()
   };
   const finished = Date.now();
-  if (finished - started >= 5000) console.warn(`Protection summary (${intents.length} intents, ${states.size} evaluated objects): prepare ${preparedAt - started} ms, scan/evaluate ${evaluatedAt - preparedAt} ms, aggregate ${finished - evaluatedAt} ms`);
+  if (finished - started >= 1000) console.warn(`Protection summary (${intents.length} intents, ${states.size} evaluated objects): prepare ${preparedAt - started} ms, scan/evaluate ${evaluatedAt - preparedAt} ms, aggregate ${finished - evaluatedAt} ms`);
   if (revision === protectionRevision) summaryCache = { value:summary, at:finished };
   return summary;
 }

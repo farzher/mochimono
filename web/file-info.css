@@ -47,9 +47,9 @@ html[data-exact-folder]:not([data-exact-folder=""]) #files>.empty{min-height:100
 .file-card > .file-backup-badge{visibility:hidden}
 .file-card:is(:hover,:focus-visible,:has(+ .grid-source-shortcut:not([hidden]):is(:hover,:focus-visible))) > .file-backup-badge{visibility:visible}
 .file-card:has(> .file-backup-badge) + .grid-source-shortcut{--backup-offset:26px}
-.file-card:has(> .file-backup-badge:is(.protected,.needs-backup)) + .grid-source-shortcut{--backup-offset:14px}
+.file-card:has(> .file-backup-badge:is(.protected,.needs-backup,.backing-up)) + .grid-source-shortcut{--backup-offset:14px}
 .file-card:has(+ :where(.grid-source-shortcut:not([hidden]))) > .file-backup-badge{top:4px;right:4px;width:22px;height:22px;border-radius:4px}
-.file-card > .file-backup-badge:is(.protected,.needs-backup){top:4px;right:4px;width:10px;height:22px}
+.file-card > .file-backup-badge:is(.protected,.needs-backup,.backing-up){top:4px;right:4px;width:10px;height:22px}
 .grid-source-shortcut[hidden]{display:none}
 .grid-source-shortcut:hover,.grid-source-shortcut:focus-visible{background:#242226;color:#fff}
 .grid-source-shortcut:focus-visible{outline:1px solid #fff;outline-offset:-2px}

@@ -14,7 +14,6 @@ function layoutItems(geometry, groupIds, config) {
   const ratios = new Float32Array(count);
   const years = dateGrouped ? new Int32Array(count) : null;
   const months = dateGrouped ? new Uint8Array(count) : null;
-  const days = dateGrouped ? new Uint8Array(count) : null;
   let missingMediaDimensions = 0;
   for (let index = 0; index < count; index++) {
     const ratio = geometry[index * 2];
@@ -25,7 +24,6 @@ function layoutItems(geometry, groupIds, config) {
     const date = new Date(ms);
     years[index] = date.getFullYear();
     months[index] = date.getMonth();
-    days[index] = date.getDate();
   }
   const MAX_ROW_HEIGHT = target * 1.28;
   const LAST_ROW_FILL_MAX = target * 1.16;
@@ -43,10 +41,8 @@ function layoutItems(geometry, groupIds, config) {
   const itemX = new Float32Array(count);
   const itemW = new Float32Array(count);
   const headers = [];
-  const dayStarts = [];
   let y = dateGrouped ? 0 : FLAT_TOP;
   let previousYear = null;
-  let previousDayKey = '';
 
   function ratioSum(start, end) {
     let sum = 0;
@@ -82,14 +78,6 @@ function layoutItems(geometry, groupIds, config) {
       itemRows[index] = row;
       itemX[index] = x;
       itemW[index] = itemWidth;
-
-      if (dateGrouped && years[index]) {
-        const key = `${years[index]}-${months[index] + 1}-${days[index]}`;
-        if (key !== previousDayKey) {
-          dayStarts.push({ index, row, x, top:y, year:years[index], month:months[index], day:days[index] });
-          previousDayKey = key;
-        }
-      }
       x += itemWidth + gap;
     }
     y += safeHeight + gap;
@@ -173,7 +161,6 @@ function layoutItems(geometry, groupIds, config) {
     itemX,
     itemW,
     headers,
-    dayStarts,
     missingMediaDimensions,
     buildMs:performance.now() - started
   };
@@ -207,7 +194,6 @@ self.onmessage = event => {
       itemX:geometry.itemX,
       itemW:geometry.itemW,
       headers:geometry.headers,
-      dayStarts:geometry.dayStarts,
       missingMediaDimensions:geometry.missingMediaDimensions,
       buildMs:geometry.buildMs
     }, transfer);

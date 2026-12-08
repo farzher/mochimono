@@ -387,7 +387,7 @@ function backupBadgeMarkup(file, showLabel = false) {
     protected:['','Backed up'],
     'one-copy':['1','One copy · no redundancy'],
     'not-backed-up':['—','Not backed up'],
-    'backing-up':['↻','Backing up'],
+    'backing-up':['','Backing up'],
     'needs-backup':['','Needs backup'],
     'remote-only':['☁','Stored without a source'],
     unlinked:['?','Needs review']
@@ -837,11 +837,12 @@ const browsePage = query => catalogRequest(`/api/catalog?browse=1&${query}`);
 const readCatalogVersion = () => catalogRequest(CLIENT ? '/api/catalog/version' : '/api/catalog/version?browse=1', 10_000);
 
 async function fetchCatalog(start) {
-  // The Agent already loads local sources through the paged local index.
-  const importsPromise = catalogRequest('/api/imports').catch(error => {
+  const readImports = () => catalogRequest('/api/imports').catch(error => {
     console.warn('Could not load sources.', error);
     return { imports };
   });
+  // Don't run the hosted source aggregation against the first preview requests.
+  const importsPromise = CLIENT ? readImports() : null;
   const files = [];
   let after = '';
   do {
@@ -854,7 +855,7 @@ async function fetchCatalog(start) {
   } while (after);
   // Keep the starting revision. If the catalog changed while paging, a later
   // refresh can reconcile it without immediately paging the same library again.
-  const sources = await importsPromise;
+  const sources = await (importsPromise || readImports());
   return { version:String(start.version || ''), imports:sources.imports || [], files };
 }
 
@@ -883,15 +884,16 @@ function syncCatalog(force = false) {
 }
 
 async function refreshCatalog(force) {
-  if (!CLIENT && !catalog.length) {
-    const first = await browsePage('first=1&limit=160');
-    if (first.files.length && !catalog.length) {
-      installSnapshot({ files:first.files, imports });
-      finishBoot();
-      await new Promise(resolve => setTimeout(resolve, 0));
-    }
-  }
-  const remote = await readCatalogVersion();
+  let remote;
+  if (!CLIENT && !catalogVersion) {
+    const first = remote = await browsePage('first=1&limit=160');
+    login.hidden = true;
+    app.hidden = false;
+    logout.hidden = false;
+    if (!catalog.length) installSnapshot({ files:first.files, imports });
+    finishBoot();
+    await new Promise(resolve => setTimeout(resolve, 0));
+  } else remote = await readCatalogVersion();
   if (!force && catalogVersion && catalogVersion === String(remote.version || '')) return false;
   const fresh = await fetchCatalog(remote);
   if (CLIENT) {
@@ -1468,17 +1470,10 @@ async function boot() {
   catalogError?.remove();
   catalogError = null;
   try {
-    await catalogRequest('/api/health', 35_000);
-    if (generation !== bootGeneration) return;
-    login.hidden = true;
-    app.hidden = false;
-    logout.hidden = false;
-    void loadStats();
-
-    if (!catalog.length) filesElement.innerHTML = '<div class="empty" role="status">Loading…</div>';
     await syncCatalog(false);
     if (generation !== bootGeneration) return;
     finishBoot();
+    void loadStats();
     loadDrives().catch(() => {});
   } catch (error) {
     if (error.unauthorized) {

@@ -27,7 +27,8 @@ const handleFriendSignaling = process.env.MOCHIMONO_FRIEND_SIGNALING === '1'
 const unsafe = req => !['GET', 'HEAD', 'OPTIONS'].includes(req.method);
 const body = req => readJson(req, 8192);
 const hopHeaders = ['connection','keep-alive','proxy-connection','proxy-authenticate','proxy-authorization','upgrade','trailer','transfer-encoding','te'];
-const watchLatency = new Set(['/api/health', '/api/objects/check', '/api/stats', '/api/sources', '/api/catalog',
+const watchLatency = new Set(['/api/health', '/api/objects/check', '/api/stats', '/api/sources', '/api/imports',
+  '/api/catalog', '/api/catalog/version', '/api/thumbs/check', '/api/thumbs/:hash',
   '/api/protection/summary', '/api/protection/storage-map', '/api/protection/plan']);
 function endToEnd(headers) {
   const copy = { ...headers };
@@ -35,11 +36,13 @@ function endToEnd(headers) {
   return copy;
 }
 
-function proxy(req, res, url, worker, confirmedPurge, timing) {
+function proxy(req, res, url, worker, confirmedPurge, timing, privateRevalidation) {
   const headers = endToEnd(req.headers);
   // Preserve message framing independently of Connection's hop-by-hop list.
   if (req.headers['content-length'] !== undefined) headers['content-length'] = req.headers['content-length'];
-  for (const name of ['cookie','expect','x-mochimono-delete-password','if-none-match','if-modified-since','if-range']) delete headers[name];
+  for (const name of ['cookie','expect','x-mochimono-delete-password','if-modified-since','if-range']) delete headers[name];
+  if (!privateRevalidation) delete headers['if-none-match'];
+  if (!timing?.uploadId) delete headers['x-mochimono-upload-id'];
   headers.host = 'localhost';
   headers.authorization = `Bearer ${worker.token}`;
   if (confirmedPurge) headers['x-mochimono-delete-password'] = worker.token;
@@ -53,8 +56,18 @@ function proxy(req, res, url, worker, confirmedPurge, timing) {
     if (response.statusCode >= 500 && !res.destroyed) logFailure(`worker returned HTTP ${response.statusCode}`);
     const reply = endToEnd(response.headers);
     delete reply['set-cookie'];
-    delete reply.etag;
-    reply['cache-control'] = 'no-store';
+    if (privateRevalidation && reply.etag && [200, 304].includes(response.statusCode)) {
+      // Never reuse a private response without rechecking the current session.
+      reply['cache-control'] = 'private, no-cache';
+      reply.vary = 'Cookie';
+    } else {
+      delete reply.etag;
+      reply['cache-control'] = 'no-store';
+    }
+    if (timing) {
+      reply['server-timing'] = [`acquire;dur=${timing.acquiredAt - timing.receivedAt}`,
+        `upstream;dur=${timing.headersAt - timing.acquiredAt}`, reply['server-timing']].filter(Boolean).join(', ');
+    }
     reply['content-security-policy'] = "sandbox; default-src 'none'; frame-ancestors 'none'";
     res.writeHead(response.statusCode, reply);
     response.on('error', error => {
@@ -141,20 +154,29 @@ const server = http.createServer({ headersTimeout:15_000, requestTimeout:30 * 60
       const read = req.method === 'GET' || req.method === 'HEAD';
       const events = read && path === '/api/thumbs/events';
       const media = read && /^\/api\/(?:(?:thumbs|objects)\/[a-f0-9]{64}|renditions\/[a-f0-9]{64}\/file)$/.test(path);
-      const timedPath = req.method === 'PUT' && /^\/api\/objects\/[a-f0-9]{64}$/.test(path) ? '/api/objects/:hash' : path;
-      const timing = watchLatency.has(path) || timedPath !== path ? { receivedAt:Date.now() } : null;
+      const thumb = read && /^\/api\/thumbs\/[a-f0-9]{64}$/.test(path);
+      const firstPage = req.method === 'GET' && path === '/api/catalog' && url.searchParams.get('browse') === '1' && url.searchParams.get('first') === '1';
+      const privateRevalidation = account.kind === 'browser' && (firstPage || (thumb && Boolean(url.searchParams.get('rev'))));
+      const objectPut = req.method === 'PUT' && /^\/api\/objects\/[a-f0-9]{64}$/.test(path);
+      const timedPath = thumb ? '/api/thumbs/:hash' : objectPut ? '/api/objects/:hash' : path;
+      const uploadId = req.headers['x-mochimono-upload-id'];
+      const timing = watchLatency.has(timedPath) || objectPut ? { receivedAt:Date.now() } : null;
+      if (objectPut && account.kind === 'device' && /^[a-f0-9-]{36}$/.test(uploadId || '')) {
+        timing.uploadId = uploadId;
+        console.info(`Library PUT ${timing.uploadId}: start`);
+      }
       if (timing) res.once('close', () => {
         const finished = Date.now();
         const elapsed = finished - timing.receivedAt;
-        if (elapsed < 5000) return;
+        if (elapsed < 5000 && !timing.uploadId) return;
         const acquire = (timing.acquiredAt || finished) - timing.receivedAt;
         const upstream = timing.acquiredAt ? `, upstream headers ${timing.headersAt ? timing.headersAt - timing.acquiredAt + ' ms' : 'not received'}` : '';
-        console.warn(`Library ${req.method} ${timedPath}: ${res.writableFinished ? `HTTP ${res.statusCode}` : 'client disconnected'} after ${elapsed} ms (acquire ${acquire} ms${upstream})`);
+        console.warn(`Library ${req.method} ${timing.uploadId || timedPath}: ${res.writableFinished ? `HTTP ${res.statusCode}` : 'client disconnected'} after ${elapsed} ms (acquire ${acquire} ms${upstream})`);
       });
       const worker = await libraries.acquire(() => accounts.assertCurrent(account), { events, media });
       if (timing) timing.acquiredAt = Date.now();
       if (res.destroyed) { worker.release(); return; }
-      try { proxy(req, res, url, worker, purge, timing); }
+      try { proxy(req, res, url, worker, purge, timing, privateRevalidation); }
       catch (error) { worker.release(); throw error; }
       return;
     }

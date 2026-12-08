@@ -27,7 +27,7 @@ box.hidden = true;
 document.body.append(box);
 
 const currentView = () => document.querySelector('#views [data-view].active')?.dataset.view || 'grid';
-const blockedStart = target => Boolean(target.closest('[data-select-period],.day-group-control,a,input,select,textarea,[contenteditable="true"]'));
+const blockedStart = target => Boolean(target.closest('[data-select-period],a,input,select,textarea,[contenteditable="true"]'));
 
 function rectFor(startX, startY, endX, endY) {
   const left = Math.min(startX, endX);
