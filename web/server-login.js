@@ -8,6 +8,13 @@ if (!document.documentElement.classList.contains('client-library')) {
   session.onmessage = () => location.reload();
   addEventListener('pageshow', event => { if (event.persisted) location.reload(); });
 
+  fetch('/api/auth/session', { signal:AbortSignal.timeout(10_000) })
+    .then(response => response.ok ? response.json() : null)
+    .then(account => {
+      if (account?.username) document.querySelector('#account-name').textContent = `Logged in as ${account.username}`;
+    })
+    .catch(() => {});
+
   form.addEventListener('submit', async event => {
     event.preventDefault();
     if (submit.disabled) return;

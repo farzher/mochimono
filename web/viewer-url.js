@@ -2,6 +2,8 @@ const viewer = document.querySelector('#viewer');
 const openLink = document.querySelector('#viewer-open');
 const closeButton = document.querySelector('#viewer-close');
 const VIEWER_STATE = 'mochimonoViewer';
+const CLIENT = document.documentElement.classList.contains('client-library');
+let restoreRequest;
 
 if ('scrollRestoration' in history) history.scrollRestoration = 'manual';
 
@@ -71,14 +73,16 @@ export function closeViewerForNavigation() {
   window.mochimonoCloseViewer?.({ reveal:false });
 }
 
-async function directFile(hash) {
-  const response = await fetch(`/api/files/${encodeURIComponent(hash)}/details`, { signal:AbortSignal.timeout(12_000) });
+async function directFile(hash, signal) {
+  const path = CLIENT ? `/api/files/${encodeURIComponent(hash)}/details` : `/api/browse/file/${encodeURIComponent(hash)}`;
+  const response = await fetch(path, { signal:signal ? AbortSignal.any([signal, AbortSignal.timeout(12_000)]) : AbortSignal.timeout(12_000) });
   if (!response.ok) {
     const error = new Error(`Could not restore file: ${response.status}`);
     error.status = response.status;
     throw error;
   }
   const details = await response.json();
+  if (!CLIENT) return details;
   const source = details.sources?.[0] || {};
   return {
     ...details.object,
@@ -111,6 +115,8 @@ function waitForCatalogFile(hash) {
 }
 
 async function restoreViewer() {
+  restoreRequest?.abort();
+  const controller = CLIENT ? null : (restoreRequest = new AbortController());
   const hash = fileParam();
   if (!hash) {
     finishRestore();
@@ -126,11 +132,12 @@ async function restoreViewer() {
   }
 
   try {
-    const fallback = await directFile(hash);
-    if (fileParam() !== hash) return;
+    const fallback = await directFile(hash, controller?.signal);
+    if (controller?.signal.aborted || fileParam() !== hash) return;
     if (!window.mochimonoOpenViewer?.(hash, fallback)) throw new Error('Viewer is unavailable');
   } catch (error) {
-    if (await waitForCatalogFile(hash)) {
+    if (controller?.signal.aborted) return;
+    if (CLIENT && await waitForCatalogFile(hash)) {
       finishRestore();
       return;
     }
@@ -142,6 +149,7 @@ async function restoreViewer() {
 window.addEventListener('popstate', () => {
   const hash = fileParam();
   if (!hash) {
+    restoreRequest?.abort();
     finishRestore();
     if (!viewer.hidden) {
       const folder = new URL(location.href).searchParams.get('inFolder') || '';

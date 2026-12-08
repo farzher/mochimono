@@ -23,7 +23,7 @@
   <main class="shell">
     <header class="topbar">
       <div class="app-brand"><span class="mini" aria-hidden="true"></span><h1>Mochimono</h1></div>
-      <div class="top-actions"><div id="stats" class="storage-head" role="status" hidden></div><button id="logout" type="button" class="logout-button" hidden>Log out</button></div>
+      <div class="top-actions"><span id="account-name" class="account-name"></span><button id="logout" type="button" class="logout-button" hidden>Log out</button></div>
     </header>
     <p id="logout-error" class="auth-error" role="alert"></p>
 
@@ -87,11 +87,13 @@
           <div class="folder-cards" role="group" aria-label="Folders" hidden></div>
           <div class="browse-folder-status" hidden><span role="status"></span><button type="button" hidden>Retry</button></div>
         </nav>
+        <details id="hostedFolders" hidden><summary>Folders</summary><div></div></details>
         <div id="files" class="files grid"><div class="empty loading">Loading…</div></div>
         <div id="scroll-sentinel" style="height:1px" hidden></div>
+        <div id="browsePager" class="empty" hidden><span role="status"></span> <button type="button">Load more</button></div>
         <nav id="dateRail" class="date-rail" aria-label="Browse library" hidden></nav>
       </section>
-      <details class="protection"><summary>Protection</summary><div id="drives" class="drives"></div></details>
+      <details class="protection"><summary>Storage and protection</summary><button type="button" id="showStorage" hidden>Storage usage</button><div id="stats" class="storage-head" role="status" hidden></div><div id="drives" class="drives"></div></details>
     </div>
   </main>
 
@@ -134,7 +136,7 @@
   <script type="module" src="/provider-actions.js"></script>
   <script type="module" src="/gallery.js"></script>
   <script type="module" src="/viewer-url.js"></script>
-  <script type="module" src="/browser-ui.js"></script>
+  <script type="module" src="/hosted-ui.js"></script>
   <script type="module" src="/library-ui.js"></script>
   <script type="module" src="/context-ui.js"></script>
   <script type="module" src="/collections.js"></script>

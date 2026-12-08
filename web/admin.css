@@ -1,7 +1,10 @@
 :root { color-scheme: light dark; font: 1rem system-ui, sans-serif; }
 main { max-width: 44rem; margin: 2rem auto; padding: 0 1rem; }
 header, .actions { display: flex; gap: .75rem; align-items: center; }
-header { justify-content: space-between; }
+header { justify-content: space-between; flex-wrap: wrap; }
+#account-name { font-size: .875rem; overflow-wrap: anywhere; }
+#account-name:empty { display: none; }
+#logout { white-space: nowrap; }
 form { display: grid; gap: .75rem; border: 1px solid GrayText; border-radius: .5rem; padding: 1rem; margin: 0 0 1rem; }
 h2 { font-size: 1.1rem; margin: 0; }
 label { display: grid; gap: .3rem; }

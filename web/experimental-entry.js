@@ -48,7 +48,7 @@ function watchTagManager() {
   return true;
 }
 
-if (!watchTagManager()) {
+if (document.documentElement.classList.contains('client-library') && !watchTagManager()) {
   const observer = new MutationObserver(() => {
     if (!watchTagManager()) return;
     observer.disconnect();

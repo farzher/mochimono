@@ -1,4 +1,5 @@
 import { closeViewerForNavigation } from './viewer-url.js';
+import { openHostedFolder } from './hosted-folders.js';
 import { openLocalFolder } from './open-local-folder.js';
 import { timelineFields } from './local-date.js';
 import { ignoreTargetForTree } from './source-ignore.js';
@@ -47,7 +48,8 @@ function describeFolder(source, kind, browserId = '') {
   const treeRoot = sourceTreePath(rootPath, kind, source.sourceName || device);
   const separator = rootPath.includes('\\') ? '\\' : '/';
   const label = parent.length ? [rootPath.replace(/[\\/]+$/, ''), ...parent].filter(Boolean).join(separator) : rootPath;
-  return { kind, device, browserId, path:[treeRoot, ...parent].filter(Boolean).join('/'), label:label || parent.join('/') || source.sourceName || device };
+  return { kind, device, browserId, path:[treeRoot, ...parent].filter(Boolean).join('/'), label:label || parent.join('/') || source.sourceName || device,
+    ...(!CLIENT && { sourceName:source.sourceName, relativePath:parent.join('/') }) };
 }
 
 export function sourceFolders(hash, data, local) {
@@ -263,6 +265,7 @@ function renderTrail(folder, { ignored = false, indexedOnly = false } = {}) {
 }
 
 async function sync() {
+  if (!CLIENT) return;
   const key = folderParam();
   if (key === activeKey || !library()) return;
   const id = ++loadId;
@@ -327,6 +330,11 @@ async function sync() {
 
 export function browseFolder(folder, hash) {
   if (!library()) return;
+  if (!CLIENT) {
+    closeViewerForNavigation();
+    openHostedFolder(folder.sourceName, folder.relativePath);
+    return;
+  }
   const key = folderKey(folder);
   if (viewer.hidden && activeLocalPath && localPath(folder) === activeLocalPath) {
     void openLocalFolder(activeLocalPath);

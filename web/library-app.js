@@ -89,6 +89,8 @@ let viewerScrollY = 0;
 let viewerDirty = false;
 let viewerPreloads = [];
 let viewerImageLoad = null;
+let viewerRequests;
+export const viewerSignal = () => viewerRequests?.signal;
 let viewerCopyStatusTimer = 0;
 let viewerCopyPending = false;
 let scrubbing = false;
@@ -97,7 +99,13 @@ let lastScrubTarget = -1;
 let lastRailKey = '';
 let bootGeneration = 0;
 let catalogSync = null;
-let catalogError = null;
+const pager = $('#browsePager');
+let browseController, browseTask, browseTimer, browseParams, nextAfter;
+let hostedStarted = false;
+let hostedSources;
+let hostedTag = '';
+const savedSensitiveMode = !CLIENT && localStorage.getItem('mochimono-sensitive-media-mode');
+let hostedSensitive = ['show', 'blur'].includes(savedSensitiveMode) ? 'show' : 'hide';
 
 const fileDates = new Map();
 window.mochimonoFileDates = fileDates;
@@ -195,9 +203,12 @@ function preview(file) {
 
 function viewerMedia(file, rapid = false) {
   const url = objectUrl(file);
-  if (kind(file) === 'image') return `<img src="${thumbUrl(file)}" data-full-src="${url}" alt="${escapeHtml(file.filename)}">`;
+  if (kind(file) === 'image') {
+    const preview = CLIENT || file.previewReady ? ` src="${thumbUrl(file)}"` : '';
+    return `<img${preview} data-full-src="${url}" alt="${escapeHtml(file.filename)}">`;
+  }
   if (kind(file) === 'video') return rapid || !CLIENT
-    ? `<video controls playsinline poster="${thumbUrl(file)}"></video>`
+    ? `<video controls playsinline${CLIENT || file.previewReady ? ` poster="${thumbUrl(file)}"` : ''}></video>`
     : `<video src="${url}" controls autoplay playsinline></video>`;
   return `<div class="viewer-file-icon">${preview(file)}</div>`;
 }
@@ -273,6 +284,7 @@ function catalogFile(hash) {
 }
 
 function renderLibraryTotal() {
+  if (!CLIENT) return;
   const total = $('#libraryTotal');
   let photos = 0;
   for (const file of catalog) if (kind(file) === 'image') photos++;
@@ -290,10 +302,10 @@ function renderFileCount(count = filtered.length) {
     return;
   }
   element.textContent = sourceFolderStatus ? '' : `${Number(count).toLocaleString()} shown`;
-  element.title = 'Files in this view';
+  element.title = CLIENT ? 'Files in this view' : 'Files loaded in this view';
 }
 
-function timelineMs(file) { return sort === 'date-added' ? file.addedMs || file.dateMs || 0 : file.dateMs || 0; }
+function timelineMs(file) { return (CLIENT ? sort === 'date-added' : sort === 'date-desc') ? file.addedMs || file.dateMs || 0 : file.dateMs || 0; }
 const timelineDate = file => new Date(timelineMs(file));
 const fileDate = file => new Date(file.dateMs || 0);
 const shortDate = file => file.dateMs ? fileDate(file).toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' }) : 'Unknown date';
@@ -306,7 +318,9 @@ const dayLabel = file => timelineMs(file) ? timelineDate(file).toLocaleDateStrin
 function gridModel() {
   return {
     version:catalogVersion,
-    home:!exactFolderFiles && !sourcePath && !folderImportId && !importId && type === defaultFileType('grid') && !locationFilter &&
+    paged:!CLIENT,
+    more:!CLIENT && Boolean(nextAfter),
+    home:CLIENT && !exactFolderFiles && !sourcePath && !folderImportId && !importId && type === defaultFileType('grid') && !locationFilter &&
       !protectionFilter && !collectionHashes && sort === 'date-desc' && !$('#search').value.trim(),
     sort:exactFolderFiles && !['date-desc', 'date-added', 'size-desc', 'name-asc', 'random'].includes(sort) ? 'date-desc' : sort,
     exactFolder:exactFolderFiles ? document.documentElement.dataset.exactFolder : '',
@@ -590,6 +604,7 @@ function sortFiles(items) {
 
 function applyFilters(reset = true, preserve = false, keepHash = '') {
   if (resettingHome) return;
+  if (!CLIENT) return scheduleBrowse();
   const terms = queryTerms($('#search').value, $('#source').options);
   if (terms.length && !exactFolderFiles) ensureSearchIndex();
   const matchesFilters = file => matchesType(file) && matchesLocation(file) && matchesProtection(file) &&
@@ -748,7 +763,7 @@ function updateRailActive() {
 function renderRail() {
   if (view === 'grid') return;
   const rail = $('#dateRail');
-  rail.hidden = !filtered.length;
+  rail.hidden = !CLIENT || !filtered.length;
   document.documentElement.classList.toggle('library-scroll', !rail.hidden);
   if (rail.hidden) {
     lastRailKey = '';
@@ -825,32 +840,134 @@ async function loadStats() {
   }
 }
 
-async function catalogRequest(path, timeout = 35_000) {
-  for (let attempt = 0; ; attempt++) {
-    try {
-      return await request(path, { signal:AbortSignal.timeout(timeout) });
-    } catch (error) {
-      const transient = [502,503,504].includes(error.status) || error.name === 'TimeoutError' || error instanceof TypeError;
-      if (CLIENT || !transient || attempt === 2) throw error;
-      await new Promise(resolve => setTimeout(resolve, 1000 * (attempt + 1)));
-    }
-  }
+const catalogRequest = (path, timeout = 35_000) => request(path, { signal:AbortSignal.timeout(timeout) });
+
+function hostedQuery() {
+  const url = new URLSearchParams(location.search);
+  const params = new URLSearchParams({ type, sort, sensitive:hostedSensitive });
+  for (const [key, value] of Object.entries({
+    q:$('#search').value.trim(), origin:importId || url.get('origin'), where:locationFilter,
+    protection:protectionFilter, folder:url.get('source'), path:url.get('path'), tag:hostedTag,
+    collection:/^\d+$/.test(url.get('collection') || '') ? url.get('collection') : ''
+  })) if (value) params.set(key, value);
+  return params.toString();
 }
-const browsePage = query => catalogRequest(`/api/catalog?browse=1&${query}`);
-const readCatalogVersion = () => catalogRequest(CLIENT ? '/api/catalog/version' : '/api/catalog/version?browse=1', 10_000);
+
+function openHostedApp() {
+  login.hidden = true;
+  app.hidden = false;
+  logout.hidden = false;
+  finishBoot();
+}
+
+function loadBrowsePage(append = false) {
+  if (browseTask) return browseTask;
+  const controller = browseController;
+  const params = new URLSearchParams(browseParams);
+  if (append) params.set('after', nextAfter);
+  const button = pager.querySelector('button');
+  const status = pager.querySelector('span');
+  pager.hidden = false;
+  button.hidden = true;
+  status.textContent = 'Loading…';
+  let added = false;
+  browseTask = (async () => {
+    try {
+      const page = await request(`/api/browse?${params}`, { signal:AbortSignal.any([controller.signal, AbortSignal.timeout(35_000)]) });
+      if (controller.signal.aborted) return false;
+      nextAfter = page.nextAfter;
+      if (!append) {
+        catalog = [];
+        catalogIndex.clear();
+        fileDates.clear();
+      }
+      for (const row of page.files) {
+        if (catalogIndex.has(row.hash)) continue;
+        catalogIndex.set(row.hash, catalog.length);
+        catalog.push(normalizeFile(row));
+        added = true;
+      }
+      filtered = browseFiles = catalog;
+      filteredIndex = catalogIndex;
+      if (!append) renderOffset = 0;
+      renderEnd = Math.min(filtered.length, Math.max(renderOffset + PAGE, renderEnd));
+      if (view === 'list') renderFileCount();
+      openHostedApp();
+      renderFiles(append);
+      status.textContent = !added && nextAfter ? 'No matches in this page.' : '';
+      button.textContent = added || !nextAfter ? 'Load more' : 'Continue browsing';
+      button.hidden = !nextAfter;
+      pager.hidden = !nextAfter;
+      dispatchEvent(new CustomEvent('mochimono:browse-results'));
+      return added;
+    } catch (error) {
+      if (controller.signal.aborted) return false;
+      if (error.unauthorized) {
+        finishBoot();
+        document.documentElement.classList.remove('viewer-restore-pending');
+        login.hidden = false;
+        app.hidden = logout.hidden = true;
+        login.querySelector('input[name="username"]').focus();
+        return false;
+      }
+      openHostedApp();
+      status.textContent = append ? 'Couldn’t load the next page.' : 'Couldn’t load the library.';
+      button.textContent = 'Retry';
+      button.hidden = false;
+      console.warn(error);
+      return false;
+    } finally {
+      if (!controller.signal.aborted) {
+        browseTask = null;
+        updateViewerNav();
+      }
+    }
+  })();
+  return browseTask;
+}
+
+function startBrowse(force = false) {
+  const params = hostedQuery();
+  if (!force && browseParams === params && !browseController?.signal.aborted) return browseTask;
+  browseController?.abort();
+  browseController = new AbortController();
+  browseTask = null;
+  browseParams = params;
+  nextAfter = null;
+  catalog = filtered = browseFiles = [];
+  catalogIndex = filteredIndex = new Map();
+  renderOffset = renderEnd = 0;
+  updateViewerNav();
+  renderFiles();
+  if ($('#viewer').hidden) window.scrollTo({ top:0, behavior:'instant' });
+  return loadBrowsePage();
+}
+
+function scheduleBrowse() {
+  if (!hostedStarted) return;
+  if (browseParams !== hostedQuery()) browseController?.abort();
+  clearTimeout(browseTimer);
+  browseTimer = setTimeout(startBrowse, 0);
+}
+
+function readHostedSources() {
+  return hostedSources ||= catalogRequest('/api/browse/sources').then(data => {
+    imports = data.imports;
+    renderImports();
+    return imports;
+  }).catch(error => { hostedSources = null; throw error; });
+}
 
 async function fetchCatalog(start) {
   const readImports = () => catalogRequest('/api/imports').catch(error => {
     console.warn('Could not load sources.', error);
     return { imports };
   });
-  // Don't run the hosted source aggregation against the first preview requests.
-  const importsPromise = CLIENT ? readImports() : null;
+  const importsPromise = readImports();
   const files = [];
   let after = '';
   do {
-    const query = `limit=${CLIENT ? 5000 : 2500}&after=${encodeURIComponent(after)}`;
-    const page = CLIENT ? await catalogRequest(`/api/catalog?${query}`) : await browsePage(query);
+    const page = await catalogRequest(`/api/catalog?limit=5000&after=${encodeURIComponent(after)}`);
     files.push(...(page.files || []));
     const nextAfter = page.nextAfter || '';
     if (nextAfter && nextAfter <= after) throw new Error('The server did not advance the catalog page.');
@@ -858,68 +975,35 @@ async function fetchCatalog(start) {
   } while (after);
   // Keep the starting revision. If the catalog changed while paging, a later
   // refresh can reconcile it without immediately paging the same library again.
-  const sources = await (importsPromise || readImports());
+  const sources = await importsPromise;
   return { version:String(start.version || ''), imports:sources.imports || [], files };
 }
 
-function installSnapshot(snapshot, preserve = false) {
-  const anchor = preserve ? currentAnchor() : null;
-  const keepHash = anchor?.hash || (!$('#viewer').hidden ? selected?.hash : '');
-  const cached = snapshot.normalized === true;
-  const previous = catalog;
-  catalog = (snapshot.files || []).filter(file => !excludedLibraryPath(file)).map(raw => {
-    const old = previous[catalogIndex.get(raw.hash)];
-    const file = cached ? adoptCachedFile(raw) : normalizeFile(raw);
-    if (!old) return file;
-    if ((!file.width || !file.height) && old.width && old.height) Object.assign(file, { width:old.width, height:old.height });
-    return file;
-  });
-  imports = snapshot.imports || [];
-  catalogVersion = String(snapshot.version || '');
-  rebuildIndexes();
-  renderImports();
-  applyFilters(!preserve, preserve, keepHash);
-}
-
 function syncCatalog(force = false) {
+  if (!CLIENT) return startBrowse(force);
   catalogSync ||= refreshCatalog(force).finally(() => { catalogSync = null; });
   return catalogSync;
 }
 
 async function refreshCatalog(force) {
-  let remote;
-  if (!CLIENT && !catalogVersion) {
-    const first = remote = await browsePage('first=1&limit=160');
-    login.hidden = true;
-    app.hidden = false;
-    logout.hidden = false;
-    if (!catalog.length) installSnapshot({ files:first.files, imports });
-    finishBoot();
-    await new Promise(resolve => setTimeout(resolve, 0));
-  } else remote = await readCatalogVersion();
+  const remote = await catalogRequest('/api/catalog/version', 10_000);
   if (!force && catalogVersion && catalogVersion === String(remote.version || '')) return false;
   const fresh = await fetchCatalog(remote);
-  if (CLIENT) {
-    imports = fresh.imports;
-    sourceNames = new Map(imports.map(item => [Number(item.id), String(item.sourceName || '')]));
-    catalogVersion = fresh.version;
-    renderImports();
-    await window.mochimonoCatalogRestored;
-    window.mochimonoLibrary.beginUpdates();
-    try {
-      for (let offset = 0; offset < fresh.files.length; offset += 5000) {
-        window.mochimonoLibrary.upsertMany(fresh.files.slice(offset, offset + 5000).map(file => normalizeFile({ ...file, cloudBacked:true })), { normalized:true });
-        await new Promise(resolve => setTimeout(resolve, 0));
-      }
-      backupCatalogReady = true;
-    } finally { window.mochimonoLibrary.endUpdates(); }
-    if (selected) updateViewerNav();
-  } else {
-    installSnapshot(fresh, Boolean(catalog.length));
-    finishBoot();
-  }
-  if (CLIENT) await window.mochimonoCatalogRestored;
-  if (fresh.version && (!CLIENT || !window.mochimonoLocalCatalogLoading)) window.mochimonoCatalogCache?.save?.(catalog.slice(), { version:fresh.version, imports:fresh.imports }).catch(error => console.warn('Could not save local catalog.', error));
+  imports = fresh.imports;
+  sourceNames = new Map(imports.map(item => [Number(item.id), String(item.sourceName || '')]));
+  catalogVersion = fresh.version;
+  renderImports();
+  await window.mochimonoCatalogRestored;
+  window.mochimonoLibrary.beginUpdates();
+  try {
+    for (let offset = 0; offset < fresh.files.length; offset += 5000) {
+      window.mochimonoLibrary.upsertMany(fresh.files.slice(offset, offset + 5000).map(file => normalizeFile({ ...file, cloudBacked:true })), { normalized:true });
+      await new Promise(resolve => setTimeout(resolve, 0));
+    }
+    backupCatalogReady = true;
+  } finally { window.mochimonoLibrary.endUpdates(); }
+  if (selected) updateViewerNav();
+  if (fresh.version && !window.mochimonoLocalCatalogLoading) window.mochimonoCatalogCache?.save?.(catalog.slice(), { version:fresh.version, imports:fresh.imports }).catch(error => console.warn('Could not save local catalog.', error));
   window.dispatchEvent(new CustomEvent('mochimono:catalog-updated', { detail: { version: fresh.version, count: catalog.length } }));
   return true;
 }
@@ -970,6 +1054,11 @@ function setView(next) {
     item.setAttribute('aria-pressed', String(active));
   }
   applyFilters(true);
+  if (!CLIENT && browseParams === hostedQuery()) {
+    renderOffset = 0;
+    renderEnd = Math.min(filtered.length, PAGE);
+    renderFiles();
+  }
   window.dispatchEvent(new CustomEvent('mochimono:view-changed', { detail:{ view } }));
 }
 
@@ -995,7 +1084,7 @@ function updateViewerNav() {
   const items = filtered;
   const index = viewerIndex();
   $('#viewer-prev').disabled = index <= 0;
-  $('#viewer-next').disabled = index < 0 || index >= items.length - 1;
+  $('#viewer-next').disabled = index < 0 || (index >= items.length - 1 && (CLIENT || !nextAfter || Boolean(browseTask)));
   const backup = $('#viewer-backup');
   const state = selected && backupBadgeState(selected);
   const badge = state && (backupCatalogReady || state !== 'not-backed-up') ? backupBadgeMarkup(selected, true) : '';
@@ -1062,9 +1151,10 @@ async function settleViewerMedia(hash) {
   const media = $('#viewer-media').firstElementChild;
   let compact = '';
   if (!CLIENT && (value === 'image' || value === 'video')) {
+    const signal = viewerSignal();
     const compactHash = file.compactHash !== undefined ? file.compactHash :
-      (await request(`/api/representations/${hash}/rendition`).catch(() => null))?.rendition?.hash;
-    if ($('#viewer').hidden || selected !== file || !media?.isConnected) return;
+      (await request(`/api/representations/${hash}/rendition`, { signal }).catch(() => null))?.rendition?.hash;
+    if (signal?.aborted || $('#viewer').hidden || selected !== file || !media?.isConnected) return;
     if (compactHash) compact = compactUrl({ hash, compactHash });
   }
   if (value === 'image') loadFullViewerImage(file, compact);
@@ -1111,20 +1201,31 @@ async function copyViewerImage(image) {
   viewerCopyStatusTimer = setTimeout(() => { status.textContent = ''; }, 2000);
 }
 
+function settleCurrentViewerMedia() {
+  if (selected) void settleViewerMedia(selected.hash);
+}
+
+function cancelViewerRead() {
+  viewerRequests?.abort();
+  viewerRequests = undefined;
+  if (viewerImageLoad && !CLIENT) viewerImageLoad.removeAttribute('src');
+  viewerImageLoad = null;
+}
+
 function renderViewerState() {
   if (!selected) return;
   $('#viewer-copy-status').textContent = '';
-  const hash = selected.hash;
   const rapid = Boolean(window.mochimonoViewerPerformance?.rapid?.());
-  viewerImageLoad = null;
+  cancelViewerRead();
+  if (!CLIENT) viewerRequests = new AbortController();
   viewerPreloads = [];
   $('#viewer-name').textContent = selected.filename;
   $('#viewer-meta').textContent = viewerMeta(selected);
   $('#viewer-open').href = objectUrl(selected);
   $('#viewer-media').innerHTML = viewerMedia(selected, rapid);
   updateViewerNav();
-  if (rapid && window.mochimonoViewerPerformance?.defer?.(() => settleViewerMedia(hash))) return;
-  settleViewerMedia(hash);
+  if (rapid && window.mochimonoViewerPerformance?.defer?.(settleCurrentViewerMedia)) return;
+  settleCurrentViewerMedia();
 }
 
 function openViewer(hash, fallback = null) {
@@ -1170,21 +1271,30 @@ function closeViewer({ reveal = true } = {}) {
   $('#viewer-menu').open = false;
   $('#viewer-media').innerHTML = '';
   viewerPreloads = [];
-  viewerImageLoad = null;
+  cancelViewerRead();
   selected = null;
   if (viewerDirty) {
     viewerDirty = false;
-    applyFilters(false, true, returnHash);
+    if (CLIENT) applyFilters(false, true, returnHash);
+    else renderFiles(true);
   }
   if (reveal) revealViewerHash(returnHash);
 }
 window.mochimonoCloseViewer = closeViewer;
 
-function navigateViewer(step) {
-  const items = filtered;
+async function navigateViewer(step) {
   const index = viewerIndex();
-  const next = items[index + step];
-  if (next) { selected = next; renderViewerState(); }
+  if (!CLIENT && index < 0) return;
+  const next = filtered[index + step];
+  if (next) { selected = next; renderViewerState(); return; }
+  if (CLIENT || step !== 1 || !nextAfter || browseTask || browseController.signal.aborted) return;
+  const current = selected;
+  const pending = loadBrowsePage(true);
+  updateViewerNav();
+  if (await pending && selected === current && filtered[index + 1]) {
+    selected = filtered[index + 1];
+    renderViewerState();
+  }
 }
 
 async function refreshImports() {
@@ -1197,6 +1307,11 @@ async function removeSelected(ignore) {
   if (!selected || !confirm(ignore ? 'Delete + ignore on future imports?' : 'Delete this file?')) return;
   const hash = selected.hash;
   await request(`/api/objects/${hash}/delete`, { method: 'POST', body: { ignore } });
+  if (!CLIENT) {
+    closeViewer();
+    await startBrowse(true);
+    return;
+  }
   catalog = catalog.filter(file => file.hash !== hash);
   searchIndex.delete(hash);
   locationSearch.delete(hash);
@@ -1368,6 +1483,15 @@ window.mochimonoLibrary = {
   },
   extend: extendWindow,
   refresh: ({ force = true } = {}) => syncCatalog(force),
+  readHostedSources,
+  browseChanged:scheduleBrowse,
+  setHostedTagScope(tag, hide) {
+    const sensitive = hide ? 'hide' : 'show';
+    if (hostedTag === tag && hostedSensitive === sensitive) return;
+    hostedTag = tag;
+    hostedSensitive = sensitive;
+    scheduleBrowse();
+  },
   ensureIndex: ensureIndexRendered,
   allHashes: () => catalog.map(file => file.hash),
   filteredHashes: () => filtered.map(file => file.hash),
@@ -1381,6 +1505,7 @@ window.mochimonoLibrary = {
   remove(hashes) {
     const removed = new Set(hashes || []);
     if (!removed.size) return;
+    if (!CLIENT) { void startBrowse(true); return; }
     const anchor = currentAnchor();
     catalog = catalog.filter(file => !removed.has(file.hash));
     for (const hash of removed) { searchIndex.delete(hash); locationSearch.delete(hash); fileDates.delete(hash); }
@@ -1389,11 +1514,11 @@ window.mochimonoLibrary = {
     else applyFilters(false, true, anchor?.hash || '');
   },
   state: () => ({
-    total: catalog.length,
+    total: CLIENT ? catalog.length : null,
     filtered: filtered.length,
     offset: view === 'grid' ? 0 : renderOffset,
     loaded: view === 'grid' ? filtered.length : Math.max(0, renderEnd - renderOffset),
-    hasMore: view === 'grid' ? false : renderEnd < filtered.length,
+    hasMore: (!CLIENT && Boolean(nextAfter)) || (view !== 'grid' && renderEnd < filtered.length),
     hasPrevious: view === 'grid' ? false : renderOffset > 0,
     view,
     sort,
@@ -1413,7 +1538,7 @@ function finishBoot() {
   const opening = document.documentElement.classList.contains('mochimono-library-booting');
   document.documentElement.classList.remove('mochimono-library-booting');
   if (opening && !CLIENT) window.dispatchEvent(new Event('mochimono:library-opened'));
-  if (!catalog.length) {
+  if (CLIENT && !catalog.length) {
     renderLibraryTotal();
     if (view === 'grid') publishGridModel();
   }
@@ -1468,46 +1593,39 @@ async function boot() {
     addEventListener('mochimono:local-catalog-ready', loadRemote);
     return;
   }
-  catalogError?.remove();
-  catalogError = null;
-  try {
-    await syncCatalog(false);
-    if (generation !== bootGeneration) return;
-    finishBoot();
-    void loadStats();
-    loadDrives().catch(() => {});
-  } catch (error) {
-    if (error.unauthorized) {
-      finishBoot();
-      document.documentElement.classList.remove('viewer-restore-pending');
-      login.hidden = false;
-      app.hidden = true;
-      logout.hidden = true;
-      $('#stats').hidden = true;
-      login.querySelector('input[name="username"]').focus();
-      return;
-    }
-    document.documentElement.classList.remove('viewer-restore-pending');
-    finishBoot();
-    if (!catalog.length) filesElement.replaceChildren();
-    login.hidden = true;
-    app.hidden = false;
-    logout.hidden = false;
-    console.warn('Could not load the server catalog.', error);
-    const alert = catalogError = document.createElement('div');
-    alert.className = 'empty';
-    alert.setAttribute('role', 'status');
-    alert.textContent = catalog.length ? 'Library update interrupted. Showing loaded files. ' : 'Couldn’t load the library. ';
-    const retry = document.createElement('button');
-    retry.type = 'button';
-    retry.textContent = 'Retry';
-    retry.onclick = () => void boot();
-    alert.append(retry);
-    filesElement.before(alert);
-  }
+  await new Promise(resolve => setTimeout(resolve, 0));
+  hostedStarted = true;
+  await startBrowse();
 }
 
-$('#search').addEventListener('input', () => { clearTimeout(searchTimer); searchTimer = setTimeout(() => applyFilters(true), 55); });
+if (!CLIENT) {
+  const order = $('#sort');
+  order.querySelector('[value="date-desc"]').textContent = 'Recently stored';
+  const captured = order.querySelector('[value="date-added"]');
+  captured.value = 'date-captured';
+  captured.textContent = 'Capture date';
+  pager.querySelector('button').onclick = () => {
+    if (nextAfter) void loadBrowsePage(true);
+    else void startBrowse(true);
+  };
+  const stats = $('#showStorage');
+  stats.hidden = false;
+  stats.onclick = loadStats;
+  const protection = $('#drives').closest('details');
+  protection.addEventListener('toggle', () => {
+    if (protection.open && !$('#drives').textContent) loadDrives().catch(() => {});
+  });
+  const filters = $('.library-filter-menu');
+  filters.addEventListener('toggle', () => { if (filters.open) readHostedSources().catch(console.warn); });
+  addEventListener('popstate', () => setTimeout(() => {
+    if (hostedStarted && hostedQuery() !== browseParams) startBrowse();
+  }, 0));
+}
+$('#search').addEventListener('input', () => {
+  if (!CLIENT && browseTask && hostedQuery() !== browseParams) browseController.abort();
+  clearTimeout(searchTimer);
+  searchTimer = setTimeout(() => applyFilters(true), 55);
+});
 $('#source').addEventListener('change', event => {
   importId = event.target.value;
   applyFilters(true);

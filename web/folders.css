@@ -24,3 +24,8 @@ body .browse-folder-card:focus-visible{outline-offset:-2px}
 .browse-folder-copy small{flex:none;color:var(--muted);font-size:10px;font-variant-numeric:tabular-nums}
 .browse-folder-status{display:flex;align-items:center;gap:8px;color:var(--muted);font-size:12px}
 .browse-folder-status button{border:1px solid var(--line);background:var(--surface);color:var(--text);border-radius:6px;padding:5px 9px;font-size:inherit}
+#hostedFolders{margin:10px 0;color:var(--muted);font-size:12px}
+#hostedFolders summary{cursor:pointer;width:max-content}
+#hostedFolders>div{display:flex;flex-wrap:wrap;gap:6px;padding-top:8px}
+#hostedFolders button,#browsePager button,#showStorage{border:1px solid var(--line);border-radius:7px;background:var(--surface);color:var(--text);padding:6px 10px}
+#hostedFolders button:hover,#browsePager button:hover,#showStorage:hover{background:var(--surface2)}

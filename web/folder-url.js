@@ -97,7 +97,7 @@ function refresh() {
   clearTimeout(refreshTimer);
   frame = refreshTimer = 0;
   refreshPending = false;
-  if (!library() || exactView()) return;
+  if (!CLIENT || !library() || exactView()) return;
   const local = scope()?.current() ? scope() : null;
   const { importId, sourceName, path } = library().folderState();
   const canIgnore = CLIENT && importId && library().sources().filter(item => item.sourceName === sourceName).length === 1;
@@ -130,6 +130,7 @@ function refresh() {
 }
 
 function scheduleRefresh() {
+  if (!CLIENT) return;
   refreshPending = true;
   // Folder navigation moves focus on the next frame. Only the full-library
   // root summary needs to run outside that frame and wait for scrolling.
@@ -184,7 +185,7 @@ async function openFolder(importId, path = '', mode = 'push') {
 }
 
 function restoreFolder() {
-  if (!library() || exactView()) return;
+  if (!CLIENT || !library() || exactView()) return;
   const query = new URL(location.href).searchParams;
   const name = query.get('source');
   const source = name && library().sources().find(item => item.sourceName === name);

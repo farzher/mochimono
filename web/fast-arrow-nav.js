@@ -24,7 +24,7 @@ let viewerWarmHash = '';
 let viewerWarmPasses = 0;
 let viewerRapidUntil = 0;
 let viewerSettleTimer = 0;
-let viewerSettleCallback = null;
+const viewerSettleCallbacks = new Set();
 const viewerThumbImages = new Map();
 
 const gridActive = () => Boolean(files?.classList.contains('grid'));
@@ -384,9 +384,9 @@ function settleViewerRapid() {
     viewerSettleTimer = setTimeout(settleViewerRapid, wait + 2);
     return;
   }
-  const callback = viewerSettleCallback;
-  viewerSettleCallback = null;
-  callback?.();
+  const callbacks = [...viewerSettleCallbacks];
+  viewerSettleCallbacks.clear();
+  for (const callback of callbacks) callback();
   activateViewerVideo();
 }
 
@@ -397,18 +397,18 @@ function scheduleViewerSettle() {
 
 function markViewerRapid() {
   viewerRapidUntil = performance.now() + VIEWER_RAPID_MS;
-  if (viewerSettleCallback) scheduleViewerSettle();
+  if (viewerSettleCallbacks.size) scheduleViewerSettle();
 }
 
 function releaseViewerRapid() {
   if (!viewerRapidUntil) return;
   viewerRapidUntil = Math.min(viewerRapidUntil, performance.now() + 24);
-  if (viewerSettleCallback) scheduleViewerSettle();
+  if (viewerSettleCallbacks.size) scheduleViewerSettle();
 }
 
 function deferViewerSettle(callback) {
   if (typeof callback !== 'function' || !viewerRapid()) return false;
-  viewerSettleCallback = callback;
+  viewerSettleCallbacks.add(callback);
   scheduleViewerSettle();
   return true;
 }
@@ -441,7 +441,7 @@ function resetViewerReadiness() {
   clearTimeout(viewerSettleTimer);
   viewerSettleTimer = 0;
   viewerRapidUntil = 0;
-  viewerSettleCallback = null;
+  viewerSettleCallbacks.clear();
 }
 
 window.mochimonoViewerPerformance = { rapid: viewerRapid, defer: deferViewerSettle };

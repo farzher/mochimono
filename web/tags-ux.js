@@ -117,7 +117,9 @@ async function syncViewerRoles() {
   }
   viewerTags.dataset.trainingHash = hash;
 }
+const CLIENT = document.documentElement.classList.contains('client-library');
 function scheduleViewerRoles() {
+  if (!CLIENT) return;
   clearTimeout(viewerRoleTimer);
   viewerRoleTimer = setTimeout(() => syncViewerRoles().catch(console.warn), 25);
 }

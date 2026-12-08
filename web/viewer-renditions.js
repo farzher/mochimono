@@ -1,4 +1,5 @@
 import { previewUrl } from './preview-url.js';
+import { viewerSignal } from './library-app.js';
 
 const CLIENT = document.documentElement.classList.contains('client-library');
 const viewer = document.querySelector('#viewer');
@@ -55,18 +56,18 @@ if (viewer && viewerOpen && viewerMedia && viewerMeta && actions) {
     return `${amount < 10 && unit ? amount.toFixed(1) : Math.round(amount)} ${units[unit]}`;
   };
 
-  async function readJson(path) {
-    const response = await fetch(path, { cache:'no-store' });
+  async function readJson(path, signal) {
+    const response = await fetch(path, { cache:'no-store', signal });
     if (!response.ok) return null;
     return response.json().catch(() => null);
   }
 
-  async function readRendition(originalHash) {
+  async function readRendition(originalHash, signal) {
     if (CLIENT) {
       const local = await readJson(`/api/renditions/${encodeURIComponent(originalHash)}`);
       if (local?.rendition) return { ...local.rendition, remote:false };
     }
-    const remote = await readJson(`/api/representations/${encodeURIComponent(originalHash)}/rendition`);
+    const remote = await readJson(`/api/representations/${encodeURIComponent(originalHash)}/rendition`, signal);
     return remote?.rendition ? { ...remote.rendition, remote:true } : null;
   }
 
@@ -201,6 +202,7 @@ if (viewer && viewerOpen && viewerMedia && viewerMeta && actions) {
   }
 
   async function sync() {
+    if (!viewer.hidden && window.mochimonoViewerPerformance?.defer?.(sync)) return;
     const nextHash = hash();
     const serial = ++generation;
     if (viewer.hidden || !nextHash) {
@@ -223,8 +225,9 @@ if (viewer && viewerOpen && viewerMedia && viewerMeta && actions) {
     } else if (mode === 'original') {
       originalMeta = viewerMeta.textContent;
     }
-    const found = await readRendition(nextHash).catch(() => null);
-    if (serial !== generation || nextHash !== hash()) return;
+    const signal = viewerSignal();
+    const found = await readRendition(nextHash, signal).catch(() => null);
+    if (signal?.aborted || serial !== generation || nextHash !== hash()) return;
     rendition = found;
     if (!rendition && mode === 'compact') {
       mode = 'original';
@@ -265,10 +268,11 @@ if (viewer && viewerOpen && viewerMedia && viewerMeta && actions) {
     show('original').then(() => requestAnimationFrame(() => trigger.click())).catch(() => {});
   }, true);
 
-  new MutationObserver(() => requestAnimationFrame(() => sync().catch(() => {}))).observe(viewerOpen, { attributes:true, attributeFilter:['href'] });
-  new MutationObserver(() => requestAnimationFrame(() => sync().catch(() => {}))).observe(viewer, { attributes:true, attributeFilter:['hidden'] });
+  const viewerRenditionChanges = new MutationObserver(() => requestAnimationFrame(() => sync().catch(() => {})));
+  viewerRenditionChanges.observe(viewerOpen, { attributes:true, attributeFilter:['href'] });
+  viewerRenditionChanges.observe(viewer, { attributes:true, attributeFilter:['hidden'] });
   window.addEventListener('mochimono:work-changed', () => sync().catch(() => {}));
   window.addEventListener('mochimono:catalog-updated', () => sync().catch(() => {}));
-  setInterval(() => { if (!viewer.hidden && currentHash) sync().catch(() => {}); }, 2500);
+  if (CLIENT) setInterval(() => { if (!viewer.hidden && currentHash) sync().catch(() => {}); }, 2500);
   sync().catch(() => {});
 }

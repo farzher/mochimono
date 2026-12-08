@@ -2,7 +2,7 @@ import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { writeJsonFile } from './lib/durable-file.js';
 import { join } from 'node:path';
-import { DATA_DIR, TOKEN, json, readJson, cookie, now } from './lib/server-context.js';
+import { DATA_DIR, TOKEN, authorized, json, readJson, cookie, now } from './lib/server-context.js';
 
 const AUTH_PATH = join(DATA_DIR, 'auth.json');
 const USERNAME = String(process.env.MOCHIMONO_USERNAME || 'admin');
@@ -85,6 +85,12 @@ export async function handleServerAuth(req, res, url) {
   if (req.method === 'POST' && url.pathname === '/api/auth/login') {
     const body = await credentials(req);
     json(res, 200, { token: await issueDevice(body.device), username: USERNAME });
+    return true;
+  }
+
+  if (req.method === 'GET' && url.pathname === '/api/auth/session') {
+    if (authorized(req) || await acceptDevice(req)) json(res, 200, { username: USERNAME });
+    else json(res, 401, { error: 'Unauthorized' });
     return true;
   }
 

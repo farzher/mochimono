@@ -1,5 +1,6 @@
 import { browseFolder, chooseFolder, folderContents, sourceFolders } from './exact-folder.js';
 import { ignoreFromFile } from './source-ignore.js';
+import { viewerSignal } from './library-app.js';
 
 const CLIENT = document.documentElement.classList.contains('client-library');
 const viewer = document.querySelector('#viewer');
@@ -182,6 +183,7 @@ function renderGroups(groups, editable) {
 }
 
 function loadFolderPreviews(hash) {
+  if (!CLIENT) return;
   for (const [index, folder] of folders.slice(0, 6).entries()) {
     const slot = panel.querySelector(`[data-browse-source="${index}"] .viewer-folder-preview`);
     if (!slot) continue;
@@ -270,11 +272,11 @@ async function clientLocations(hash) {
   }
 }
 
-function lookupSummary(hash) {
+function lookupSummary(hash, signal) {
   if (summaryCache.has(hash)) return summaryCache.get(hash);
   const locations = clientLocations(hash);
   const summary = Promise.all([
-    fetch(`/api/provenance/${hash}`, { cache: 'no-store' }).then(async response => response.ok ? await response.json() : null).catch(() => null),
+    fetch(`/api/provenance/${hash}`, { cache: 'no-store', signal }).then(async response => response.ok ? await response.json() : null).catch(() => null),
     locations
   ]).then(([data, local]) => ({
     data: data || {
@@ -284,6 +286,11 @@ function lookupSummary(hash) {
   }));
   const lookup = { locations, summary };
   summaryCache.set(hash, lookup);
+  if (signal) {
+    const discard = () => { if (summaryCache.get(hash) === lookup) summaryCache.delete(hash); };
+    signal.addEventListener('abort', discard, { once:true });
+    void summary.then(() => signal.removeEventListener('abort', discard));
+  }
   trimCache();
   return lookup;
 }
@@ -295,9 +302,9 @@ async function foldersFor(hash) {
   return sourceFolders(hash, data, local);
 }
 
-async function groupsFor(hash) {
+async function groupsFor(hash, signal) {
   try {
-    const response = await fetch(`/api/collections/file/${hash}`, { cache: 'no-store' });
+    const response = await fetch(`/api/collections/file/${hash}`, { cache: 'no-store', signal });
     return response.ok ? (await response.json()).collections || [] : [];
   } catch { return []; }
 }
@@ -312,7 +319,8 @@ async function load(render = Boolean(panel && !panel.hidden)) {
   renderHeaderContext(true);
   if (render && panel) panel.innerHTML = `${panelHeader(viewerFilename() || 'File details')}<p class="viewer-info-loading">Loading…</p>`;
   try {
-    const lookup = lookupSummary(hash);
+    const signal = viewerSignal();
+    const lookup = lookupSummary(hash, signal);
     // Local and browser sources need not wait for Cloud provenance.
     lookup.locations.then(local => {
       if (mine !== generation || hash !== currentHash()) return;
@@ -320,12 +328,12 @@ async function load(render = Boolean(panel && !panel.hidden)) {
       renderHeaderContext(true);
     });
     const { data, local } = await lookup.summary;
-    if (mine !== generation || hash !== currentHash()) return;
+    if (signal?.aborted || mine !== generation || hash !== currentHash()) return;
     folders = sourceFolders(hash, data, local);
     renderHeaderContext();
     if (!render || !panel || panel.hidden) return;
-    const groups = await groupsFor(hash);
-    if (mine !== generation || hash !== currentHash() || panel.hidden) return;
+    const groups = await groupsFor(hash, signal);
+    if (signal?.aborted || mine !== generation || hash !== currentHash() || panel.hidden) return;
     renderPanel(data, local, groups);
     if (jumpToCopies) {
       jumpToCopies = false;
@@ -341,7 +349,7 @@ async function load(render = Boolean(panel && !panel.hidden)) {
 function refresh() {
   folders = [];
   viewerContext?.replaceChildren();
-  if (!currentHash()) return;
+  if (!currentHash() || (!CLIENT && panel?.hidden)) return;
   if (!viewer?.hidden && window.mochimonoViewerPerformance?.defer?.(refresh)) return;
   load(Boolean(panel && !panel.hidden));
 }

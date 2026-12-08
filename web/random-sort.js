@@ -32,6 +32,8 @@ function wrapLibrary(){
   const originalSetSort=library.setSort.bind(library);
   library.setSort=value=>{if(value==='random')reshuffle();return originalSetSort(value)};
 }
-installOption();
-sortSelect?.addEventListener('change',()=>{if(sortSelect.value==='random')reshuffle()},true);
-wrapLibrary();
+if(document.documentElement.classList.contains('client-library')){
+  installOption();
+  sortSelect?.addEventListener('change',()=>{if(sortSelect.value==='random')reshuffle()},true);
+  wrapLibrary();
+}

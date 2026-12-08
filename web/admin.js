@@ -76,4 +76,7 @@ $('#logout').addEventListener('click', event => void act(event.currentTarget, as
   location.replace('/');
 }));
 loadAccounts().catch(error => { status.textContent = error.message; });
+request('/api/auth/session').then(({ username }) => {
+  $('#account-name').textContent = `Logged in as ${username}`;
+}).catch(() => {});
 addEventListener('pageshow', event => { if (event.persisted) location.reload(); });

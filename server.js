@@ -17,6 +17,7 @@ import { handleMetadata } from './metadata-server.js';
 import { sourceTimeline } from './web/local-date.js';
 import { handleIntegrity } from './integrity-server.js';
 import { handleCompressionServer } from './compression-server.js';
+import { handleBrowse } from './browse-server.js';
 import { handleRepresentationPolicyServer } from './representation-policy-server.js';
 import { handleSourceScopeServer } from './source-scope-server.js';
 import { startServerThumbnailWorker } from './lib/server-thumbnail-worker.js';
@@ -35,7 +36,7 @@ const quotaReady = initializeQuota(DATA_DIR).then(() => {
 if (!socketPath) await quotaReady;
 const PORT = Number(process.env.PORT || 8642);
 const HOST = process.env.HOST || '127.0.0.1';
-const featureRoutes = [handleThumbnails, handleCollections, handleBackupPolicy, handleSourceScopeServer, handleCompressionServer, handleRepresentationPolicyServer, handleMetadata, handleIntegrity];
+const featureRoutes = [handleThumbnails, handleCollections, handleBackupPolicy, handleSourceScopeServer, handleCompressionServer, handleRepresentationPolicyServer, handleBrowse, handleMetadata, handleIntegrity];
 let exportingCatalog = false;
 let activeUploads = 0;
 let lastUploadAt = 0;
@@ -456,7 +457,7 @@ const server = http.createServer({ requestTimeout:30 * 60_000 }, async (req, res
       if (!requireAuth(req, res)) return;
       // Read the catalog and existing previews without waiting for the disk
       // inventory. Writes and other work still wait for quota accounting.
-      const catalogRead = req.method === 'GET' && ['/api/catalog', '/api/catalog/version'].includes(url.pathname);
+      const catalogRead = req.method === 'GET' && (url.pathname.startsWith('/api/browse') || ['/api/catalog', '/api/catalog/version'].includes(url.pathname));
       const previewRead = (req.method === 'GET' || req.method === 'HEAD') && /^\/api\/thumbs\/[a-f0-9]{64}$/.test(url.pathname);
       if (!catalogRead && !previewRead) await quotaReady;
       if (res.destroyed) return;

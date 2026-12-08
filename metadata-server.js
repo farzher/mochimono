@@ -1,5 +1,3 @@
-import { createHash } from 'node:crypto';
-import { setImmediate as yieldToRequests } from 'node:timers/promises';
 import { db, json, now, readJson, catalogVersion } from './lib/server-context.js';
 import { THUMB_VERSION } from './thumbnail-server.js';
 import { validHash } from './lib/store.js';
@@ -20,14 +18,10 @@ function withProtection(rows) {
 function catalogPage(url) {
   const after = String(url.searchParams.get('after') || '');
   const limit = Math.max(1, Math.min(5000, Number(url.searchParams.get('limit') || 5000)));
-  const firstScreen = url.searchParams.get('first') === '1';
-  const firstMedia = firstScreen && url.searchParams.get('media') === '1';
-  const seek = !firstScreen || Boolean(after);
   const rows = db.prepare(`
     WITH page AS MATERIALIZED (
-      SELECT hash, size, mime, created_at FROM objects WHERE state='active' ${seek ? 'AND hash > ?' : ''}
-      ${firstMedia ? "AND (mime LIKE 'image/%' OR mime LIKE 'video/%')" : ''}
-      ORDER BY ${firstScreen ? 'created_at DESC, hash' : 'hash'} LIMIT ?
+      SELECT hash, size, mime, created_at FROM objects WHERE state='active' AND hash > ?
+      ORDER BY hash LIMIT ?
     )
     SELECT o.hash, o.size, o.mime, o.created_at AS createdAt,
            COALESCE(MIN(s.filename), o.hash) AS filename,
@@ -62,30 +56,13 @@ function catalogPage(url) {
     LEFT JOIN renditions rd ON rd.original_hash = o.hash
     LEFT JOIN object_integrity oi ON oi.hash = o.hash
     GROUP BY o.hash
-    ORDER BY ${firstScreen ? 'o.created_at DESC, o.hash' : 'o.hash'}
-  `).all(...(seek ? [after] : []), firstScreen ? Math.min(limit, 160) : limit, THUMB_VERSION);
+    ORDER BY o.hash
+  `).all(after, limit, THUMB_VERSION);
   const files = rows.map(row => withFileDate({ ...row, previewReady:Boolean(row.previewRevision) }));
   return {
     files,
-    nextAfter: !firstScreen && rows.length === limit ? rows.at(-1).hash : null
+    nextAfter: rows.length === limit ? rows.at(-1).hash : null
   };
-}
-
-function sendCatalogPage(req, res, page, readMs, protectionMs, etag) {
-  const started = Date.now();
-  const body = JSON.stringify(page);
-  const length = Buffer.byteLength(body);
-  const headers = {
-    'cache-control':'no-store',
-    'server-timing':`catalog_read;dur=${readMs}, protection;dur=${protectionMs}, encode;dur=${Date.now() - started}`
-  };
-  if (etag || !process.env.MOCHIMONO_LIBRARY_SOCKET) {
-    headers.etag = etag || `"${createHash('sha256').update(body).digest('base64url')}"`;
-    headers['cache-control'] = 'private, no-cache';
-    if (req.headers['if-none-match'] === headers.etag) return res.writeHead(304, headers).end();
-  }
-  res.writeHead(200, { ...headers, 'content-type':'application/json; charset=utf-8', 'content-length':length });
-  res.end(body);
 }
 
 function importSources(url, importId) {
@@ -246,35 +223,13 @@ export async function handleMetadata(req, res, url) {
   if (!isRoute) return false;
 
   if (req.method === 'GET' && url.pathname === '/api/catalog') {
-    const browse = url.searchParams.get('browse') === '1';
-    const first = url.searchParams.get('first') === '1';
-    const started = Date.now();
-    const version = browse ? `${catalogVersion()}:browse-v1` : catalogVersion();
-    // The opening page contains only revision-tracked catalog data, not live
-    // protection evaluation. A warm reload can validate it without the joins.
-    const etag = browse && first
-      ? `"${createHash('sha256').update(`${version}\n${req.url}`).digest('base64url')}"` : null;
-    if (etag && req.headers['if-none-match'] === etag) {
-      res.writeHead(304, { etag, 'cache-control':'private, no-cache', 'server-timing':`catalog_revision;dur=${Date.now() - started}` }).end();
-      return true;
-    }
+    const version = catalogVersion();
     const page = catalogPage(url);
-    const readMs = Date.now() - started;
-    const protectionStarted = Date.now();
-    if (!first && browse) {
-      for (let offset = 0; offset < page.files.length; offset += 500) {
-        await yieldToRequests();
-        if (res.destroyed) return true;
-        const rows = withProtection(page.files.slice(offset, offset + 500));
-        page.files.splice(offset, rows.length, ...rows);
-      }
-    } else if (!first) page.files = withProtection(page.files);
-    if (browse) sendCatalogPage(req, res, first ? { ...page, version } : page, readMs, Date.now() - protectionStarted, etag);
-    else json(res, 200, { ...page, version });
+    json(res, 200, { ...page, files:withProtection(page.files), version });
     return true;
   }
   if (req.method === 'GET' && url.pathname === '/api/catalog/version') {
-    json(res, 200, { version: `${catalogVersion()}${url.searchParams.get('browse') === '1' ? ':browse-v1' : ''}` });
+    json(res, 200, { version:catalogVersion() });
     return true;
   }
   if (importSourcesMatch && req.method === 'GET') {

@@ -18,6 +18,7 @@ const serverUsername = $('#serverUsername');
 const serverPassword = $('#serverPassword');
 const toggleServerPassword = $('#toggleServerPassword');
 const cloudStatus = $('#cloudStatus');
+const cloudAccount = $('#cloudAccount');
 const logoutButton = $('#clientLogout');
 const header = document.querySelector('.client-header');
 const brand = document.querySelector('.app-brand');
@@ -173,8 +174,19 @@ export function openConnection(state) {
   serverPreset.hidden = !preset;
   serverUrlField.hidden = preset;
   connectionError.textContent = logoutError.textContent = '';
+  cloudAccount.hidden = true;
   connection.showModal();
-  if (!showSession) (preset ? (serverUsername.value ? serverPassword : serverUsername) : serverUrl).focus();
+  if (showSession) {
+    const request = new AbortController();
+    connection.addEventListener('close', () => request.abort(), { once: true });
+    json('/api/auth/session', { signal: AbortSignal.any([request.signal, AbortSignal.timeout(5000)]) })
+      .then(({ username }) => {
+        if (!username || request.signal.aborted) return;
+        cloudAccount.textContent = `Logged in as ${username}`;
+        cloudAccount.hidden = false;
+      })
+      .catch(() => {});
+  } else (preset ? (serverUsername.value ? serverPassword : serverUsername) : serverUrl).focus();
 }
 changeServer.addEventListener('click', () => {
   serverPreset.hidden = true;

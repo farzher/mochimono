@@ -102,6 +102,10 @@ Cloud backups upload WebP previews alongside supported photos and videos. A loca
 
 The library loads stored previews directly from the catalog and checks missing previews in batches. Visible misses are prioritized, and the server notifies open libraries when previews arrive. The Agent listens for visible misses instead of polling for them, and checks for older gaps separately. For its linked folders the Agent can backfill missing previews; for backfill without an Agent, install FFmpeg with WebP support and set `MOCHIMONO_THUMB_FFMPEG` on the server. Generation runs outside browse requests.
 
+## Hosted performance
+
+See [VPS performance notes](VPS-PERFORMANCE.md) for the December 2026 findings and how to distinguish storage stalls, slow catalog queries, missing previews, and stalled uploads.
+
 ## Storage
 
 Primary storage:

@@ -36,6 +36,7 @@ async function serveLibrary(res, pathname) {
   if (!relative || relative === '/') {
     let html = await readFile(join(WEB_DIR, 'index.html'), 'utf8');
     html = html
+      .replace('src="/hosted-ui.js"', 'src="/browser-ui.js"')
       .replace(/(href|src)="\/(?!api\/)/g, '$1="/files/')
       .replace('</head>', `<script>document.documentElement.classList.add('client-library')</script><script type="module" src="/files/catalog-cache.js"></script><link rel="stylesheet" href="/files/agent-library.css"><style>
         html.client-library .topbar,html.client-library .protection,html.client-library #login{display:none!important}

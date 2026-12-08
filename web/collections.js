@@ -1,3 +1,6 @@
+import { viewerSignal } from './library-app.js';
+
+const CLIENT = document.documentElement.classList.contains('client-library');
 const app = document.querySelector('#app');
 const source = document.querySelector('#source');
 const filter = document.querySelector('#collectionFilter');
@@ -175,6 +178,7 @@ function clearActiveIndicator(updateUrl = true) {
   filter.value = '';
   window.mochimonoSetCollectionHashes?.(null);
   if (updateUrl) updateCollectionUrl('');
+  if (!CLIENT) window.mochimonoLibrary.browseChanged();
   renderStrip();
 }
 
@@ -200,14 +204,17 @@ async function setActiveCollection(key, updateUrl = true) {
     if (previousWasSmart) clearSmartControls();
     activeKey = next;
     filter.value = next;
-    const data = await json(`/api/collections/${encodeURIComponent(next)}/hashes`);
-    if (activeKey !== next) return;
-    activeHashes = new Set(data.hashes || []);
-    window.mochimonoSetCollectionHashes?.(activeHashes);
+    if (CLIENT) {
+      const data = await json(`/api/collections/${encodeURIComponent(next)}/hashes`);
+      if (activeKey !== next) return;
+      activeHashes = new Set(data.hashes || []);
+      window.mochimonoSetCollectionHashes?.(activeHashes);
+    }
   }
 
   rememberRecent(next);
   if (updateUrl) updateCollectionUrl(next);
+  if (!CLIENT) window.mochimonoLibrary.browseChanged();
   renderStrip();
 }
 
@@ -226,6 +233,7 @@ async function deleteCollection(key) {
 }
 
 async function switchFromViewer(key) {
+  if (!CLIENT) await bootCollections();
   const next = String(key);
   if (!viewer.hidden && history.state?.mochimonoViewer) {
     const apply = () => setActiveCollection(next).catch(console.error);
@@ -252,11 +260,11 @@ search.addEventListener('input', () => {
   renderStrip();
 });
 
-async function fileCollections(hash) {
-  const manual = (await json(`/api/collections/file/${hash}`)).collections || [];
+async function fileCollections(hash, signal) {
+  const manual = (await json(`/api/collections/file/${hash}`, { signal })).collections || [];
   if (!smartCollections.length || !window.mochimonoSearch?.matchesSmart) return { manual, smart: [] };
   let details;
-  try { details = await json(`/api/files/${hash}/details`); }
+  try { details = await json(`/api/files/${hash}/details`, { signal }); }
   catch { return { manual, smart: [] }; }
   const smart = smartCollections.filter(item => window.mochimonoSearch.matchesSmart(details, item.spec || {}));
   return { manual, smart };
@@ -270,8 +278,9 @@ async function renderViewerMemberships() {
     viewerCollections.replaceChildren();
     return;
   }
+  const signal = viewerSignal();
   try {
-    const memberships = await fileCollections(hash);
+    const memberships = await fileCollections(hash, signal);
     if (generation !== viewerGeneration || hash !== currentHash() || viewer.hidden) return;
     const manual = memberships.manual.map(item => `
       <span class="viewer-collection-chip">
@@ -284,17 +293,13 @@ async function renderViewerMemberships() {
       </span>`).join('');
     viewerCollections.innerHTML = manual + smart + '<button class="viewer-collection-add" data-add-collection>+ Group</button>';
   } catch (error) {
-    console.warn(error);
+    if (!signal?.aborted) console.warn(error);
   }
 }
 
-new MutationObserver(() => renderViewerMemberships()).observe(viewerOpen, { attributes: true, attributeFilter: ['href'] });
-new MutationObserver(() => {
-  if (viewer.hidden) {
-    viewerGeneration++;
-    viewerCollections.replaceChildren();
-  } else renderViewerMemberships();
-}).observe(viewer, { attributes: true, attributeFilter: ['hidden'] });
+const viewerMembershipChanges = new MutationObserver(renderViewerMemberships);
+viewerMembershipChanges.observe(viewerOpen, { attributes:true, attributeFilter:['href'] });
+viewerMembershipChanges.observe(viewer, { attributes:true, attributeFilter:['hidden'] });
 
 viewerCollections.addEventListener('click', async event => {
   const open = event.target.closest('[data-open-collection]');
@@ -308,9 +313,11 @@ viewerCollections.addEventListener('click', async event => {
     const id = remove.dataset.removeCollection;
     if (!hash) return;
     await json(`/api/collections/${encodeURIComponent(id)}/items/${hash}`, { method: 'DELETE' });
-    if (String(activeKey) === String(id) && activeHashes) {
-      activeHashes.delete(hash);
-      window.mochimonoSetCollectionHashes?.(activeHashes);
+    if (String(activeKey) === String(id) && (!CLIENT || activeHashes)) {
+      if (CLIENT) {
+        activeHashes.delete(hash);
+        window.mochimonoSetCollectionHashes?.(activeHashes);
+      } else void window.mochimonoLibrary.refresh();
       viewerClose.click();
     } else {
       await renderViewerMemberships();
@@ -355,6 +362,7 @@ function openPicker(hashes) {
   renderPickerOptions();
   if (!picker.open) picker.showModal();
   requestAnimationFrame(() => pickerInput.focus());
+  if (!CLIENT && !loaded) void bootCollections().then(() => { if (picker.open) renderPickerOptions(); });
 }
 
 function closePicker() {
@@ -373,9 +381,12 @@ async function addHashes(id, hashes) {
     });
   }
   if (String(activeKey) === String(id)) {
-    if (!activeHashes) activeHashes = new Set();
-    hashes.forEach(hash => activeHashes.add(hash));
-    window.mochimonoSetCollectionHashes?.(activeHashes);
+    if (!CLIENT) void window.mochimonoLibrary.refresh();
+    else {
+      if (!activeHashes) activeHashes = new Set();
+      hashes.forEach(hash => activeHashes.add(hash));
+      window.mochimonoSetCollectionHashes?.(activeHashes);
+    }
   }
 }
 
@@ -488,5 +499,10 @@ async function bootCollections() {
   }
 }
 
-new MutationObserver(bootCollections).observe(app, { attributes: true, attributeFilter: ['hidden'] });
-bootCollections();
+if (CLIENT || new URLSearchParams(location.search).has('collection')) {
+  new MutationObserver(bootCollections).observe(app, { attributes: true, attributeFilter: ['hidden'] });
+  bootCollections();
+}
+if (!CLIENT) filter.closest('details')?.addEventListener('toggle', event => {
+  if (event.currentTarget.open) void bootCollections();
+});

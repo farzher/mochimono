@@ -28,7 +28,7 @@ const unsafe = req => !['GET', 'HEAD', 'OPTIONS'].includes(req.method);
 const body = req => readJson(req, 8192);
 const hopHeaders = ['connection','keep-alive','proxy-connection','proxy-authenticate','proxy-authorization','upgrade','trailer','transfer-encoding','te'];
 const watchLatency = new Set(['/api/health', '/api/objects/check', '/api/stats', '/api/sources', '/api/imports',
-  '/api/catalog', '/api/catalog/version', '/api/thumbs/check', '/api/thumbs/:hash',
+  '/api/browse', '/api/catalog', '/api/catalog/version', '/api/thumbs/check', '/api/thumbs/:hash',
   '/api/protection/summary', '/api/protection/storage-map', '/api/protection/plan']);
 function endToEnd(headers) {
   const copy = { ...headers };
@@ -155,7 +155,7 @@ const server = http.createServer({ headersTimeout:15_000, requestTimeout:30 * 60
       const events = read && path === '/api/thumbs/events';
       const media = read && /^\/api\/(?:(?:thumbs|objects)\/[a-f0-9]{64}|renditions\/[a-f0-9]{64}\/file)$/.test(path);
       const thumb = read && /^\/api\/thumbs\/[a-f0-9]{64}$/.test(path);
-      const firstPage = req.method === 'GET' && path === '/api/catalog' && url.searchParams.get('browse') === '1' && url.searchParams.get('first') === '1';
+      const firstPage = req.method === 'GET' && path === '/api/browse' && !url.searchParams.has('after');
       const privateRevalidation = account.kind === 'browser' && (firstPage || (thumb && Boolean(url.searchParams.get('rev'))));
       const objectPut = req.method === 'PUT' && /^\/api\/objects\/[a-f0-9]{64}$/.test(path);
       const timedPath = thumb ? '/api/thumbs/:hash' : objectPut ? '/api/objects/:hash' : path;

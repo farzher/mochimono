@@ -807,6 +807,7 @@ function checkCandidates() {
       if (!card.isConnected) return;
       const hash = card.dataset.hash;
       const urgent = isVisible(card);
+      if (!CLIENT && !urgent) return;
       if (urgent && loadWork[0].has(card) && canProbeLocal(window.mochimonoLibrary?.file?.(hash), stateFor(hash))) return;
       add(hash, urgent);
     };

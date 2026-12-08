@@ -461,7 +461,7 @@ function railEntries() {
 
 function ensureRailShell() {
   if (!rail) return;
-  const showRail = Boolean(layout?.count);
+  const showRail = !model?.paged && Boolean(layout?.count);
   rail.hidden = !showRail;
   railIndex = -1;
   document.documentElement.classList.toggle('library-scroll', showRail);
@@ -581,14 +581,14 @@ function installEmpty() {
   if ((exactFolder || sourceStatus) && loading) files.setAttribute('aria-busy', 'true');
   else files.removeAttribute('aria-busy');
   files.style.height = loading ? 'auto' : exactFolder && !failed ? '40vh' : '1px';
-  if (failed) files.replaceChildren();
+  if (failed || model?.more) files.replaceChildren();
   else if (loading && window.mochimonoLibraryLoading) {
     if (!files.querySelector(':scope > .library-skeleton')) files.innerHTML = window.mochimonoLibraryLoading.skeleton();
   } else {
     const empty = document.createElement('div');
     empty.className = loading ? 'empty loading' : 'empty';
     empty.textContent = sourceStatus === 'loading' ? 'Loading folder…' : sourceStatus === 'error' ? 'Couldn’t load this folder.' :
-      loading ? 'Loading…' : !exactFolder ? 'No photos or videos match these filters.' :
+      loading ? 'Loading…' : model?.paged ? 'No matching files.' : !exactFolder ? 'No photos or videos match these filters.' :
       folderState === 'ignored' ? 'Folder ignored.' :
       folderState === 'unavailable' ? 'The source is unavailable and there are no indexed photos or videos to show.' :
       folderState === 'no-server-records' ? 'No matching folder records on the Mochimono server.' :
@@ -816,13 +816,13 @@ function setModel(snapshot) {
   requestedModel = snapshot;
   if (fileCount) {
     const count = snapshot.items.length;
-    const bytes = snapshot.items.reduce((sum, item) => sum + (Number(item[6]) || 0), 0);
+    const bytes = snapshot.paged ? 0 : snapshot.items.reduce((sum, item) => sum + (Number(item[6]) || 0), 0);
     const label = snapshot.countLabel || (count === 1 ? 'file' : 'files');
-    const summary = snapshot.sourceFolderStatus ? '' : `${count.toLocaleString()} ${label} · ${formatBytes(bytes)}`;
+    const summary = snapshot.sourceFolderStatus ? '' : snapshot.paged ? `${count.toLocaleString()} shown` : `${count.toLocaleString()} ${label} · ${formatBytes(bytes)}`;
     if (fileCount.textContent !== summary) fileCount.textContent = summary;
     fileCount.title = snapshot.countTitle || (snapshot.exactFolder
       ? 'Files in this folder and its subfolders'
-      : 'Files in this view');
+      : snapshot.paged ? 'Files loaded in this view' : 'Files in this view');
   }
   if (owned && layout && (!snapshot.items.length || (layout.width === currentWidth() && layout.target === currentTarget())) &&
       sameGeometrySequence(model, snapshot)) {

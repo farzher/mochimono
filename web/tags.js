@@ -1,3 +1,6 @@
+import { viewerSignal } from './library-app.js';
+
+const CLIENT = document.documentElement.classList.contains('client-library');
 const files = document.querySelector('#files');
 const viewer = document.querySelector('#viewer');
 const viewerOpen = document.querySelector('#viewer-open');
@@ -110,6 +113,11 @@ function experimentalActive() { return document.documentElement.classList.contai
 function sensitiveShouldHide() { return sensitiveMode === 'hide' || (sensitiveMode === 'blur' && experimentalActive()); }
 
 async function applyCombinedScope() {
+  if (!CLIENT) {
+    window.mochimonoLibrary.setHostedTagScope(tagFilterId, sensitiveShouldHide());
+    updateSensitivePresentation();
+    return;
+  }
   if (!originalSetCollectionHashes) return;
   const generation = ++scopeGeneration;
   let scope = baseCollectionHashes ? new Set(baseCollectionHashes) : null;
@@ -148,7 +156,7 @@ function scheduleScope(delay = 0) {
   scopeTimer = setTimeout(() => { scopeTimer = 0; applyCombinedScope().catch(console.error); }, delay);
 }
 
-if (originalSetCollectionHashes) {
+if (CLIENT && originalSetCollectionHashes) {
   window.mochimonoSetCollectionHashes = hashes => {
     baseCollectionHashes = hashes instanceof Set ? new Set(hashes) : hashes ? new Set(hashes) : null;
     if (!baseCollectionHashes && !tagFilterId && !sensitiveShouldHide()) {
@@ -172,7 +180,7 @@ const filterActions = document.createElement('div');
 filterActions.className = 'tag-filter-actions';
 filterActions.innerHTML = '<button type="button" data-scan-sensitive title="Scan sensitive media" aria-label="Scan sensitive media">Scan</button>';
 filterPopover?.append(tagLabel, sensitiveLabel);
-document.querySelector('.library-filter-tools').append(filterActions);
+if (CLIENT) document.querySelector('.library-filter-tools').append(filterActions);
 
 tagSelect.addEventListener('change', () => {
   tagFilterId = tagSelect.value;
@@ -285,19 +293,21 @@ pickerCreate.addEventListener('click', async () => {
   await afterTagMutation();
 });
 
-async function viewerFileTags(hash) {
+async function viewerFileTags(hash, signal) {
   if (!hash) return [];
-  try { return (await json(`/api/files/${hash}/details`)).tags || [];
+  try { return (await json(CLIENT ? `/api/files/${hash}/details` : `/api/tags/file/${hash}`, { signal })).tags || [];
   }
   catch { return []; }
 }
 
 async function renderViewerTags() {
+  if (!viewer?.hidden && window.mochimonoViewerPerformance?.defer?.(renderViewerTags)) return;
   const hash = currentViewerHash();
   const generation = ++viewerGeneration;
   if (!hash || viewer?.hidden) { viewerTags.replaceChildren(); viewer?.classList.remove('sensitive-current'); return; }
-  const memberships = await viewerFileTags(hash);
-  if (generation !== viewerGeneration || hash !== currentViewerHash() || viewer.hidden) return;
+  const signal = viewerSignal();
+  const memberships = await viewerFileTags(hash, signal);
+  if (signal?.aborted || generation !== viewerGeneration || hash !== currentViewerHash() || viewer.hidden) return;
   viewerTags.innerHTML = memberships.map(item => {
     const ai = item.source !== 'manual';
     const confidence = item.confidence == null ? '' : ` · ${Math.round(Number(item.confidence) * 100)}%`;
@@ -326,8 +336,9 @@ viewerTags.addEventListener('click', async event => {
   await json(`/api/tags/${remove.dataset.removeViewerTag}/remove`, { method:'POST', body:{ hashes:[hash], suppress:true } });
   await afterTagMutation();
 });
-new MutationObserver(() => renderViewerTags().catch(() => {})).observe(viewerOpen, { attributes:true, attributeFilter:['href'] });
-new MutationObserver(() => renderViewerTags().catch(() => {})).observe(viewer, { attributes:true, attributeFilter:['hidden'] });
+const viewerTagChanges = new MutationObserver(() => renderViewerTags().catch(() => {}));
+viewerTagChanges.observe(viewerOpen, { attributes:true, attributeFilter:['href'] });
+viewerTagChanges.observe(viewer, { attributes:true, attributeFilter:['hidden'] });
 
 function sensitiveHashesCached() {
   const tag = sensitiveTag();
@@ -337,6 +348,13 @@ function sensitiveHashesCached() {
 
 function decorateSensitive() {
   decorateFrame = 0;
+  if (!CLIENT) {
+    if (sensitiveMode !== 'blur') return;
+    for (const card of files.querySelectorAll('[data-hash]')) {
+      card.dataset.sensitive = window.mochimonoLibrary.file(card.dataset.hash)?.sensitive ? '1' : '0';
+    }
+    return;
+  }
   const hidden = sensitiveHashesCached();
   if (!hidden.size) return;
   for (const card of files?.querySelectorAll?.('[data-hash]') || []) card.dataset.sensitive = hidden.has(card.dataset.hash) ? '1' : '0';
@@ -349,7 +367,8 @@ function scheduleDecorate() {
 function updateSensitivePresentation() {
   document.documentElement.classList.toggle('mochimono-sensitive-blur', sensitiveMode === 'blur' && !experimentalActive());
   const current = currentViewerHash();
-  viewer?.classList.toggle('sensitive-current', sensitiveMode === 'blur' && sensitiveHashesCached().has(current));
+  const sensitive = CLIENT ? sensitiveHashesCached().has(current) : window.mochimonoLibrary.file(current)?.sensitive;
+  viewer?.classList.toggle('sensitive-current', sensitiveMode === 'blur' && Boolean(sensitive));
   scheduleDecorate();
 }
 
@@ -370,7 +389,7 @@ manager.innerHTML = `
     <aside class="tag-manager-sidebar">
       <div class="tag-new"><input type="text" data-tag-new maxlength="80" placeholder="New tag"><button type="button" data-tag-new-create aria-label="Create tag">+</button></div>
       <div class="tag-list"></div>
-      <button type="button" class="tag-suggest" data-tag-suggest>Suggest tags with AI</button>
+      <button type="button" class="tag-suggest" data-tag-suggest${CLIENT ? '' : ' hidden'}>Suggest tags with AI</button>
     </aside>
     <section class="tag-editor"><div class="tag-editor-empty">Choose a tag.</div></section>
   </div>`;
@@ -411,7 +430,7 @@ async function renderManagerEditor() {
       <div class="tag-example-list"><span>${positives.length} positive examples</span><span>${negatives.length} negative examples</span><span>${Number(tag.suppressed || 0)} corrections</span></div>
       <div class="tag-editor-actions">
         <button type="button" class="primary" data-tag-save>Save</button>
-        ${sensitive ? '<button type="button" data-tag-sensitive-scan>Scan sensitive</button>' : '<button type="button" data-tag-ai-apply>Find + apply with AI</button>'}
+        ${CLIENT ? (sensitive ? '<button type="button" data-tag-sensitive-scan>Scan sensitive</button>' : '<button type="button" data-tag-ai-apply>Find + apply with AI</button>') : ''}
         <button type="button" data-tag-positive>Selected = yes</button>
         <button type="button" data-tag-negative>Selected = no</button>
         <button type="button" data-tag-clear-ai>Clear AI guesses</button>
@@ -723,7 +742,7 @@ window.mochimonoTags = {
   }
 };
 
-(async () => {
+async function bootTags() {
   try {
     await refreshTags();
     const sensitive = sensitiveTag();
@@ -735,4 +754,12 @@ window.mochimonoTags = {
   } catch (error) {
     console.warn('Tags are unavailable until the Mochimono Server is updated/restarted.', error);
   }
-})();
+}
+
+if (CLIENT) void bootTags();
+else {
+  updateSensitivePresentation();
+  filterPopover?.closest('details')?.addEventListener('toggle', event => {
+    if (event.currentTarget.open) refreshTags().catch(console.warn);
+  });
+}

@@ -1,6 +1,7 @@
 import { quickMenu } from './quick-menu.js';
 
 const UI_KEY = 'mochimono-library-ui';
+const CLIENT = document.documentElement.classList.contains('client-library');
 const files = document.querySelector('#files');
 const source = document.querySelector('#source');
 const collectionFilter = document.querySelector('#collectionFilter');
@@ -35,7 +36,7 @@ selectionOnly.title = 'Show only selected files';
 selectionOnly.setAttribute('aria-label', 'Show only selected files');
 selectionOnly.setAttribute('aria-pressed', 'false');
 selectionOnly.innerHTML = '<svg viewBox="0 0 20 20" aria-hidden="true"><path d="M2.6 10s2.6-4.5 7.4-4.5 7.4 4.5 7.4 4.5-2.6 4.5-7.4 4.5S2.6 10 2.6 10z"/><circle cx="10" cy="10" r="2.1"/></svg>';
-selectionSpacer?.before(selectionOnly);
+if (CLIENT) selectionSpacer?.before(selectionOnly);
 
 const selectionStyle = document.createElement('style');
 selectionStyle.textContent = `
@@ -78,7 +79,8 @@ function groupState(hashes) {
 
 function periodKey(hash, period) {
   const dates = window.mochimonoFileDates?.get(hash);
-  const value = sort.value === 'date-added' ? dates?.addedAt || dates?.fileDate : dates?.fileDate;
+  const addedSort = CLIENT ? 'date-added' : 'date-desc';
+  const value = sort.value === addedSort ? dates?.addedAt || dates?.fileDate : dates?.fileDate;
   const date = new Date(value || 0);
   if (Number.isNaN(date.getTime())) return '';
   const year = String(date.getFullYear());
@@ -176,7 +178,8 @@ function syncSelectionUi() {
   selectionCollection.title = actionTitle('Add to group', mutable, count);
   selectionDelete.title = actionTitle('Trash', mutable, count);
   selectionIgnore.title = actionTitle('Trash + Ignore', mutable, count);
-  selectAll.title = 'Select all matching files';
+  selectAll.title = CLIENT ? 'Select all matching files' : 'Select loaded files';
+  if (!CLIENT) selectAll.setAttribute('aria-label', selectAll.title);
   selectionClear.title = 'Clear selection';
   selectionOnly.disabled = !count;
   selectionOnly.classList.toggle('active', selectedOnlyMode);

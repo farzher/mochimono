@@ -16,6 +16,12 @@ let ignoredLeftoverLoading = null;
 
 const library = () => window.mochimonoLibrary;
 
+if (!CLIENT && locationFilter) {
+  for (const [value, label] of [['server','Server'], ['backup','Backup drive'], ['unbacked','No backup drive']]) {
+    locationFilter.add(new Option(label, value));
+  }
+}
+
 if (CLIENT && locationFilter) {
   if (!locationFilter.querySelector('option[value="duplicates"]')) {
     const option = document.createElement('option');
@@ -108,7 +114,7 @@ async function loadIgnoredLeftoverHashes(force = false) {
 async function applyFilter() {
   if (!locationFilter) return;
   const mode = String(locationFilter.value || '');
-  if (!mode) {
+  if (!CLIENT || !mode) {
     library()?.setLocationFilter?.('', null);
     return;
   }
