@@ -1,7 +1,5 @@
 const sortSelect=document.querySelector('#sort');
-const root=document.documentElement;
 const randomKeys=new Map();
-let randomMode=false;
 let seed=0;
 let libraryWrapped=false;
 
@@ -21,22 +19,19 @@ export function sortRandom(items){
   for(const item of items)randomKey(item.hash);
   return items.sort((a,b)=>randomKeys.get(a.hash)-randomKeys.get(b.hash)||a.hash.localeCompare(b.hash));
 }
-function setMode(enabled,fresh=false){randomMode=Boolean(enabled);if(randomMode&&(fresh||!seed)){seed=newSeed();randomKeys.clear()}root.classList.toggle('random-sort-active',randomMode)}
+function reshuffle(){seed=newSeed();randomKeys.clear()}
 function installOption(){
   if(!sortSelect||sortSelect.querySelector('option[value="random"]'))return;
   const option=document.createElement('option');option.value='random';option.textContent='Random';
-  const size=sortSelect.querySelector('option[value="size-desc"]');size?size.after(option):sortSelect.append(option);
+  sortSelect.append(option);
 }
 function wrapLibrary(){
   const library=window.mochimonoLibrary;
   if(!library||libraryWrapped){if(!libraryWrapped)requestAnimationFrame(wrapLibrary);return}
   libraryWrapped=true;
   const originalSetSort=library.setSort.bind(library);
-  library.setSort=value=>{const next=String(value||'date-desc');setMode(next==='random',next==='random');return originalSetSort(next)};
+  library.setSort=value=>{if(value==='random')reshuffle();return originalSetSort(value)};
 }
 installOption();
-sortSelect?.addEventListener('change',()=>setMode(sortSelect.value==='random',sortSelect.value==='random'),true);
-const style=document.createElement('style');
-style.textContent='html.random-sort-active #dateRail{display:none!important}html.random-sort-active{scrollbar-width:auto!important}html.random-sort-active::-webkit-scrollbar{display:block!important}';
-document.head.append(style);
+sortSelect?.addEventListener('change',()=>{if(sortSelect.value==='random')reshuffle()},true);
 wrapLibrary();

@@ -1,4 +1,5 @@
 import { stat } from 'node:fs/promises';
+import { pipeline } from 'node:stream/promises';
 import { join } from 'node:path';
 import { DATA_DIR, db, json } from './lib/server-context.js';
 import { objectPath, readObject, removeObject } from './lib/store.js';
@@ -29,16 +30,23 @@ function publicRendition(row) {
   };
 }
 
-async function serve(req, res, row) {
+async function serve(req, res, row, revision) {
+  if (revision && revision !== row.rendition_hash) return json(res, 404, { error:'Squished version changed' });
   const path = objectPath(RENDITION_ROOT, row.rendition_hash);
   const info = await stat(path).catch(() => null);
   if (!info?.isFile() || Number(info.size) !== Number(row.size)) return json(res, 404, { error:'Squished version is unavailable' });
-  const headers = { 'content-type':row.mime, 'accept-ranges':'bytes', 'cache-control':'private, max-age=3600' };
+  const etag = `"${row.rendition_hash}"`;
+  const headers = { 'content-type':row.mime, 'accept-ranges':'bytes', etag,
+    'cache-control':revision ? 'private, max-age=31536000, immutable' : 'private, no-cache' };
+  if (req.headers['if-none-match'] === etag) {
+    res.writeHead(304, headers);
+    return res.end();
+  }
   const range = String(req.headers.range || '');
   if (!range) {
     res.writeHead(200, { ...headers, 'content-length':info.size });
     if (req.method === 'HEAD') return res.end();
-    return readObject(RENDITION_ROOT, row.rendition_hash).pipe(res);
+    return pipeline(readObject(RENDITION_ROOT, row.rendition_hash), res);
   }
   const match = /^bytes=(\d*)-(\d*)$/.exec(range);
   if (!match) { res.writeHead(416, { 'content-range':`bytes */${info.size}` }); return res.end(); }
@@ -49,7 +57,7 @@ async function serve(req, res, row) {
   end = Math.min(end, info.size - 1);
   res.writeHead(206, { ...headers, 'content-range':`bytes ${start}-${end}/${info.size}`, 'content-length':end - start + 1 });
   if (req.method === 'HEAD') return res.end();
-  return readObject(RENDITION_ROOT, row.rendition_hash, { start, end }).pipe(res);
+  return pipeline(readObject(RENDITION_ROOT, row.rendition_hash, { start, end }), res);
 }
 
 export async function handleRemoteRenditionServer(req, res, url) {
@@ -69,7 +77,8 @@ export async function handleRemoteRenditionServer(req, res, url) {
   if (compact && (req.method === 'GET' || req.method === 'HEAD')) {
     const row = db.prepare('SELECT * FROM renditions WHERE original_hash=?').get(compact[1]);
     if (!row) return json(res, 404, { error:'Squished version not found' });
-    return serve(req, res, row);
+    await serve(req, res, row, url.searchParams.get('v'));
+    return true;
   }
 
   return false;

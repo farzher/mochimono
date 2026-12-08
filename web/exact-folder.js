@@ -1,31 +1,18 @@
 import { closeViewerForNavigation } from './viewer-url.js';
-import { ignoreFolderMenu, ignoreSource, ignoreTargetForTree, openIgnoredItems } from './source-ignore.js';
+import { openLocalFolder } from './open-local-folder.js';
+import { timelineFields } from './local-date.js';
+import { ignoreTargetForTree } from './source-ignore.js';
+import { childFolders, focusFolderLocation, renderFolderCards, renderFolderTrail } from './folder-browser.js';
 
 const CLIENT = document.documentElement.classList.contains('client-library');
 const root = document.documentElement;
 const viewer = document.querySelector('#viewer');
 const files = document.querySelector('#files');
-const nav = document.createElement('nav');
-nav.className = 'exact-folder-bar';
-nav.setAttribute('aria-label', 'Current folder');
-nav.hidden = true;
-nav.innerHTML = '<button type="button" data-folder-back></button><div class="exact-folder-location"><div class="exact-folder-path"></div><h2 class="exact-folder-title" tabindex="-1" aria-current="location"></h2></div><small role="status"></small><button type="button" data-folder-ignore hidden>Ignore folder…</button>';
-document.querySelector('#homeButton').after(nav);
-const back = nav.querySelector('[data-folder-back]');
-const ignore = nav.querySelector('[data-folder-ignore]');
-const breadcrumbs = nav.querySelector('.exact-folder-path');
-const title = nav.querySelector('.exact-folder-title');
-const status = nav.querySelector('small');
-const subfolders = document.createElement('nav');
-subfolders.className = 'exact-subfolders';
-subfolders.setAttribute('aria-label', 'Subfolders');
-subfolders.hidden = true;
-document.querySelector('#folderbar').after(subfolders);
 const failurePanel = document.createElement('div');
 failurePanel.className = 'exact-folder-error';
 failurePanel.hidden = true;
 failurePanel.innerHTML = '<p role="status"></p><div><button type="button" class="secondary" data-folder-retry>Retry</button><button type="button" class="text-button" data-folder-help hidden></button></div>';
-subfolders.after(failurePanel);
+document.querySelector('#browseFolders').after(failurePanel);
 const failureMessage = failurePanel.querySelector('p');
 const retry = failurePanel.querySelector('[data-folder-retry]');
 const help = failurePanel.querySelector('[data-folder-help]');
@@ -35,25 +22,32 @@ const parts = path => String(path || '').replaceAll('\\', '/').split('/').filter
 const folderKey = folder => JSON.stringify([folder.kind, folder.device, folder.path, folder.label, folder.browserId || '']);
 const cardFor = hash => hash && files.querySelector(`[data-hash="${CSS.escape(hash)}"]`);
 let activeKey = '';
+let activeLocalPath = '';
 let loadId = 0;
+let folderRequest;
 let pendingPosition = null;
+let activeListing = null;
+let cardFrame = 0;
 let picker;
+
+export function sourceTreePath(rootPath, kind, name = '') {
+  const normalized = rootPath.replaceAll('\\', '/');
+  const root = parts(normalized);
+  if (/^[a-z]:\//i.test(normalized)) return [root[0].toUpperCase(), ...root.slice(1)].join('/');
+  if (normalized.startsWith('/')) return ['Root', ...root].join('/');
+  return (kind === 'local' ? root : ['Browser', ...(root.length ? root : [name])]).join('/');
+}
 
 function describeFolder(source, kind, browserId = '') {
   const original = source.path || source.originalPath;
   if (!original) return null;
   const parent = parts(original).slice(0, -1);
   const rootPath = String(source.rootPath || '');
-  const cleanRoot = rootPath.replaceAll('\\', '/');
   const device = source.deviceName || source.sourceName || (kind === 'browser' ? 'Browser' : 'This PC');
-  const rootParts = parts(cleanRoot);
-  let treeRoot;
-  if (/^[a-z]:\//i.test(cleanRoot)) treeRoot = [rootParts[0].toUpperCase(), ...rootParts.slice(1)];
-  else if (cleanRoot.startsWith('/')) treeRoot = ['Root', ...rootParts];
-  else treeRoot = kind === 'local' ? rootParts : ['Browser', ...(rootParts.length ? rootParts : [source.sourceName || device])];
+  const treeRoot = sourceTreePath(rootPath, kind, source.sourceName || device);
   const separator = rootPath.includes('\\') ? '\\' : '/';
   const label = parent.length ? [rootPath.replace(/[\\/]+$/, ''), ...parent].filter(Boolean).join(separator) : rootPath;
-  return { kind, device, browserId, offline:source.available === false, path:[...treeRoot, ...parent].join('/'), label:label || parent.join('/') || source.sourceName || device };
+  return { kind, device, browserId, path:[treeRoot, ...parent].filter(Boolean).join('/'), label:label || parent.join('/') || source.sourceName || device };
 }
 
 export function sourceFolders(hash, data, local) {
@@ -88,33 +82,94 @@ function parseFolder(key) {
   } catch { return null; }
 }
 
-async function folderContents(folder) {
-  if (folder.kind === 'browser') {
-    if (!CLIENT) throw new Error('Browser folders unavailable');
-    if (!window.mochimonoBrowserFolders) await import('./browser-folder-sync.js');
-    return window.mochimonoBrowserFolders.tree(folder.path, folder.browserId, true);
-  }
-  const query = new URLSearchParams({ path:folder.path, recursive:'1' });
-  if (folder.kind === 'recorded') query.set('device', folder.device);
-  const path = CLIENT && folder.kind === 'local' ? '/api/client/folder-tree' : '/api/folder-tree';
-  const response = await fetch(`${path}?${query}`, { cache:'no-store' }).catch(error => {
-    throw Object.assign(new Error('Connection failed', { cause:error }), { code:'network' });
+async function requestFolderTree(query, local = false, signal) {
+  const path = local ? '/api/client/folder-tree' : '/api/folder-tree';
+  const response = await fetch(`${path}?${query}`, { cache:'no-store', signal }).catch(error => {
+    throw Object.assign(new Error('Connection failed', { cause:error }), { code:'network', local });
   });
   if (!response.ok) {
     const data = await response.json().catch(() => null);
-    throw Object.assign(new Error(data?.error || 'Folder unavailable'), { status:response.status, code:data?.code });
+    throw Object.assign(new Error(data?.error || 'Folder unavailable'), { status:response.status, code:data?.code, local });
   }
   return response.json();
 }
 
+const recentFolders = new Map();
+let folderCacheGeneration = 0;
+const listingKey = folder => JSON.stringify([folder.kind, folder.kind === 'recorded' ? folder.device : '', folder.path, folder.browserId || '']);
+
+function clearFolderCache() {
+  folderCacheGeneration++;
+  recentFolders.clear();
+}
+
+export function cachedFolderContents(folder) {
+  const key = listingKey(folder);
+  const entry = recentFolders.get(key);
+  if (!entry) return null;
+  recentFolders.delete(key);
+  if (entry.expires <= performance.now()) return null;
+  recentFolders.set(key, entry);
+  return entry.data;
+}
+
+for (const event of ['mochimono:catalog-updated', 'mochimono:local-catalog-ready', 'mochimono:local-sources', 'mochimono:browser-folders-changed', 'mochimono:sources-changed']) {
+  addEventListener(event, clearFolderCache);
+}
+
+export async function folderContents(folder, { recursive = true, signal } = {}) {
+  const generation = folderCacheGeneration;
+  const data = await fetchFolderContents(folder, recursive, signal);
+  if (recursive && !signal?.aborted && generation === folderCacheGeneration && !data.ignored && !data.unavailable && data.configured !== false && data.files.length <= 50_000) {
+    const key = listingKey(folder);
+    recentFolders.delete(key);
+    recentFolders.set(key, { data, expires:performance.now() + 30_000 });
+    let rows = 0;
+    for (const entry of recentFolders.values()) rows += entry.data.files.length;
+    while (recentFolders.size > 6 || rows > 50_000) {
+      const oldest = recentFolders.keys().next().value;
+      rows -= recentFolders.get(oldest).data.files.length;
+      recentFolders.delete(oldest);
+    }
+  }
+  return data;
+}
+
+async function fetchFolderContents(folder, recursive, signal) {
+  if (folder.kind === 'browser') {
+    if (!CLIENT) throw new Error('Browser folders unavailable');
+    if (!window.mochimonoBrowserFolders) await import('./browser-folder-sync.js');
+    return window.mochimonoBrowserFolders.tree(folder.path, folder.browserId, recursive);
+  }
+  const query = new URLSearchParams({ path:folder.path });
+  if (recursive) query.set('recursive', '1');
+  if (folder.kind === 'recorded') query.set('device', folder.device);
+  if (CLIENT) {
+    const tree = await requestFolderTree(query, true, signal);
+    if (folder.kind === 'local' || tree.configured !== false) {
+      const files = tree.files.map(([hash, index, originalPath, size, mime, dateMs, dateSource]) => {
+        const [rootPath, treeRoot, protectedCopy] = tree.roots[index];
+        const dates = timelineFields(dateMs, dateSource);
+        return { hash, size, mime, filename:originalPath.slice(originalPath.lastIndexOf('/') + 1),
+          originalPath, virtualPath:`${treeRoot}/${originalPath}`, rootPath, local:true, protected:protectedCopy,
+          sourceName:tree.device, deviceName:tree.device, ...dates, createdAt:dates.fileDate };
+      });
+      return { path:tree.path, configured:tree.configured, ignored:tree.ignored, unavailable:tree.unavailable,
+        folders:tree.folders, files, local:true };
+    }
+  }
+  return requestFolderTree(query, false, signal);
+}
+
 function showFolderFailure(folder, error) {
-  const serverFolder = folder.kind === 'recorded';
+  const serverFolder = folder.kind === 'recorded' && !error.local;
   const connectionProblem = serverFolder && (error.status === 401 || error.status === 503);
   failureMessage.textContent = error.code === 'server-not-connected' || error.status === 401
     ? 'Log in to browse this folder.'
     : connectionProblem ? 'The Mochimono server is unavailable.'
     : error.code === 'network' ? 'Couldn’t reach Mochimono. Try again.'
-    : error.status === 404 || error.name === 'NotFoundError' ? 'This folder was moved or is no longer available.'
+    : error.code === 'folder-not-configured' ? 'This folder isn’t configured on this device.'
+    : error.status === 404 || error.name === 'NotFoundError' ? 'This folder couldn’t be found.'
     : error.status === 403 || ['NotAllowedError', 'SecurityError'].includes(error.name) ? 'Mochimono doesn’t have access to this folder.'
     : serverFolder ? 'The server couldn’t load this folder.' : 'Mochimono couldn’t read this folder’s index.';
   help.hidden = !CLIENT || window.parent === window || (serverFolder && !connectionProblem);
@@ -123,7 +178,6 @@ function showFolderFailure(folder, error) {
     type:'mochimono-folder-help', server:connectionProblem,
     path:folder.path, browserId:folder.browserId
   }, location.origin);
-  ignore.hidden = true;
   failurePanel.hidden = false;
   if (viewer.hidden) retry.focus({ preventScroll:true });
 }
@@ -157,99 +211,74 @@ function restorePosition() {
       const shift = card.getBoundingClientRect().top - target.top;
       if (Math.abs(shift) > 1) scrollBy({ top:shift, behavior:'instant' });
     });
-  } else if (activeKey) title.focus({ preventScroll:true });
+  } else if (activeKey) focusFolderLocation();
 }
 
-function folderButton(folder, path, name) {
-  const button = document.createElement('button');
-  button.type = 'button';
-  button.textContent = name;
-  button.title = path;
-  if (CLIENT && folder.kind !== 'recorded') button.addEventListener('contextmenu', event => {
-    ignoreFolderMenu(event, () => ignoreTargetForTree(folder,path));
-  });
-  button.onclick = () => {
-    const key = folderKey({ ...folder, path, label:path });
-    const url = new URL(location.href);
-    url.searchParams.delete('file');
-    url.searchParams.set('inFolder', key);
-    const entry = history.state?.mochimonoFolderEntry;
-    history.pushState({ ...history.state, mochimonoViewer:false, mochimonoFolderReturn:null,
-      mochimonoFolderEntry:entry?.key === activeKey ? { key, viewer:entry.viewer, steps:(entry.steps || 1) + 1 } : null
-    }, '', url);
-    void sync();
-    title.focus({ preventScroll:true });
-  };
-  return button;
+function openPath(folder, path) {
+  const key = folderKey({ ...folder, path, label:path });
+  const url = new URL(location.href);
+  url.searchParams.delete('file');
+  url.searchParams.set('inFolder', key);
+  history.pushState({ ...history.state, mochimonoViewer:false, mochimonoFolderReturn:null, mochimonoFolderEntry:null }, '', url);
+  void sync();
+  focusFolderLocation();
 }
 
-function renderSubfolders(folder, children, rows) {
-  if (!children.length) return;
-  const depth = parts(folder.path).length;
-  const hashes = new Map(children.map(child => [child.path, new Set()]));
-  for (const file of rows) {
-    const path = parts(file.virtualPath);
-    if (path.length > depth + 1) hashes.get(path.slice(0, depth + 1).join('/'))?.add(file.hash);
-  }
-  subfolders.replaceChildren(...children.map(child => {
-    const button = folderButton(folder, child.path, child.name);
-    const count = hashes.get(child.path).size;
-    button.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg><span><strong></strong><small></small></span>';
-    button.querySelector('strong').textContent = child.name;
-    button.querySelector('small').textContent = `${count.toLocaleString()} ${count === 1 ? 'item' : 'items'}`;
-    button.title = `${child.path} · ${count.toLocaleString()} photos and videos`;
-    return button;
+const ignoreFolder = (folder, path) => CLIENT && folder.kind !== 'recorded' ? () => ignoreTargetForTree(folder, path) : null;
+
+function renderSubfolders() {
+  cardFrame = 0;
+  if (!activeListing) return;
+  const { folder, rows } = activeListing;
+  const path = parts(folder.path).join('/');
+  const files = library().browseFiles();
+  renderFolderCards(childFolders(files, rows, path).map(child => {
+    const target = [path, child.name].filter(Boolean).join('/');
+    return { ...child, key:`location:${target}`, title:target, ignore:ignoreFolder(folder, target), open:() => openPath(folder, target) };
   }));
-  subfolders.hidden = false;
 }
 
-function render(folder) {
-  nav.hidden = !folder;
-  delete nav.dataset.ignored;
-  failurePanel.hidden = true;
-  subfolders.hidden = true;
-  subfolders.replaceChildren();
-  if (!folder) return;
-  breadcrumbs.replaceChildren();
-  const path = parts(folder.path);
-  for (let index = 0; index < path.length - 1; index++) {
-    const separator = document.createElement('span');
-    separator.textContent = '›';
-    separator.setAttribute('aria-hidden', 'true');
-    if (index) breadcrumbs.append(separator);
-    breadcrumbs.append(folderButton(folder, path.slice(0, index + 1).join('/'), path[index]));
-  }
-  title.textContent = path.at(-1) || folder.label;
-  title.title = `${folder.device} · ${folder.label}`;
-  title.oncontextmenu = CLIENT && folder.kind !== 'recorded' ? event => {
-    if (!nav.hasAttribute('data-ignored')) ignoreFolderMenu(event, () => ignoreTargetForTree(folder, folder.path));
-  } : null;
-  breadcrumbs.scrollLeft = breadcrumbs.scrollWidth;
-  ignore.hidden = !CLIENT || folder.kind === 'recorded';
-  ignore.textContent = 'Ignore folder…';
-  ignore.onclick = async () => {
-    ignore.disabled = true;
-    try {
-      await ignoreSource(await ignoreTargetForTree(folder, folder.path), true);
-    } catch (error) { alert(error.message); }
-    finally { ignore.disabled = false; }
-  };
-  const entry = history.state?.mochimonoFolderEntry;
-  back.textContent = entry?.key === activeKey ? (entry.viewer ? '← Back to image' : '← Back to results') : '← All files';
-  status.textContent = 'Loading…';
+function localPath(folder) {
+  if (!CLIENT || folder?.kind !== 'local') return '';
+  const path = parts(folder.path).join('/');
+  if (/^[a-z]:$/i.test(path)) return `${path}/`;
+  if (/^[a-z]:\//i.test(path)) return path;
+  if (path === 'Root' || path.startsWith('Root/')) return path.slice(4) || '/';
+  return '';
+}
+
+function renderTrail(folder, { ignored = false, indexedOnly = false } = {}) {
+  activeLocalPath = localPath(folder);
+  if (!folder) return renderFolderTrail();
+  const local = activeLocalPath;
+  const names = parts(folder.path);
+  if (!names.length) names.push(folder.label);
+  renderFolderTrail(names.map((name, index) => {
+    const earlier = index < names.length - 1;
+    const path = earlier ? names.slice(0, index + 1).join('/') : folder.path;
+    return { name, title:earlier ? path : local ? `Open in Explorer: ${local}` : `${folder.device} · ${folder.label}`,
+      ignore:earlier || !ignored ? ignoreFolder(folder, path) : null,
+      open:earlier ? () => openPath(folder, path) : local ? () => void openLocalFolder(local) : null };
+  }), indexedOnly);
 }
 
 async function sync() {
   const key = folderParam();
   if (key === activeKey || !library()) return;
   const id = ++loadId;
-  const folder = parseFolder(key);
+  folderRequest?.abort();
+  folderRequest = null;
+  let folder = parseFolder(key);
   activeKey = key;
   root.dataset.exactFolder = folder ? key : '';
   if (folder) root.dataset.exactFolderState = 'loading';
   else delete root.dataset.exactFolderState;
   pendingPosition = null;
-  render(folder);
+  activeListing = null;
+  failurePanel.hidden = true;
+  renderTrail(folder);
+  renderFolderCards([], folder ? 'Loading folder…' : '');
+  dispatchEvent(new CustomEvent('mochimono:filters-changed'));
   if (!folder) {
     library().setExactFolder(null);
     window.mochimonoVisualWorkCoordinator?.resume('folder');
@@ -257,29 +286,35 @@ async function sync() {
   } else {
     window.mochimonoVisualWorkCoordinator?.pause('folder');
     window.mochimonoAIGlobalSort?.pause?.('folder');
-    library().setExactFolder([]);
+    const cached = cachedFolderContents(folder);
+    if (!cached) library().setExactFolder([]);
     window.mochimonoNavigation?.restoreView();
-    if (viewer.hidden) scrollTo({ top:0, left:0, behavior:'instant' });
+    if (viewer.hidden && scrollY) scrollTo({ top:0, left:0, behavior:'instant' });
     try {
-      const { files:rows, folders, ignored } = await folderContents(folder);
+      const data = cached || await folderContents(folder, { signal:(folderRequest = new AbortController()).signal });
+      const { files:rows, ignored, configured, unavailable, local } = data;
       if (id !== loadId) return;
-      status.textContent = '';
+      if (local && folder.kind === 'recorded') folder = { ...folder, kind:'local' };
       if (ignored) {
-        nav.dataset.ignored = '';
+        renderTrail(folder, { ignored:true });
+        renderFolderCards([], 'Folder ignored');
         root.dataset.exactFolderState = 'ignored';
-        ignore.textContent = 'Ignored items…';
-        ignore.onclick = openIgnoredItems;
         library().setExactFolder([]);
         return;
       }
+      if (configured === false) throw Object.assign(new Error('Folder not configured'), { code:'folder-not-configured' });
       delete root.dataset.exactFolderState;
-      const visibleRows = library().setExactFolder(rows);
-      renderSubfolders(folder, folders, visibleRows);
+      if (unavailable) root.dataset.exactFolderState = 'unavailable';
+      else if (folder.kind === 'recorded' && !rows.length) root.dataset.exactFolderState = 'no-server-records';
+      renderTrail(folder, { indexedOnly:unavailable && rows.length > 0 });
+      library().setExactFolder(rows);
+      activeListing = { folder, rows };
+      renderSubfolders();
       pendingPosition = { hash:history.state?.mochimonoFolderEntry?.key === key ? history.state.mochimonoFolderEntry.hash : '', center:true };
     } catch (error) {
       if (id !== loadId) return;
       root.dataset.exactFolderState = 'error';
-      status.textContent = '';
+      renderFolderCards();
       library().setExactFolder([]);
       showFolderFailure(folder, error);
       return;
@@ -293,6 +328,10 @@ async function sync() {
 export function browseFolder(folder, hash) {
   if (!library()) return;
   const key = folderKey(folder);
+  if (viewer.hidden && activeLocalPath && localPath(folder) === activeLocalPath) {
+    void openLocalFolder(activeLocalPath);
+    return;
+  }
   if (key === folderParam()) {
     if (!viewer.hidden) document.querySelector('#viewer-close').click();
     return;
@@ -306,7 +345,7 @@ export function browseFolder(folder, hash) {
   const next = new URL(origin);
   next.searchParams.delete('file');
   next.searchParams.set('inFolder', key);
-  history.pushState({ ...state, mochimonoViewer:false, mochimonoFolderReturn:null, mochimonoFolderEntry:{ key, hash, viewer:fromViewer, steps:1 } }, '', next);
+  history.pushState({ ...state, mochimonoViewer:false, mochimonoFolderReturn:null, mochimonoFolderEntry:{ key, hash } }, '', next);
   closeViewerForNavigation();
   void sync();
 }
@@ -331,7 +370,7 @@ export function chooseFolder(anchor, folders, hash, onBrowse) {
     const name = document.createElement('strong');
     name.textContent = folder.name;
     const detail = document.createElement('small');
-    detail.textContent = `${folder.device} · ${folder.label}${folder.offline ? ' · Offline' : folder.kind === 'recorded' ? ' · Recorded origin' : ''}`;
+    detail.textContent = `${folder.device} · ${folder.label}`;
     option.append(name, detail);
     option.onclick = () => { popup.hidePopover(); onBrowse?.(); browseFolder(folder, hash); };
     popup.append(option);
@@ -350,13 +389,11 @@ export function chooseFolder(anchor, folders, hash, onBrowse) {
 retry.onclick = () => {
   activeKey = '';
   void sync();
-  title.focus({ preventScroll:true });
+  focusFolderLocation();
 };
-back.onclick = () => {
-  const entry = history.state?.mochimonoFolderEntry;
-  if (entry?.key === activeKey) history.go(-(entry.steps || 1));
-  else window.mochimonoHome?.('replace');
-};
+window.addEventListener('mochimono:browse-results', () => {
+  if (activeListing && !cardFrame) cardFrame = requestAnimationFrame(renderSubfolders);
+});
 window.mochimonoExactFolder = { sync };
 window.addEventListener('mochimono:sources-changed', () => {
   if (!folderParam()) return;
@@ -369,8 +406,10 @@ window.addEventListener('popstate', () => {
 });
 window.addEventListener('mochimono:library-ready', sync);
 window.addEventListener('mochimono:browser-folder-sync', event => {
+  if (event.detail?.state !== 'done') return;
+  clearFolderCache();
   const folder = parseFolder(activeKey);
-  if (event.detail?.state !== 'done' || !folder?.browserId || folder.browserId !== event.detail.id) return;
+  if (!folder?.browserId || folder.browserId !== event.detail.id) return;
   activeKey = '';
   void sync();
 });

@@ -15,14 +15,14 @@ function dispatch(control, typeName = 'change') {
 
 function cleanHomeUrl() {
   const url = new URL(location.href);
-  for (const key of ['collection', 'source', 'path', 'folder', 'inFolder', 'tree', 'view', 'file', 'q', 'origin', 'type', 'sort', 'where', 'protection']) {
+  for (const key of ['collection', 'source', 'path', 'folder', 'inFolder', 'view', 'file', 'q', 'origin', 'type', 'sort', 'where', 'protection']) {
     url.searchParams.delete(key);
   }
+  if (views.querySelector('[data-view="list"].active')) url.searchParams.set('view', 'list');
   return url;
 }
 
 export function showAllFiles(historyMode = 'push') {
-  const activeView = views?.querySelector('[data-view].active')?.dataset.view || 'grid';
   const cleanUrl = cleanHomeUrl();
 
   if (historyMode === 'push' && cleanUrl.href !== location.href) {
@@ -30,49 +30,24 @@ export function showAllFiles(historyMode = 'push') {
   }
   if (cleanUrl.href !== location.href) history.replaceState(history.state, '', cleanUrl);
 
-  window.mochimonoExactFolder?.sync();
-  window.mochimonoSourceFolder?.clear?.({ updateUrl:false });
-  window.mochimonoTags?.setFilter?.('');
+  window.mochimonoLibrary.resetHome(() => {
+    window.mochimonoExactFolder?.sync();
+    window.mochimonoSourceFolder?.clear();
+    window.mochimonoTags?.setFilter('');
 
-  // Set every control first, then dispatch its normal UI event. This makes each
-  // listener observe the complete home state instead of temporarily rebuilding
-  // URL/filter state from controls that have not been reset yet.
-  if (search) search.value = '';
-  if (collection) collection.value = '';
-  if (locationFilter) locationFilter.value = '';
-  if (protectionFilter) protectionFilter.value = '';
-  if (source) source.value = '';
-  if (sort) sort.value = 'date-desc';
-
-  if (activeView === 'folders') {
-    window.mochimonoNavigation?.suppressNextView?.();
-    views?.querySelector('[data-view="grid"]')?.click();
-  }
-
-  // Home means the default content for the active presentation: Grid is the
-  // visual media browser; List is the complete file browser.
-  if (window.mochimonoNavigation?.resetTypeDefault) {
-    window.mochimonoNavigation.resetTypeDefault();
-  } else if (type) {
-    type.value = (views?.querySelector('[data-view].active')?.dataset.view || 'grid') === 'grid' ? 'media' : '';
-  }
-
-  // Always dispatch, even when a control already visually shows its default.
-  // Its owning module may still have active internal state from navigation or a
-  // previously applied smart/dynamic filter.
-  dispatch(search, 'input');
-  dispatch(collection);
-  dispatch(locationFilter);
-  dispatch(protectionFilter);
-  dispatch(source);
-  dispatch(sort);
-  dispatch(type);
+    // Keep the controls' normal side effects, but publish the grid only once.
+    search.value = collection.value = locationFilter.value = protectionFilter.value = source.value = type.value = '';
+    sort.value = 'date-desc';
+    dispatch(search, 'input');
+    for (const control of [collection, locationFilter, protectionFilter, source, sort, type]) dispatch(control);
+  });
 
   // Event handlers above also maintain URL state. Make the home URL canonical
   // after they finish their synchronous reset work.
   const finalUrl = cleanHomeUrl();
   if (finalUrl.href !== location.href) history.replaceState(history.state, '', finalUrl);
 
+  window.dispatchEvent(new CustomEvent('mochimono:home'));
   window.scrollTo({ top: 0, left: 0, behavior: 'auto' });
 }
 

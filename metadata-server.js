@@ -1,4 +1,6 @@
+import { createHash } from 'node:crypto';
 import { db, json, now, readJson, catalogVersion } from './lib/server-context.js';
+import { THUMB_VERSION } from './thumbnail-server.js';
 import { validHash } from './lib/store.js';
 import { handleFolderTreeServer } from './folder-tree-server.js';
 import { handleTags } from './tags-server.js';
@@ -17,15 +19,22 @@ function withProtection(rows) {
 function catalogPage(url) {
   const after = String(url.searchParams.get('after') || '');
   const limit = Math.max(1, Math.min(5000, Number(url.searchParams.get('limit') || 5000)));
+  const firstScreen = url.searchParams.get('first') === '1';
   const rows = db.prepare(`
+    WITH page AS MATERIALIZED (
+      SELECT hash, size, mime, created_at FROM objects WHERE state='active' AND hash > ?
+      ORDER BY ${firstScreen ? 'created_at DESC, hash' : 'hash'} LIMIT ?
+    )
     SELECT o.hash, o.size, o.mime, o.created_at AS createdAt,
            COALESCE(MIN(s.filename), o.hash) AS filename,
            COALESCE(MIN(s.original_path), '') AS originalPath,
            CASE WHEN MIN(COALESCE(ir.root_path, '')) = MAX(COALESCE(ir.root_path, '')) THEN MIN(ir.root_path) END AS rootPath,
            MIN(s.mtime) AS mtime, mm.captured_at AS capturedAt, mm.source AS embeddedSource,
            COALESCE(MAX(s.created_at), o.created_at) AS addedAt,
-           COALESCE(NULLIF(MAX(mm.width), 0), 0) AS width,
-           COALESCE(NULLIF(MAX(mm.height), 0), 0) AS height,
+           COALESCE(NULLIF(mm.width, 0), th.width, 0) AS width,
+           COALESCE(NULLIF(mm.height, 0), th.height, 0) AS height,
+           th.created_at AS previewRevision, th.duration AS duration,
+           rd.rendition_hash AS compactHash,
            GROUP_CONCAT(DISTINCT (SELECT MIN(i2.id) FROM imports i2 WHERE i2.source_name = i.source_name)) AS importIds,
            GROUP_CONCAT(DISTINCT s.import_id) AS exactImportIds,
            COALESCE(GROUP_CONCAT(DISTINCT s.filename || ' ' || s.original_path || ' ' || COALESCE(ir.root_path, '')), '') AS searchText,
@@ -40,21 +49,33 @@ function catalogPage(url) {
            (SELECT COUNT(*) FROM replicas r WHERE r.object_hash = o.hash) AS backupCount,
            NOT EXISTS (SELECT 1 FROM object_integrity oi WHERE oi.hash = o.hash AND oi.status != 'healthy') AS serverStored,
            COALESCE((SELECT oi.status FROM object_integrity oi WHERE oi.hash = o.hash), 'unknown') AS integrityStatus
-    FROM objects o
+    FROM page o
     LEFT JOIN sources s ON s.object_hash = o.hash
     LEFT JOIN imports i ON i.id = s.import_id
     LEFT JOIN import_roots ir ON ir.import_id = s.import_id
     LEFT JOIN media_metadata mm ON mm.object_hash = o.hash
-    WHERE o.state = 'active' AND o.hash > ?
+    LEFT JOIN thumbnails th ON th.object_hash = o.hash AND th.version = ?
+    LEFT JOIN renditions rd ON rd.original_hash = o.hash
     GROUP BY o.hash
-    ORDER BY o.hash
-    LIMIT ?
-  `).all(after, limit);
+    ORDER BY ${firstScreen ? 'o.created_at DESC, o.hash' : 'o.hash'}
+  `).all(after, firstScreen ? Math.min(limit, 160) : limit, THUMB_VERSION);
+  const files = rows.map(row => withFileDate({ ...row, previewReady:Boolean(row.previewRevision) }));
   return {
-    files: withProtection(rows.map(withFileDate)),
-    nextAfter: rows.length === limit ? rows.at(-1).hash : null,
-    version: catalogVersion()
+    files: firstScreen ? files : withProtection(files),
+    nextAfter: !firstScreen && rows.length === limit ? rows.at(-1).hash : null
   };
+}
+
+function sendCatalogPage(req, res, page) {
+  const body = JSON.stringify(page);
+  const etag = `"${createHash('sha256').update(body).digest('base64url')}"`;
+  const headers = { etag, 'cache-control':'private, no-cache' };
+  if (req.headers['if-none-match'] === etag) {
+    res.writeHead(304, headers);
+    return res.end();
+  }
+  res.writeHead(200, { ...headers, 'content-type':'application/json; charset=utf-8', 'content-length':Buffer.byteLength(body) });
+  res.end(body);
 }
 
 function importSources(url, importId) {
@@ -215,11 +236,13 @@ export async function handleMetadata(req, res, url) {
   if (!isRoute) return false;
 
   if (req.method === 'GET' && url.pathname === '/api/catalog') {
-    json(res, 200, catalogPage(url));
+    const page = catalogPage(url);
+    if (url.searchParams.get('browse') === '1') sendCatalogPage(req, res, page);
+    else json(res, 200, { ...page, version:catalogVersion() });
     return true;
   }
   if (req.method === 'GET' && url.pathname === '/api/catalog/version') {
-    json(res, 200, { version: catalogVersion() });
+    json(res, 200, { version: `${catalogVersion()}${url.searchParams.get('browse') === '1' ? ':browse-v1' : ''}` });
     return true;
   }
   if (importSourcesMatch && req.method === 'GET') {

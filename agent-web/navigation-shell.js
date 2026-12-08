@@ -7,7 +7,7 @@ const header = document.querySelector('.client-header');
 const brand = document.querySelector('.client-header .app-brand');
 const toastNode = document.querySelector('#toast');
 const folders = document.querySelector('#folders');
-const NAV_PARAMS = ['view', 'tree', 'source', 'path', 'folder', 'inFolder', 'collection', 'file', 'q', 'origin', 'type', 'sort', 'where', 'protection'];
+const NAV_PARAMS = ['view', 'source', 'path', 'folder', 'inFolder', 'collection', 'file', 'copies', 'q', 'origin', 'type', 'sort', 'where', 'protection'];
 
 let restoringPage = false;
 

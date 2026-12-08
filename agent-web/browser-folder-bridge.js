@@ -4,7 +4,6 @@ const DB_VERSION = 1;
 const SOURCES = 'sources';
 const FILES = 'files';
 const SHA256 = /^[a-f0-9]{64}$/;
-const WRAPPED = Symbol('mochimonoBrowserCloudPreflight');
 
 function openDb() {
   return new Promise((resolve, reject) => {
@@ -47,6 +46,7 @@ function libraryFile(row, source) {
   const filename = String(row.path || '').split('/').at(-1) || row.path;
   return {
     hash:String(row.hash || ''),
+    replacesHash:String(row.replacesHash || ''),
     size:Number(row.size) || 0,
     mime:row.mime || 'application/octet-stream',
     filename,
@@ -75,104 +75,23 @@ async function browserCatalog() {
   return result;
 }
 
-async function writeCloudState(source, rows) {
-  const db = await openDb();
-  await new Promise((resolve, reject) => {
-    const tx = db.transaction([SOURCES, FILES], 'readwrite');
-    tx.objectStore(SOURCES).put(source);
-    const store = tx.objectStore(FILES);
-    for (const row of rows) store.put({ ...row, key:row.key || `${source.id}\u0000${row.path}` });
-    tx.oncomplete = resolve;
-    tx.onerror = () => reject(tx.error);
-    tx.onabort = () => reject(tx.error || new Error('Could not update browser folder Cloud state'));
-  }).finally(() => db.close());
-}
-
-async function cloudPreflight(id) {
-  const { sources, files } = await snapshot();
-  const source = sources.find(item => String(item.id) === String(id));
-  if (!source?.cloud) return false;
-  const rows = files.filter(row => sourceIdFromRow(row) === String(source.id));
-  if (!rows.length) return false;
-
-  let importMissing = !Number(source.importId);
-  if (!importMissing) {
-    const response = await fetch(`/api/folders?import=${encodeURIComponent(source.importId)}`, { cache:'no-store' });
-    if (response.status === 404) importMissing = true;
-    else if (!response.ok) throw new Error((await response.json().catch(() => ({}))).error || 'Could not verify Cloud folder');
-  }
-
-  if (importMissing) {
-    source.importId = 0;
-    source.lastSynced = '';
-    for (const row of rows) row.cloudSynced = false;
-    await writeCloudState(source, rows);
-    return true;
-  }
-
-  const syncedHashes = [...new Set(rows.filter(row => row.cloudSynced === true && SHA256.test(String(row.hash || ''))).map(row => String(row.hash)))];
-  if (!syncedHashes.length) return false;
-  const unavailable = new Set();
-  for (let offset = 0; offset < syncedHashes.length; offset += 1000) {
-    const response = await fetch('/api/objects/check', {
-      method:'POST',
-      headers:{ 'content-type':'application/json' },
-      body:JSON.stringify({ hashes:syncedHashes.slice(offset, offset + 1000) })
-    });
-    const data = await response.json().catch(() => ({}));
-    if (!response.ok) throw new Error(data.error || 'Could not verify Cloud files');
-    for (const hash of [...(data.missing || []), ...(data.ignored || [])]) unavailable.add(String(hash));
-  }
-  if (!unavailable.size) return false;
-  source.lastSynced = '';
-  for (const row of rows) if (unavailable.has(String(row.hash))) row.cloudSynced = false;
-  await writeCloudState(source, rows);
-  return true;
-}
-
 function notifyFrame() {
   try { frame?.contentWindow?.postMessage({ type:'mochimono-browser-catalog-changed' }, location.origin); } catch {}
 }
 
-function wrapApi(api) {
-  if (!api || api[WRAPPED]) return api;
-  const sync = api.sync?.bind(api);
-  if (sync) api.sync = async (id, options) => {
-    await cloudPreflight(id);
-    return sync(id, options);
-  };
-  api.catalog = browserCatalog;
-  Object.defineProperty(api, WRAPPED, { value:true });
-  return api;
-}
-
 function patchCurrentApi() {
-  if (window.mochimonoBrowserFolders) wrapApi(window.mochimonoBrowserFolders);
-}
-
-async function repairCloudSources() {
-  const { sources } = await snapshot();
-  for (const source of sources) {
-    if (source?.cloud !== true) continue;
-    await cloudPreflight(source.id).catch(() => {});
-  }
-  notifyFrame();
+  if (window.mochimonoBrowserFolders) window.mochimonoBrowserFolders.catalog = browserCatalog;
 }
 
 window.mochimonoBrowserFolderCatalog = browserCatalog;
 window.addEventListener('mochimono:browser-folders-ready', () => {
   patchCurrentApi();
-  void repairCloudSources();
   notifyFrame();
 });
 window.addEventListener('mochimono:browser-folders-changed', notifyFrame);
 window.addEventListener('mochimono:browser-folder-sync', event => {
-  if (event.detail?.state === 'done') notifyFrame();
+  if (event.detail?.state === 'done' || event.detail?.state === 'error') notifyFrame();
 });
 frame?.addEventListener('load', notifyFrame);
 
-const originalActivate = window.mochimonoBrowserFolderShell?.activate;
-if (originalActivate) {
-  window.mochimonoBrowserFolderShell.activate = async (...args) => wrapApi(await originalActivate(...args));
-}
 patchCurrentApi();

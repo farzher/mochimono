@@ -117,12 +117,7 @@ function snapNative(metrics, previousRelative, requestedRelative) {
 }
 
 function viewerHashes() {
-  const library = window.mochimonoLibrary;
-  if (!library) return [];
-  if (library.state?.().view === 'folders') {
-    return (library.folderContents?.()?.files || []).map(file => String(file?.hash || '')).filter(Boolean);
-  }
-  return library.filteredHashes?.() || [];
+  return window.mochimonoLibrary?.filteredHashes?.() || [];
 }
 
 function navigateViewerBy(step) {
@@ -227,8 +222,9 @@ function setScaleAt(nextScale, clientX, clientY, animate = false) {
   scale = Math.max(min, Math.min(max, snapNative(metrics, oldScale, scale)));
   if (Math.abs(scale - 1) <= .01) return resetZoom(animate);
 
-  const offsetX = clientX - innerWidth / 2;
-  const offsetY = clientY - innerHeight / 2;
+  const rect = stage.getBoundingClientRect();
+  const offsetX = clientX - rect.left - rect.width / 2;
+  const offsetY = clientY - rect.top - rect.height / 2;
   const anchorX = (offsetX - zoom.x) / oldScale;
   const anchorY = (offsetY - zoom.y) / oldScale;
   zoom.scale = scale;
@@ -441,5 +437,5 @@ if (stage && viewer) {
 
   bindCurrentImage();
   document.documentElement.classList.toggle('viewer-open', !viewer.hidden);
-  window.addEventListener('resize', () => { if (!viewer.hidden && !touchZoomed()) applyZoom(); }, { passive: true });
+  new ResizeObserver(() => { if (!viewer.hidden) applyZoom(); }).observe(stage);
 }

@@ -8,6 +8,7 @@ if (storagePane) {
   const style = document.createElement('style');
   style.textContent = `
     .friend-dialog .field-stack{gap:10px;grid-template-columns:minmax(0,1fr)}
+    [data-friend-recovery],#friendRecoveryKey{-webkit-text-security:disc}
     .friend-inline{display:flex;gap:7px}.friend-inline input{min-width:0;flex:1}
     .friend-secret-dialog .dialog-head{align-items:center}
     .friend-secret-dialog h3{min-width:0;overflow-wrap:anywhere}
@@ -22,12 +23,13 @@ if (storagePane) {
 
   const addDialog = document.createElement('dialog');
   addDialog.className = 'small-dialog friend-dialog';
+  addDialog.setAttribute('aria-labelledby', 'friendAddTitle');
   addDialog.innerHTML = `
-    <div class="dialog-head"><h3>Add Friend Drive</h3><button class="icon" data-friend-close aria-label="Close">×</button></div>
+    <div class="dialog-head"><h3 id="friendAddTitle">Add Friend Drive</h3></div>
     <div class="field-stack">
       <input data-friend-invite autocomplete="off" spellcheck="false" placeholder="Invite code">
-      <input data-friend-name placeholder="Name (optional)">
-      <input data-friend-recovery type="password" autocomplete="off" spellcheck="false" placeholder="Recovery key (if reconnecting)">
+      <input data-friend-name autocomplete="off" placeholder="Drive name (optional)">
+      <input data-friend-recovery type="text" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Recovery key (if reconnecting)">
       <p class="backup-error" data-error role="status" hidden></p>
     </div>
     <div class="dialog-actions"><button data-use-folder class="secondary">Restore from folder</button><div class="spacer"></div><button data-friend-save class="primary">Connect</button></div>`;
@@ -35,8 +37,9 @@ if (storagePane) {
 
   const offerDialog = document.createElement('dialog');
   offerDialog.className = 'small-dialog friend-dialog';
+  offerDialog.setAttribute('aria-labelledby', 'friendOfferTitle');
   offerDialog.innerHTML = `
-    <div class="dialog-head"><h3>Offer storage</h3><button class="icon" data-offer-close>×</button></div>
+    <div class="dialog-head"><h3 id="friendOfferTitle">Offer storage</h3></div>
     <div class="field-stack">
       <input data-offer-name placeholder="Name">
       <div class="friend-inline"><input data-offer-path placeholder="Folder or drive" aria-label="Folder or drive" readonly><button data-offer-choose class="secondary">Choose</button></div>
@@ -51,14 +54,15 @@ if (storagePane) {
   filesDialog.className = 'small-dialog friend-dialog';
   filesDialog.setAttribute('aria-labelledby', 'recoverFriendFilesTitle');
   filesDialog.innerHTML = `
-    <div class="dialog-head"><h3 id="recoverFriendFilesTitle">Recover Friend Drive files</h3><button class="icon" data-close aria-label="Close">×</button></div>
+    <div class="dialog-head"><h3 id="recoverFriendFilesTitle">Recover Friend Drive files</h3></div>
     <div class="field-stack">
       <label class="field-label" for="friendRecoverySource">Backup folder</label>
-      <div class="friend-inline"><input id="friendRecoverySource"><button class="secondary" data-pick="friendRecoverySource">Choose</button></div>
+      <div class="friend-inline"><input id="friendRecoverySource" autocomplete="off"><button class="secondary" data-pick="friendRecoverySource">Choose</button></div>
       <label class="field-label" for="friendRecoveryDestination">Destination</label>
-      <div class="friend-inline"><input id="friendRecoveryDestination"><button class="secondary" data-pick="friendRecoveryDestination">Choose</button></div>
+      <div class="friend-inline"><input id="friendRecoveryDestination" autocomplete="off"><button class="secondary" data-pick="friendRecoveryDestination">Choose</button></div>
       <label class="field-label" for="friendRecoveryKey">Recovery key</label>
-      <input id="friendRecoveryKey" type="password" autocomplete="off" spellcheck="false">
+      <input id="friendRecoveryKey" type="text" autocomplete="off" autocapitalize="off" spellcheck="false">
+      <p class="backup-note">Requires an intact encrypted index. If the catalog is damaged, intact files can be restored by hash without their names or paths.</p>
       <p class="backup-error" data-error role="status" hidden></p>
     </div>
     <div class="dialog-actions"><div class="spacer"></div><button class="secondary" data-close>Cancel</button><button class="primary" data-recover>Restore files</button></div>`;
@@ -68,7 +72,7 @@ if (storagePane) {
   secretDialog.className = 'small-dialog friend-dialog friend-secret-dialog';
   secretDialog.setAttribute('aria-labelledby', 'friendSecretTitle');
   secretDialog.innerHTML = `
-    <div class="dialog-head"><h3 id="friendSecretTitle"></h3><button class="icon" data-secret-close aria-label="Close">×</button></div>
+    <div class="dialog-head"><h3 id="friendSecretTitle"></h3></div>
     <div class="friend-secret-body">
       <code class="friend-secret"></code>
       <p class="friend-secret-note"></p>
@@ -87,11 +91,11 @@ if (storagePane) {
 
   const restoreDialog = document.createElement('dialog');
   restoreDialog.className = 'small-dialog friend-dialog';
-  restoreDialog.innerHTML = '<div class="dialog-head"><h3>Restore friend backup</h3><button class="icon" data-friend-restore-close>×</button></div><div data-friend-restore-summary class="restore-summary">Loading…</div><div class="dialog-actions"><div class="spacer"></div><button data-friend-restore-close class="secondary">Cancel</button><button data-friend-restore-start class="primary">Restore</button></div>';
+  restoreDialog.setAttribute('aria-labelledby', 'friendRestoreTitle');
+  restoreDialog.innerHTML = '<div class="dialog-head"><h3 id="friendRestoreTitle">Restore friend backup</h3></div><div data-friend-restore-summary class="restore-summary">Loading…</div><div class="dialog-actions"><div class="spacer"></div><button data-friend-restore-close class="secondary">Cancel</button><button data-friend-restore-start class="primary">Restore</button></div>';
   document.body.append(restoreDialog);
 
   let friendBackups = [];
-  let shares = [];
   let restoreId = '';
   let refreshPromise = null;
 
@@ -121,18 +125,12 @@ if (storagePane) {
   const local = (path, options) => request(friendOrigin, path, options);
   const main = (path, options) => request('', path, options);
   const backupById = id => friendBackups.find(item => String(item.id) === String(id));
-  const shareById = id => shares.find(item => String(item.id) === String(id));
 
   async function refresh() {
     if (refreshPromise) return refreshPromise;
-    refreshPromise = Promise.all([
-      local('/local/friend-backups').catch(() => ({ backups:[] })),
-      local('/local/friend-shares').catch(() => ({ shares:[] }))
-    ]).then(([backupData, shareData]) => {
-      friendBackups = backupData.backups || [];
-      shares = shareData.shares || [];
+    refreshPromise = local('/local/friend-backups').catch(() => ({ backups:[] })).then(data => {
+      friendBackups = data.backups || [];
       dispatchEvent(new CustomEvent('mochimono:friend-storage-changed'));
-      return { friendBackups, shares };
     }).finally(() => { refreshPromise = null; });
     return refreshPromise;
   }
@@ -158,12 +156,6 @@ if (storagePane) {
       note:'Save this key outside this PC. You’ll need it to recover your files if this PC is lost.',
       target
     });
-  }
-
-  async function showShareInvite(share) {
-    const { code } = await local(`/local/friend-shares/${encodeURIComponent(share.id)}/invite`, { method:'POST' });
-    showSecret({ title:'Friend storage invite', value:code, label:'Copy code', note:'Single use · No expiration' });
-    refresh().catch(() => {});
   }
 
   async function action(id, verb) {
@@ -206,31 +198,6 @@ if (storagePane) {
     return false;
   }
 
-  async function shareAction(id, verb) {
-    let share = shareById(id);
-    if (!share) {
-      await refresh();
-      share = shareById(id);
-    }
-    if (!share) return false;
-    try {
-      if (verb === 'invite') {
-        await showShareInvite(share);
-        return true;
-      }
-      if (verb === 'revoke' || verb === 'pause' || verb === 'resume') {
-        await local(`/local/friend-shares/${encodeURIComponent(share.id)}/${verb}`, { method:'POST' });
-        await refresh();
-        toast({ revoke:'Invite revoked', pause:'Sharing paused', resume:'Sharing resumed' }[verb]);
-        return true;
-      }
-    } catch (error) {
-      toast(error.message);
-      return true;
-    }
-    return false;
-  }
-
   savedKey.onclick = async () => {
     const id = savedKey.dataset.savedKey;
     savedKey.disabled = true;
@@ -247,7 +214,6 @@ if (storagePane) {
     }
   };
 
-  addDialog.querySelectorAll('[data-friend-close]').forEach(button => button.onclick = () => addDialog.close());
   offerDialog.querySelectorAll('[data-offer-close]').forEach(button => button.onclick = () => offerDialog.close());
   secretDialog.querySelectorAll('[data-secret-close]').forEach(button => button.onclick = () => secretDialog.close());
   restoreDialog.querySelectorAll('[data-friend-restore-close]').forEach(button => button.onclick = () => restoreDialog.close());
@@ -326,9 +292,10 @@ if (storagePane) {
       });
       offerDialog.close();
       offerDialog.querySelectorAll('input').forEach(input => { input.value = ''; });
-      await refresh();
-      try { await showShareInvite(share); }
+      let code;
+      try { ({ code } = await local(`/local/friend-shares/${encodeURIComponent(share.id)}/invite`, { method:'POST' })); }
       catch (error) { toast(`Share saved. ${error.message}`); }
+      dispatchEvent(new CustomEvent('mochimono:friend-share-added', { detail:{ id:share.id, code } }));
     } catch (error) { recoveryError(offerDialog, error.message); }
     finally { updateOfferAction(); }
   };
@@ -402,8 +369,7 @@ if (storagePane) {
       recoveryError(offerDialog);
       offerDialog.showModal();
     },
-    backup:backupAction,
-    share:shareAction
+    backup:backupAction
   };
   refresh().catch(() => {});
   window.addEventListener('focus', () => { if (!storagePane.hidden) refresh().catch(() => {}); });

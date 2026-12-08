@@ -51,7 +51,7 @@ function cleanSmartSpec(value) {
   const sourceName = String(spec.sourceName || '').slice(0, 200);
   const sort = String(spec.sort || 'date-desc');
   const allowedTypes = new Set(['', 'media', 'image', 'video', 'audio', 'application', 'other']);
-  const allowedSorts = new Set(['date-desc', 'date-asc', 'size-desc']);
+  const allowedSorts = new Set(['date-desc', 'size-desc', 'name-asc']);
   return {
     query,
     type: allowedTypes.has(type) ? type : '',

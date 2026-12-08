@@ -5,7 +5,6 @@ const viewer = document.querySelector('#viewer');
 const viewerOpen = document.querySelector('#viewer-open');
 const sort = document.querySelector('#sort');
 const views = document.querySelector('#views');
-const fileCount = document.querySelector('#fileCount');
 const dateRail = document.querySelector('#dateRail');
 const commandbar = document.querySelector('.commandbar');
 
@@ -502,6 +501,8 @@ function install(result, images, resetScroll, key) {
   similarityModel = {
     version:`similarity-groups:${mode}:${generation}:${ordered.length}`,
     sort:`similarity-groups:${mode}:${generation}`,
+    countLabel:ordered.length === 1 ? 'image' : 'images',
+    countTitle:`${result.groups.toLocaleString()} similarity groups`,
     items:result.order.map(tuple)
   };
   window.mochimonoGridModel = similarityModel;
@@ -513,12 +514,6 @@ function install(result, images, resetScroll, key) {
   updateProgress(images.length, images.length, result.groups
     ? `${result.groups.toLocaleString()} groups · ${result.matched.toLocaleString()} images · largest group ${result.groupInfo[0]?.size || 0}`
     : `No ${config.label.toLowerCase()} found`);
-
-  if (fileCount) {
-    fileCount.hidden = false;
-    fileCount.textContent = `${result.matched.toLocaleString()} images`;
-    fileCount.title = `${result.groups.toLocaleString()} similarity groups`;
-  }
 
   requestAnimationFrame(() => {
     decorate(files);
@@ -748,7 +743,7 @@ bar.querySelector('.similarity-sort-close').addEventListener('click', () => {
 });
 
 rail.addEventListener('pointerdown', event => {
-  if (!active || rail.hidden) return;
+  if (!active || rail.hidden || event.button !== 0) return;
   railDragging = true;
   rail.classList.add('dragging');
   try { rail.setPointerCapture(event.pointerId); } catch {}

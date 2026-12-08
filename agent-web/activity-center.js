@@ -1,4 +1,5 @@
 import './navigation-ux.js';
+import { browserFolderProgress } from './folder-status.js';
 import { showThumbnailFailures } from './thumbnail-failures.js';
 
 const host = document.querySelector('.client-head-actions');
@@ -13,6 +14,8 @@ if (host) {
   let timer = 0;
   let busy = false;
   let lastModel = null;
+  let work = {jobs:[]};
+  let workPending = null;
   let lastRefreshAt = 0;
   let interactionUntil = 0;
   let recentOpen = sessionStorage.getItem(RECENT_OPEN_KEY) === '1';
@@ -34,11 +37,11 @@ if (host) {
     .activity-button.waiting .activity-gauge:after,.activity-button.issue:not(.working) .activity-gauge:after{background:#d3a067;box-shadow:0 0 0 3px #d3a06718}
     .activity-count{color:#cfc3bf;font-size:11px;font-variant-numeric:tabular-nums}
     .activity-missing-previews{display:flex;align-items:center;justify-content:space-between;width:100%;margin-top:16px;padding:0 12px;text-align:left;font-size:13px}
-    .activity-dialog{width:min(680px,calc(100vw - 24px));max-height:min(820px,calc(100dvh - 24px));padding:0;overflow:hidden}.activity-body{max-height:calc(min(820px,100dvh - 24px) - 54px);overflow:auto;overscroll-behavior:contain;padding:20px;scrollbar-gutter:stable}
-    .activity-overview{display:grid;grid-template-columns:54px minmax(0,1fr);gap:14px;align-items:center;padding:16px 17px;border-radius:16px;background:#151316;box-shadow:inset 0 0 0 1px #2b272b}.activity-orb{width:50px;height:50px;display:grid;place-items:center;border-radius:15px;background:#211e22}.activity-orb i{width:15px;height:15px;border:3px solid #777073;border-radius:50%}.activity-overview.working .activity-orb{background:#281d20}.activity-overview.working .activity-orb i{border-color:#e99b95;border-right-color:transparent;animation:activity-spin 1s linear infinite}.activity-overview.waiting .activity-orb i{border:0;width:12px;height:12px;background:#b08c68;box-shadow:0 0 0 7px rgba(176,140,104,.1)}.activity-overview strong{display:block;color:#f1e9e5;font-size:22px;font-weight:820;letter-spacing:-.03em}.activity-overview span{display:block;margin-top:3px;color:#988f8b;font-size:13px;font-weight:620}
-    .activity-section{margin-top:22px}.activity-section-head{display:flex;align-items:center;gap:8px;margin:0 2px 9px;color:#c7beba;font-size:13px;font-weight:800}.activity-section-head b{min-width:22px;padding:2px 6px;border-radius:999px;background:#211e22;color:#8f8783;font-size:10px;font-weight:760;text-align:center}.activity-list{display:grid;gap:8px}
+    .activity-dialog{width:min(560px,calc(100vw - 24px));max-height:min(720px,calc(100dvh - 24px));padding:0;overflow:hidden}.activity-body{max-height:calc(min(720px,100dvh - 24px) - 54px);overflow:auto;overscroll-behavior:contain;padding:10px 16px 16px;scrollbar-width:thin}
+    .activity-overview{display:grid;grid-template-columns:36px minmax(0,1fr);gap:10px;align-items:center;padding:10px;border-radius:10px;background:var(--bg);box-shadow:inset 0 0 0 1px var(--line)}.activity-orb{width:36px;height:36px;display:grid;place-items:center;border-radius:8px;background:var(--surface2)}.activity-orb i{width:15px;height:15px;border:3px solid #777073;border-radius:50%}.activity-overview.working .activity-orb{background:#281d20}.activity-overview.working .activity-orb i{border-color:#e99b95;border-right-color:transparent;animation:activity-spin 1s linear infinite}.activity-overview.waiting .activity-orb i{border:0;width:12px;height:12px;background:#b08c68;box-shadow:0 0 0 7px rgba(176,140,104,.1)}.activity-overview strong{display:block;color:#f1e9e5;font-size:22px;font-weight:820;letter-spacing:-.03em}.activity-overview span{display:block;margin-top:3px;color:#988f8b;font-size:13px;font-weight:620}
+    .activity-section{margin-top:14px}.activity-section-head{display:flex;align-items:center;gap:8px;margin:0 2px 9px;color:#c7beba;font-size:13px;font-weight:800}.activity-section-head b{min-width:22px;padding:2px 6px;border-radius:999px;background:#211e22;color:#8f8783;font-size:10px;font-weight:760;text-align:center}.activity-list{display:grid;gap:8px}
     .activity-row{display:grid;grid-template-columns:42px minmax(0,1fr) auto;gap:12px;align-items:center;min-width:0;padding:12px 13px;border:0;border-radius:14px;background:#141214;box-shadow:inset 0 0 0 1px #272327}.activity-row.running{background:#181315;box-shadow:inset 3px 0 0 #d98f89,inset 0 0 0 1px #30272a}.activity-row.error{box-shadow:inset 3px 0 0 #bc6e76,inset 0 0 0 1px #38272b}.activity-task-icon{width:40px;height:40px;display:grid;place-items:center;border-radius:11px;background:#211e22;color:#b8afab}.activity-row.running .activity-task-icon{background:#2a2023;color:#e3aaa5}.activity-task-icon svg{width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}.activity-row-main{min-width:0}.activity-row-head{min-width:0}.activity-row-head strong{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#e9e0dc;font-size:14.5px;font-weight:790;letter-spacing:-.012em}.activity-detail{margin-top:3px;white-space:normal;line-height:1.5;color:#958c88;font-size:11.5px;font-weight:560;font-variant-numeric:tabular-nums}.activity-progress{height:7px;margin-top:10px;overflow:hidden;border-radius:99px;background:#2a262a}.activity-progress i{display:block;height:100%;min-width:3px;border-radius:inherit;background:#df938d;transition:width .3s ease}.activity-progress.indeterminate i{width:34%;animation:activity-slide 1.25s ease-in-out infinite}.activity-side{display:flex;align-items:center;gap:7px;color:#8a817e;font-size:11px;font-weight:700;white-space:nowrap}.activity-percent{color:#cfc4c0;font-variant-numeric:tabular-nums}.activity-cancel{width:30px;height:30px;border:0;border-radius:8px;background:#211e22;color:#9c918d;padding:0;font-size:0}.activity-cancel:hover{background:#302b30;color:#f0e7e3}.activity-cancel:after{content:'×';font-size:17px}.activity-empty{padding:14px 2px;color:#827a77;font-size:12px}
-    .activity-recent{margin-top:20px;padding-top:4px;border-top:1px solid #292529}.activity-recent .activity-list,.activity-recent .activity-empty{display:none}.activity-recent.open .activity-list,.activity-recent.open .activity-empty{display:grid}.activity-recent .activity-section-head{margin:0;padding:12px 2px 2px;cursor:pointer;user-select:none}.activity-recent .activity-section-head:hover{color:#eee5e1}.activity-recent .activity-section-head:after{content:'›';margin-left:auto;font-size:19px;color:#8f8582;transform:rotate(90deg);transition:transform .15s}.activity-recent.open .activity-section-head:after{transform:rotate(-90deg)}.activity-recent.open .activity-list,.activity-recent.open .activity-empty{margin-top:8px}.activity-recent .activity-row{grid-template-columns:34px minmax(0,1fr) auto;padding:9px 11px;border-radius:11px;background:#111012}.activity-recent .activity-task-icon{width:32px;height:32px;border-radius:9px}.activity-recent .activity-task-icon svg{width:18px;height:18px}.activity-recent .activity-row-head strong{font-size:13px}.activity-recent .activity-detail,.activity-recent .activity-progress{display:none}
+    .activity-recent{margin-top:20px;padding-top:4px;border-top:1px solid #292529}.activity-recent .activity-list,.activity-recent .activity-empty{display:none}.activity-recent.open .activity-list,.activity-recent.open .activity-empty{display:grid}.activity-recent .activity-section-head{width:100%;margin:0;padding:8px 2px 2px;border:0;background:none;color:var(--muted);text-align:left;cursor:pointer}.activity-recent .activity-section-head:hover{color:#eee5e1}.activity-recent .activity-section-head:after{content:'›';margin-left:auto;font-size:19px;color:#8f8582;transform:rotate(90deg);transition:transform .15s}.activity-recent.open .activity-section-head:after{transform:rotate(-90deg)}.activity-recent.open .activity-list,.activity-recent.open .activity-empty{margin-top:8px}.activity-recent .activity-row{grid-template-columns:34px minmax(0,1fr) auto;padding:9px 11px;border-radius:11px;background:#111012}.activity-recent .activity-task-icon{width:32px;height:32px;border-radius:9px}.activity-recent .activity-task-icon svg{width:18px;height:18px}.activity-recent .activity-row-head strong{font-size:13px}.activity-recent .activity-detail,.activity-recent .activity-progress{display:none}
     .activity-current{margin-top:6px;color:#736a69;font-size:10px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.activity-detail{font-variant-numeric:tabular-nums}.activity-row.running .activity-row-main{min-height:54px}.activity-overview.working strong{font-size:20px}
     @keyframes activity-pulse{0%,100%{transform:scale(.72);opacity:.55}50%{transform:scale(1.2);opacity:1}}@keyframes activity-spin{to{transform:rotate(360deg)}}@keyframes activity-slide{0%{transform:translateX(-115%)}50%{transform:translateX(105%)}100%{transform:translateX(315%)}}
     @media(max-width:700px){.activity-button{padding:0 7px}.activity-button .activity-label{display:none}.activity-count{font-size:0}.activity-count:after{content:attr(data-compact);font-size:11px}.activity-body{padding:14px}.activity-setting{align-items:stretch;flex-direction:column}.activity-mode-buttons{display:grid;grid-template-columns:repeat(3,1fr)}.activity-mode-buttons button{min-width:0}.activity-row{grid-template-columns:38px minmax(0,1fr) auto;padding:11px}.activity-task-icon{width:36px;height:36px}}
@@ -53,9 +56,7 @@ if (host) {
   button.innerHTML = '<i class="activity-gauge" aria-hidden="true"></i><span class="activity-label">Activity</span><span class="activity-count"></span>';
   button.setAttribute('aria-haspopup','dialog');
   button.setAttribute('aria-expanded','false');
-  const menu = host.querySelector('.client-menu');
-  menu?.before(button);
-  if (!menu) host.append(button);
+  host.prepend(button);
 
   const esc = value => String(value ?? '').replace(/[&<>"']/g, char => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[char]));
   const baseName = value => String(value || '').replace(/[\\/]+$/, '').split(/[\\/]/).filter(Boolean).at(-1) || String(value || '');
@@ -115,6 +116,7 @@ if (host) {
     const kind=String(item?.kind||'Work');
     if(!title)return kind;
     if(kind==='Thumbnail')return title==='Library'?'Thumbnails':`Thumbnails · ${title}`;
+    if(kind==='Index')return `${item.status==='running'?'Indexing':item.status==='done'?'Indexed':'Index'} · ${title}`;
     if(kind==='Friend Drive')return title;
     if(kind==='Work')return title;
     return new RegExp(`^${kind}\\b`,'i').test(title)?title:`${kind} ${title}`;
@@ -175,7 +177,7 @@ if (host) {
       const name=baseName(path)||path||'Folder';
       const diagnostics=folder.diagnostics||{};
       const globalHere=currentPath&&key===currentPath;
-      if(diagnostics.running&&!globalHere){
+      if(diagnostics.parallelRunning){
         const hashing=diagnostics.jobType==='hash'||folder.hashing;
         const p=folder.progress||{};
         const done=Number(hashing ? p.hashed ?? diagnostics.hashProcessed : p.checked ?? p.scanned)||0;
@@ -188,7 +190,9 @@ if (host) {
           phase:p.phase||(hashing?'Hashing content':'Finding files'),
           progress:{...p,path,phase:p.phase||(hashing?'Hashing content':'Finding files'),total,indeterminate:p.indeterminate??!total}
         });
-      } else if(folder.pending&&!globalHere){
+      } else if(!globalHere&&(folder.protected===false
+        ? diagnostics.fullCheckQueued||diagnostics.incrementalQueued||diagnostics.pendingChanges
+        : folder.pending)){
         queued.push({id:`folder:${key}`,source:'folder',kind:folder.protected===false?'Index':'Sync',title:name,path,status:folder.available===false?'blocked':'queued',detail:folder.available===false?'Drive offline':folder.waitingForIdle?'Waiting until your PC is idle':'Waiting to start'});
       }
       if(folder.hashPending>0&&!folder.hashing)queued.push({id:`hash:${key}`,source:'folder',kind:'Hash',title:name,path,phase:folder.hashWaitReason||(folder.available===false?'Drive offline':folder.hashWaiting?'Waiting for idle':'Waiting to start'),remaining:Number(folder.hashPending),status:folder.available===false?'blocked':'queued',detail:`${Number(folder.hashPending).toLocaleString()} files · ${folder.hashWaitReason||(folder.available===false?'Drive offline':folder.hashWaiting?'Waiting until your PC is idle':'Waiting to start')}`});
@@ -238,7 +242,7 @@ if (host) {
     const uploading=Number(previews.activeUploads)||0;
     const uploads=Number(previews.pendingUploads)||0;
     const activeCount=Math.max(0,(Number(previews.active)||0)-scopedActive-uploading);
-    const waitingCount=Math.max(0,(Number(previews.urgent)||0)+(Number(previews.priority)||0)+(Number(previews.queued)||0)-scopedWaiting-(Number(previews.uploadQueued)||0));
+    const waitingCount=Math.max(0,(Number(previews.urgent)||0)+(Number(previews.queued)||0)-scopedWaiting);
     if(uploads){
       const offline=Boolean(previews.cloudWaiting);
       const item={id:'thumbs:upload',source:'preview',kind:'Thumbnail',title:'Cloud',status:offline?'blocked':uploading?'running':'queued',phase:offline?'Cloud offline':'Uploading thumbnails',detail:`${uploads.toLocaleString()} remaining`};
@@ -256,10 +260,13 @@ if (host) {
     const active=[],queued=[];
     for(const item of browserSyncs.values()){
       const waiting=item.state==='queued';
+      const { label, detail } = browserFolderProgress(item);
+      const backingUp = ['checking-backup','linking-backup','uploading','saving-backup','saving-previews'].includes(item.phase);
       const entry={
-        id:`browser:${item.id}`,source:'browser',kind:'Index',title:browserNames.get(item.id)||'Local folder',status:waiting?'queued':'running',
-        detail:waiting?'Waiting to index':[`${Number(item.scanned||0).toLocaleString()} files processed`,item.current?String(item.current).split('/').at(-1):'',item.transferred?`${Number(item.transferred).toLocaleString()} new or changed`:'',item.skipped?`${Number(item.skipped).toLocaleString()} unchanged`:'' ].filter(Boolean).join(' · '),
-        phase:waiting?'Waiting to index':'Indexing local files'
+        id:`browser:${item.id}`,source:'browser',kind:backingUp?'Backup':'Index',title:browserNames.get(item.id)||'Local folder',status:waiting?'queued':'running',
+        phase:label,
+        detail:[label, detail].filter(Boolean).join(' · '),
+        progress:{current:item.current, checked:item.transferred, total:item.total}
       };
       (waiting?queued:active).push(entry);
     }
@@ -296,13 +303,14 @@ if (host) {
     if(dialog)return dialog;
     dialog=document.createElement('dialog');
     dialog.className='small-dialog activity-dialog';
-    dialog.innerHTML='<div class="dialog-head"><h3>Activity</h3><button type="button" class="icon" data-close aria-label="Close activity">×</button></div><div class="activity-body" data-body></div>';
+    dialog.setAttribute('aria-labelledby','activityTitle');
+    dialog.innerHTML='<div class="dialog-head"><h3 id="activityTitle">Activity</h3><button type="button" class="icon" data-close aria-label="Close activity">×</button></div><div class="activity-body" data-body></div>';
     document.body.append(dialog);
     const body=dialog.querySelector('[data-body]');
     body.innerHTML=`<div class="activity-overview"><div class="activity-orb" aria-hidden="true"><i></i></div><div><strong></strong><span></span></div></div>
       ${[['active','Now'],['queued','Waiting'],['blocked','Paused']].map(([key,label])=>`<section class="activity-section" data-section="${key}" hidden><div class="activity-section-head">${label} <b></b></div><div class="activity-list"></div></section>`).join('')}
       <button type="button" class="activity-missing-previews secondary" data-missing-previews hidden><span></span><span aria-hidden="true">›</span></button>
-      <section class="activity-section activity-recent" data-section="recent"><div class="activity-section-head" data-recent-toggle>Recent <b></b></div><div class="activity-list"></div><div class="activity-empty">Nothing recent</div></section>`;
+      <section class="activity-section activity-recent" data-section="recent"><button type="button" class="activity-section-head" data-recent-toggle>Recent <b></b></button><div class="activity-list"></div><div class="activity-empty">Nothing recent</div></section>`;
     body.addEventListener('wheel',markInteraction,{passive:true});
     body.addEventListener('touchmove',markInteraction,{passive:true});
     body.addEventListener('scroll',markInteraction,{passive:true});
@@ -495,15 +503,11 @@ if (host) {
     lastRefreshAt=Date.now();
     try{
       attachBrowserFolderEvents();
-      const wantsWork=Boolean(frame?.getAttribute('src'));
-      const requests=[request('/api/state'),request('/api/folder-stats')];
-      if(wantsWork)requests.push(request('/api/work'));
-      const results=await Promise.allSettled(requests);
-      const state=results[0].status==='fulfilled'?results[0].value:null;
-      if(!state)throw results[0].reason||new Error('Activity unavailable');
-      if(results[1].status!=='fulfilled')throw results[1].reason||new Error('Folder activity unavailable');
-      const stats=results[1].value;
-      const work=wantsWork&&results[2]?.status==='fulfilled'?results[2].value:{jobs:[]};
+      if(frame?.getAttribute('src')&&!workPending){
+        workPending=request('/api/work',{signal:AbortSignal.timeout(8000)})
+          .then(result=>{work=result;},()=>{}).finally(()=>{workPending=null;});
+      }
+      const [state,stats]=await Promise.all([request('/api/state'),request('/api/folder-stats')]);
       render(buildModel(state,stats,work));
     }catch(error){button.title=error.message;}
     finally{

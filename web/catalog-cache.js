@@ -136,12 +136,13 @@ async function loadFromDb() {
     await new Promise(resolve => setTimeout(resolve, 0));
   }
   // An interrupted cache write is still a useful preview, but never current.
-  if (next.length !== Number(storedMeta.count)) storedMeta.localVersion = '';
+  const complete = storedMeta.complete !== false && next.length === Number(storedMeta.count);
+  if (!complete) storedMeta.localVersion = '';
   records = restored;
   meta = storedMeta;
   lastFullLoadMs = performance.now() - started;
   return {
-    version:String(storedMeta.version),
+    version:complete ? String(storedMeta.version) : '',
     imports:Array.isArray(storedMeta.imports) ? storedMeta.imports : [],
     files:next,
     savedAt:Number(storedMeta.savedAt) || 0
@@ -193,7 +194,7 @@ async function installQuickPreview(snapshot) {
 }
 
 async function load() {
-  if (meta?.version && records.size === Number(meta.count)) {
+  if (meta?.version && meta.complete !== false && records.size === Number(meta.count)) {
     document.documentElement.classList.remove('mochimono-quick-grid-pending');
     return { version:String(meta.version), imports:meta.imports || [], files:[...records.values()], savedAt:Number(meta.savedAt) || 0 };
   }
@@ -266,17 +267,23 @@ async function saveNow(files, options = {}) {
   };
   // Keep the old rows usable throughout the write. A dirty version forces a
   // refresh after interruption rather than making the next opening start empty.
-  meta = { ...nextMeta, localVersion:'' };
+  meta = { ...nextMeta, complete:false, localVersion:'' };
   {
     const transaction = db.transaction('meta', 'readwrite');
     transaction.objectStore('meta').put(meta);
     await transactionDone(transaction);
   }
   for (let offset = 0; offset < clean.length; offset += WRITE_BATCH) {
-    const transaction = db.transaction('files', 'readwrite');
-    const store = transaction.objectStore('files');
-    for (let index = offset; index < Math.min(clean.length, offset + WRITE_BATCH); index++) store.put(clean[index]);
-    await transactionDone(transaction);
+    const batch = clean.slice(offset, offset + WRITE_BATCH).filter(file => {
+      const cached = records.get(file.hash);
+      return CLIENT || !cached || JSON.stringify(file) !== JSON.stringify(cached);
+    });
+    if (batch.length) {
+      const transaction = db.transaction('files', 'readwrite');
+      const store = transaction.objectStore('files');
+      for (const file of batch) store.put(file);
+      await transactionDone(transaction);
+    }
     await idle();
   }
   const restored = new Map();

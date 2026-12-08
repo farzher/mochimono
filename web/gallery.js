@@ -7,7 +7,9 @@ function mediaSize() {
 
 function syncSizeButtons() {
   const size = mediaSize();
-  sizeButtons.forEach(button => button.classList.toggle('active', Number(button.dataset.mediaSize) === size));
+  for (const button of sizeButtons) {
+    button.setAttribute('aria-pressed', String(Number(button.dataset.mediaSize) === size));
+  }
 }
 
 function setMediaSize(size) {

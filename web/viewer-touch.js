@@ -100,11 +100,12 @@ if (viewer && stage && media && prev && next) {
     const cx = (a.x + b.x) / 2;
     const cy = (a.y + b.y) / 2;
     const relativeScale = Math.max(.01, Number(state.relativeScale) || 1);
+    const rect = stage.getBoundingClientRect();
     pinch = {
       distance: Math.max(1, pointDistance(a, b)),
       scale: relativeScale,
-      anchorX: (cx - innerWidth / 2 - state.x) / relativeScale,
-      anchorY: (cy - innerHeight / 2 - state.y) / relativeScale
+      anchorX: (cx - rect.left - rect.width / 2 - state.x) / relativeScale,
+      anchorY: (cy - rect.top - rect.height / 2 - state.y) / relativeScale
     };
     pan = null;
     clearTap();
@@ -119,10 +120,11 @@ if (viewer && stage && media && prev && next) {
     const cx = (a.x + b.x) / 2;
     const cy = (a.y + b.y) / 2;
     const relativeScale = Math.max(.01, pinch.scale * pointDistance(a, b) / pinch.distance);
+    const rect = stage.getBoundingClientRect();
     pixelZoom()?.set?.({
       relativeScale,
-      x: cx - innerWidth / 2 - pinch.anchorX * relativeScale,
-      y: cy - innerHeight / 2 - pinch.anchorY * relativeScale
+      x: cx - rect.left - rect.width / 2 - pinch.anchorX * relativeScale,
+      y: cy - rect.top - rect.height / 2 - pinch.anchorY * relativeScale
     });
   }
 

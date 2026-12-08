@@ -28,7 +28,6 @@ function signature(file) {
     file?.protectionState,
     file?.protectionLevel,
     file?.protected,
-    file?.backupGoalSimulated,
     normalizedIds(file?.importIds),
     normalizedIds(file?.exactImportIds),
     String(file?.searchText || '')

@@ -42,7 +42,7 @@ Token      dev
 Data       ./dev-data
 ```
 
-To try backup status with just one physical drive, run `npm run dev -- --simulate-remote-backup`. Backup status counts verified originals on the dev server as a separate drive. The Library shows a dashed checkmark when a goal is met only in simulation. It doesn't create redundancy or change real protection and deletion checks.
+`npm run dev` previews backup status and drive loss as if the local dev server were on a separate drive at another site. It does not create redundancy. Backup placement and destructive actions still use actual disk identities, as do backup status and drive-loss simulation outside the dev launcher.
 
 Run separately with:
 

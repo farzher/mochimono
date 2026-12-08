@@ -5,10 +5,11 @@
 .library-loading-status>i{width:7px;height:7px;flex:none;border-radius:50%;background:#e99b95;box-shadow:0 0 0 4px #e99b9510;animation:library-loading-pulse 1.6s ease-in-out infinite}
 .library-loading-status.error>i{background:#d8a075;animation:none}
 .library-loading-status>button{margin-left:auto;padding:5px 10px;border:1px solid #47373a;border-radius:7px;background:#281d20;color:#efb5ae;font-size:11px}
-.library-skeleton{grid-column:1/-1;display:grid;width:100%;grid-template-columns:repeat(auto-fill,minmax(145px,1fr));gap:5px;padding-top:8px;min-height:55vh}
-.library-skeleton>span{min-height:160px;border:1px solid #ffffff04;border-radius:5px;background:linear-gradient(110deg,#1a181c 25%,#242025 45%,#1a181c 65%);background-size:250% 100%;animation:library-skeleton-sweep 2.6s ease-in-out infinite;animation-delay:var(--delay)}
-.library-skeleton>span:nth-child(3n){background-color:#211c20}
-@keyframes library-skeleton-sweep{0%,100%{background-position:100% 0}50%{background-position:0 0}}
+.library-skeleton{grid-column:1/-1;display:grid;width:100%;grid-template-columns:repeat(auto-fill,minmax(clamp(88px,var(--media-size),160px),1fr));gap:6px;padding-top:8px;max-height:min(450px,54vh);overflow:hidden;mask-image:linear-gradient(#000 86%,transparent)}
+.library-skeleton>span{aspect-ratio:1;border:1px solid var(--line);border-radius:6px;background:var(--surface);animation:library-skeleton-breathe 2s ease-in-out 180ms infinite}
+.library-skeleton>span:nth-child(3n + 2){animation-delay:320ms}
+.library-skeleton>span:nth-child(3n){animation-delay:460ms}
+@keyframes library-skeleton-breathe{0%,100%{opacity:1}50%{opacity:.62}}
 @keyframes library-loading-pulse{0%,100%{opacity:.5}50%{opacity:1}}
-@media(max-width:600px){.library-loading-status{gap:7px;font-size:11px}.library-skeleton{grid-template-columns:repeat(3,1fr)}.library-skeleton>span{min-height:125px}}
+@media(max-width:600px){.library-loading-status{gap:7px;font-size:11px}.library-skeleton{grid-template-columns:repeat(3,minmax(0,1fr))}}
 @media(prefers-reduced-motion:reduce){.library-skeleton>span,.library-loading-status>i{animation:none}}

@@ -4,33 +4,27 @@ Mochimono has two release targets: a portable desktop Agent and a lightweight VP
 
 ## Portable Agent
 
-On the target PC/build machine, install Node 22.16 or newer and run:
+From a Git checkout on the build machine, use Node 22.16 or newer and run:
 
 ```sh
-npm ci
 npm run release:agent
 ```
 
-The finished directory is `dist/agent`.
+The build recreates `dist/agent`, copies only tracked runtime source and assets, and installs the locked production dependencies directly into it. It does not copy local libraries, settings, backup folders, or development data.
 
 ### Windows
 
-Build on Windows for a Windows release. `dist/agent` contains:
+Build on Windows using the system .NET Framework compiler. `dist/agent` contains `Mochimono.exe`, the bundled Node runtime, and the Agent with its production dependencies.
 
-- the Mochimono Agent and web UI
-- production `node_modules`, including native modules
-- the exact `node.exe` used to build the release
-- `Mochimono.cmd`
+Zip the **contents of `dist/agent` together**. The recipient extracts the ZIP and double-clicks `Mochimono.exe`. It starts the Agent without a console, opens it in the default browser, and adds a notification-area icon. The icon menu opens the Agent or Library, or quits the launcher and stops the Agent. Double-clicking the executable again reopens the Agent without starting another copy.
 
-Zip the **contents of `dist/agent` together**. The recipient extracts it and double-clicks `Mochimono.cmd`. The launcher starts the Agent hidden if needed, waits for `http://127.0.0.1:8643/api/health`, then opens Mochimono in the browser. If the Agent is already running, the launcher only opens it.
-
-No Node/npm installation is required on the recipient PC. User configuration, indexes, thumbnails, Squished renditions, and activity history live in the normal per-user Mochimono config directory rather than beside the executable.
+No installer or separate Node/npm installation is required on the recipient PC. Keep the extracted files together. User settings and caches are stored in the per-user Mochimono config directory, not beside the executable.
 
 A release should be rebuilt on each target OS/architecture instead of copying `node_modules` between platforms.
 
 ## VPS server
 
-The VPS is intentionally a storage/catalog service, not a media-processing machine. CPU-heavy work belongs to the Agent:
+By default the VPS is a storage/catalog service. CPU-heavy work belongs to the Agent:
 
 - image and HEIC decoding happens on the Agent
 - video frame extraction happens on the Agent
@@ -38,9 +32,11 @@ The VPS is intentionally a storage/catalog service, not a media-processing machi
 - Squishing/transcoding happens on the Agent
 - the server only stores finished thumbnails/renditions and streams their bytes unchanged
 
-If a file only exists in Cloud and needs a thumbnail, an Agent can download/stream that original, generate the preview locally, and upload the finished thumbnail. The server never falls back to decoding the media itself.
+Cloud browsing uses stored previews and prefers a stored Squished rendition when available. The browser doesn't download originals to make thumbnails. The Agent uploads previews during sync; once stored, those previews and Cloud copies are available without the Agent running.
 
-Build the server release on Linux for the target architecture. No dependency install is needed for the server target:
+To backfill missing previews or support uploads made without an Agent, optionally install FFmpeg with WebP encoding and set `MOCHIMONO_THUMB_FFMPEG=/usr/bin/ffmpeg`. The server then runs one bounded background job at a time, never in a browse request. Supported formats depend on the installed FFmpeg. Leave it unset on a small VPS if the Agent can generate the previews.
+
+Build the server release from a Git checkout on Linux for the target architecture. No dependency install is needed for the server target:
 
 ```sh
 npm run release:server
@@ -83,7 +79,7 @@ The supplied systemd unit is aimed at a small 1 GB-class VPS:
 - Node old-space capped at 256 MB
 - soft service pressure at 256 MB
 - hard service memory ceiling at 384 MB
-- no image/video decode, resize, or transcoding on the VPS
+- no image/video processing on the VPS unless the optional thumbnail worker is enabled
 - scheduled full-object scrubbing disabled by default
 - one CPU worth of quota
 - automatic restart on failure

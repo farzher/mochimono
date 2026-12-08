@@ -8,7 +8,7 @@ let loadDetail = {};
 let workDetail = null;
 
 export function skeleton() {
-  return `<div class="library-skeleton" aria-hidden="true">${Array.from({ length:18 }, (_, i) => `<span style="--delay:${i % 4 * 120}ms"></span>`).join('')}</div>`;
+  return `<div class="library-skeleton" aria-hidden="true">${'<span></span>'.repeat(24)}</div>`;
 }
 
 function ensureBanner() {

@@ -35,7 +35,9 @@ async function importIdentity(body) {
     try {
       await api(`/api/imports/${requested}`, { method: 'POST', body: { sourceName: settings.device } });
       return requested;
-    } catch {}
+    } catch (error) {
+      if (error.status !== 404) throw error;
+    }
   }
   const created = await api('/api/imports', { method: 'POST', body: { sourceName: settings.device } });
   return Number(created.id);
@@ -346,7 +348,8 @@ export async function handleClientImport(req, res, url) {
     if (await handleCloudVideoOptimizeApi(req, res, url)) return true;
   }
   if (req.method === 'GET' && url.pathname === '/api/client/folder-tree') {
-    json(res, 200, localFolderTree(url.searchParams.get('path') || '', url.searchParams.get('recursive') === '1'));
+    const { searchParams } = url;
+    json(res, 200, localFolderTree(searchParams.get('path') || '', searchParams.get('recursive') === '1', searchParams.get('device')));
     return true;
   }
   if (req.method === 'POST' && url.pathname === '/api/client/import/start') {

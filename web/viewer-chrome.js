@@ -1,39 +1,14 @@
 const viewer = document.querySelector('#viewer');
 const stage = document.querySelector('#viewer-stage');
-const actions = viewer?.querySelector('.viewer-actions');
-const openLink = document.querySelector('#viewer-open');
-const compress = viewer?.querySelector('.viewer-optimize-trigger');
+const menu = document.querySelector('#viewer-menu');
+
+if (menu) document.addEventListener('pointerdown', event => {
+  if (menu.open && !menu.contains(event.target)) menu.open = false;
+}, true);
 
 if (viewer && stage) {
   const style = document.createElement('style');
   style.textContent = `
-.viewer-media>video{
-  width:100vw!important;
-  height:100dvh!important;
-  max-width:none!important;
-  max-height:none!important;
-  object-fit:contain!important;
-}
-.viewer-actions>.viewer-optimize-trigger{
-  position:static!important;
-  z-index:auto!important;
-  inset:auto!important;
-  min-height:40px!important;
-  height:40px;
-  padding:0 8px!important;
-  border:0!important;
-  border-radius:0!important;
-  background:transparent!important;
-  color:#f1f1f1!important;
-  font-size:12px!important;
-  font-weight:700;
-  line-height:1;
-  box-shadow:none!important;
-  backdrop-filter:none!important;
-  -webkit-backdrop-filter:none!important;
-  text-shadow:0 1px 4px rgba(0,0,0,.9);
-}
-.viewer-actions>.viewer-optimize-trigger:hover{background:transparent!important;color:#fff!important}
 .viewer:not(.viewer-zoomed-ui):not(.image-optimize-active):not(.video-optimize-active) .viewer-bar,
 .viewer:not(.viewer-zoomed-ui):not(.image-optimize-active):not(.video-optimize-active) .viewer-collections,
 .viewer.image-optimize-active .viewer-bar,
@@ -62,12 +37,6 @@ if (viewer && stage) {
 }
 `;
   document.head.append(style);
-
-  if (compress && actions) {
-    compress.classList.add('viewer-action');
-    if (openLink?.parentElement === actions) openLink.before(compress);
-    else actions.prepend(compress);
-  }
 
   function zoomed() {
     return Boolean(
@@ -101,12 +70,32 @@ if (viewer && stage) {
   window.addEventListener('mochimono:optimize-open', syncChrome);
   window.addEventListener('mochimono:optimize-close', syncChrome);
   syncChrome();
+
+  let closeHint;
+  function hintSquishClose() {
+    if (viewer.hidden || !optimizing()) return;
+    requestAnimationFrame(() => {
+      if (viewer.hidden || !optimizing()) return;
+      const close = [...viewer.querySelectorAll('[data-opt-card-close], .video-optimize-close')]
+        .findLast(button => button.getClientRects().length);
+      if (!close) return;
+      closeHint?.cancel();
+      const highlight = { backgroundColor:'#c9b7ee', color:'#211b2a', boxShadow:'0 0 0 4px #c9b7ee45' };
+      const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
+      closeHint = close.animate(reduced ? [highlight, highlight] : [{}, { ...highlight, offset:.22 }, {}], {
+        duration:750, easing:'ease-out'
+      });
+    });
+  }
+  window.addEventListener('popstate', hintSquishClose);
+  window.addEventListener('mousedown', event => {
+    if (event.button === 3) hintSquishClose();
+  }, true);
+  window.addEventListener('keydown', event => {
+    if (event.key === 'BrowserBack' || (event.altKey && event.key === 'ArrowLeft')) hintSquishClose();
+  }, true);
 }
 
-// Image compression is already initialized before this module. Apply the same
-// compact label / slider / value treatment used by video without changing its
-// encoder state or preview lifecycle.
-import('./image-optimize-compact.js').catch(error => console.error('Could not compact image compression UI', error));
 import('./compression-work-ui.js').catch(error => console.error('Could not load compression work UI', error));
 import('./compression-locations-ui.js').catch(error => console.error('Could not load compression storage UI', error));
 import('./compact-rendition-badges.js').catch(error => console.error('Could not load compact rendition badges', error));

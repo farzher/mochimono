@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <meta name="theme-color" content="#121016">
   <title>Mochimono</title>
+  <script>if (/^[a-f0-9]{64}$/.test(new URLSearchParams(location.search).get('file') || '')) document.documentElement.classList.add('library-viewer-active');</script>
   <link rel="stylesheet" href="/style.css">
   <link rel="stylesheet" href="/client-shell.css">
   <link rel="stylesheet" href="/files/design.css">
@@ -15,12 +16,7 @@
     <div class="app-brand"><span class="mini" aria-hidden="true"></span><h1>Mochimono</h1></div>
     <nav class="client-primary-nav" aria-label="Mochimono"><button data-library-home>Library</button><button data-client-tab="storage">Backup</button></nav>
     <div class="client-head-actions">
-      <details class="client-menu">
-        <summary aria-label="Settings" title="Settings"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="m8 3 .5-1h3l.5 1 .5 1.5 1.5.8 1.6-.3 1.5 2.6-1.1 1.2v1.8l1.1 1.2-1.5 2.6-1.6-.3-1.5.8-.5 1.5-.5 1h-3l-.5-1-.5-1.5-1.5-.8-1.6.3-1.5-2.6 1.1-1.2V8.8L3.4 7.6l1.5-2.6 1.6.3 1.5-.8Z"/><circle cx="10" cy="9.7" r="2.7"/></svg></summary>
-        <div class="client-menu-popover">
-          <button id="deviceButton" class="device-button"><span>Settings</span><span id="deviceLabel"></span></button>
-        </div>
-      </details>
+      <button type="button" id="settingsButton" aria-label="Settings" title="Settings" aria-haspopup="dialog"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="m8 3 .5-1h3l.5 1 .5 1.5 1.5.8 1.6-.3 1.5 2.6-1.1 1.2v1.8l1.1 1.2-1.5 2.6-1.6-.3-1.5.8-.5 1.5-.5 1h-3l-.5-1-.5-1.5-1.5-.8-1.6.3-1.5-2.6 1.1-1.2V8.8L3.4 7.6l1.5-2.6 1.6.3 1.5-.8Z"/><circle cx="10" cy="9.7" r="2.7"/></svg></button>
     </div>
   </header>
 
@@ -51,11 +47,8 @@
   </main>
 
   <dialog id="connectionDialog" class="small-dialog connection-dialog" aria-labelledby="connectionTitle">
-    <div class="dialog-head">
-      <h3 id="connectionTitle">Log in</h3>
-      <button type="button" class="icon" data-close aria-label="Close connection dialog">×</button>
-    </div>
     <div class="connection-body">
+      <div class="dialog-head"><h3 id="connectionTitle">Log in</h3></div>
       <div id="cloudSession" class="cloud-session" hidden>
         <p id="cloudStatus" class="cloud-status"></p>
         <p id="cloudAddress" class="cloud-address"></p>
@@ -83,46 +76,67 @@
   </dialog>
 
   <dialog id="settingsDialog" class="small-dialog" aria-labelledby="settingsTitle">
-    <div class="dialog-head"><h3 id="settingsTitle">Settings</h3><button class="icon" data-close aria-label="Close settings">×</button></div>
+    <div class="dialog-head"><h3 id="settingsTitle">Settings</h3><button type="button" class="icon" data-close aria-label="Close settings" autofocus>×</button></div>
     <form id="agentSettings">
       <fieldset class="agent-settings-fields" disabled hidden>
-        <section class="agent-settings-section" aria-labelledby="settingsBackupTitle">
-          <h4 id="settingsBackupTitle">Backup</h4>
-          <label>Automatic backup<select id="automaticBackup"><option value="auto">On</option><option value="paused">Paused</option></select></label>
-          <button type="button" class="action-link" id="settingsIgnoredFolders">Ignored folders <span aria-hidden="true">›</span></button>
-        </section>
-        <section class="agent-settings-section" aria-labelledby="settingsDeviceTitle">
-          <h4 id="settingsDeviceTitle">This device</h4>
-          <label>Device name<input id="deviceName" required></label>
-        </section>
+        <div class="source-settings-fields">
+          <div class="source-setting">
+            <span id="automaticBackupLabel" class="source-setting-label">Automatic backup</span>
+            <fieldset class="source-options" aria-labelledby="automaticBackupLabel">
+              <label><input type="radio" name="automaticBackup" class="storage-visually-hidden" value="auto">On</label>
+              <label><input type="radio" name="automaticBackup" class="storage-visually-hidden" value="paused">Paused</label>
+            </fieldset>
+          </div>
+          <div class="source-setting">
+            <label for="deviceName" class="source-setting-label">Device name</label>
+            <input id="deviceName" required>
+          </div>
+        </div>
+        <div class="source-tool-actions agent-settings-tools">
+          <button type="button" class="action-link" id="settingsIgnoredFolders"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 5.5h12m-12 4.5h9m-9 4.5h6"/></svg>Ignored folders</button>
+        </div>
         <details class="agent-settings-advanced">
           <summary>Advanced</summary>
-          <label>Backup site (optional)<input id="devicePlace" list="backupPlaceNames" placeholder="e.g. Home" maxlength="120" aria-describedby="devicePlaceHint"></label>
-          <p class="backup-note" id="devicePlaceHint">For off-site backup. Use the same name for devices and drives kept together.</p>
-          <label>Simultaneous uploads<select id="uploadWorkers"><option value="1">1</option><option value="2">2</option><option value="4">4</option></select></label>
-          <label class="lan-setting"><span>Allow other devices on this network to open Mochimono</span><input id="lanAccess" type="checkbox"></label>
+          <div class="source-setting">
+            <label for="devicePlace" class="source-setting-label">Backup site</label>
+            <div><input id="devicePlace" list="backupPlaceNames" placeholder="Optional" maxlength="120" aria-describedby="devicePlaceHint">
+              <p class="backup-note" id="devicePlaceHint">Use the same site name for devices and drives kept together.</p></div>
+          </div>
+          <div class="source-setting">
+            <span id="uploadWorkersLabel" class="source-setting-label">Parallel uploads</span>
+            <fieldset class="source-options" aria-labelledby="uploadWorkersLabel">
+              <label><input type="radio" name="uploadWorkers" class="storage-visually-hidden" value="1">1</label>
+              <label><input type="radio" name="uploadWorkers" class="storage-visually-hidden" value="2">2</label>
+              <label><input type="radio" name="uploadWorkers" class="storage-visually-hidden" value="4">4</label>
+            </fieldset>
+          </div>
+          <label class="lan-setting"><span>Allow access from this network</span><input id="lanAccess" type="checkbox"></label>
           <div id="lanUrls" class="lan-urls" hidden></div>
         </details>
       </fieldset>
       <p class="backup-note" id="settingsStatus" role="status"></p>
-      <div class="dialog-actions"><div class="spacer"></div><button id="saveSettingsChanges" type="submit" class="primary" disabled>Save changes</button></div>
+      <div class="dialog-actions source-save-actions" hidden><button type="button" data-close class="secondary">Cancel</button><button id="saveSettingsChanges" type="submit" class="primary" disabled>Save changes</button></div>
     </form>
   </dialog>
   <datalist id="backupPlaceNames"></datalist>
 
-  <dialog id="backupDialog" class="small-dialog">
-    <div class="dialog-head"><div><h3>Backup</h3><div id="backupPathLabel" class="picker-path"></div></div><button class="icon" data-close aria-label="Close backup dialog">×</button></div>
-    <div class="field-stack"><input id="backupName" placeholder="Backup name"><input id="backupQuota" type="number" min="0" step="1" inputmode="decimal" placeholder="Limit in GB · 0 = available space"></div>
+  <dialog id="backupDialog" class="small-dialog" aria-labelledby="backupDialogTitle">
+    <div class="dialog-head"><div><h3 id="backupDialogTitle">Backup</h3><div id="backupPathLabel" class="picker-path"></div></div><button type="button" class="icon" data-close aria-label="Close backup settings">×</button></div>
+    <div class="source-settings-fields">
+      <div class="source-setting"><label for="backupName" class="source-setting-label">Name</label><input id="backupName"></div>
+      <div class="source-setting"><label for="backupQuota" class="source-setting-label">Limit (GB)</label><input id="backupQuota" type="number" min="0" step="1" inputmode="decimal" placeholder="Available space"></div>
+    </div>
     <div class="dialog-actions"><button id="removeBackup" class="secondary" hidden>Disconnect</button><div class="spacer"></div><button data-close class="secondary">Cancel</button><button id="initializeBackup" class="primary">Save</button></div>
   </dialog>
 
-  <dialog id="restoreDialog">
-    <div class="dialog-head"><div><h3>Restore</h3><div id="restoreBackupLabel" class="picker-path"></div></div><button class="icon" data-close aria-label="Close restore dialog">×</button></div>
+  <dialog id="restoreDialog" aria-labelledby="restoreDialogTitle">
+    <div class="dialog-head"><div><h3 id="restoreDialogTitle">Restore</h3><div id="restoreBackupLabel" class="picker-path"></div></div><button type="button" class="icon" data-close aria-label="Close restore dialog">×</button></div>
     <div id="restoreSummary" class="restore-summary">Loading…</div><div id="restoreSources" class="restore-sources"></div><div id="restoreFiles" class="restore-files"></div>
     <div class="dialog-actions"><div class="spacer"></div><button data-close class="secondary">Cancel</button><button id="startRestore" class="primary">Restore to Mochimono</button></div>
   </dialog>
 
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
+  <script type="module" src="/client-shell.js"></script>
   <script type="module" src="/core-entry.js"></script>
   <script>
     const homeBrand = document.querySelector('.client-header .app-brand');

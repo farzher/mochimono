@@ -2,7 +2,7 @@ const dialog = document.createElement('dialog');
 dialog.className = 'small-dialog folder-intake';
 dialog.setAttribute('aria-labelledby', 'folderIntakeTitle');
 dialog.innerHTML = `
-  <div class="dialog-head"><h3 id="folderIntakeTitle"></h3><button type="button" class="icon" data-intake-close aria-label="Close">×</button></div>
+  <div class="dialog-head"><h3 id="folderIntakeTitle"></h3></div>
   <ul class="intake-folders"></ul>
   <p class="intake-note">Files stay where they are. This won’t start a backup.</p>
   <p class="intake-warning" role="status" hidden></p>
@@ -13,7 +13,6 @@ const heading = dialog.querySelector('h3');
 const list = dialog.querySelector('ul');
 const warning = dialog.querySelector('.intake-warning');
 const cancel = dialog.querySelector('[data-intake-cancel]');
-const close = dialog.querySelector('[data-intake-close]');
 const add = dialog.querySelector('[data-intake-add]');
 const browserApi = () => window.mochimonoBrowserFolderShell.activate();
 let pending = [];
@@ -54,12 +53,12 @@ export function reviewIntake(folders, { inaccessible = 0, looseFiles = 0 } = {})
   void browserApi().catch(() => {});
 }
 
-close.onclick = cancel.onclick = () => dialog.close();
+cancel.onclick = () => dialog.close();
 dialog.addEventListener('cancel', event => { if (saving) event.preventDefault(); });
 dialog.addEventListener('close', () => { pending = []; });
 add.onclick = async () => {
   if (saving || !pending.length) return;
-  saving = close.disabled = cancel.disabled = add.disabled = true;
+  saving = cancel.disabled = add.disabled = true;
   add.textContent = 'Adding…';
   try {
     const results = await (await browserApi()).addBrowseHandles(pending);
@@ -78,7 +77,7 @@ add.onclick = async () => {
   } catch (error) {
     showWarning(error.message || 'Could not add folder.');
   } finally {
-    saving = close.disabled = cancel.disabled = add.disabled = false;
+    saving = cancel.disabled = add.disabled = false;
     add.textContent = 'Add to library';
   }
 };

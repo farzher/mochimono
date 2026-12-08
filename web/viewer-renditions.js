@@ -1,3 +1,6 @@
+import { previewUrl } from './preview-url.js';
+
+const CLIENT = document.documentElement.classList.contains('client-library');
 const viewer = document.querySelector('#viewer');
 const viewerOpen = document.querySelector('#viewer-open');
 const viewerMedia = document.querySelector('#viewer-media');
@@ -6,20 +9,24 @@ const actions = viewer?.querySelector('.viewer-actions');
 const menuActions = document.querySelector('#viewer-menu > div');
 
 if (viewer && viewerOpen && viewerMedia && viewerMeta && actions) {
-  const THUMB_VERSION = 3;
   const style = document.createElement('style');
   style.textContent = `
-.viewer-renditions{display:inline-flex;align-items:center;height:30px;padding:2px;border-radius:8px;background:rgba(20,19,20,.82);border:1px solid rgba(255,255,255,.08)}
-.viewer-renditions[hidden]{display:none!important}.viewer-renditions button{height:24px;padding:0 8px;border:0;border-radius:6px;background:transparent;color:#a9a19d;font-size:10px;font-weight:750}.viewer-renditions button[hidden]{display:none!important}.viewer-renditions button.active{background:#eee9e5;color:#171416}.viewer-renditions button:hover:not(.active){color:#fff}
-@media(max-width:700px){.viewer-renditions button{padding:0 6px;font-size:9.5px}}
+.viewer-renditions{display:inline-flex;flex:none;align-items:center;gap:2px;height:30px;padding:2px;border:1px solid #ffffff26;border-radius:7px;background:#ffffff08}
+.viewer-renditions[hidden],.viewer-renditions button[hidden]{display:none!important}
+.viewer-renditions button{height:24px;padding:0 8px;border:0;border-radius:4px;background:transparent;color:var(--viewer-secondary-text);font-size:11px;font-weight:550}
+.viewer-renditions button.active{background:#ffffff2b;color:#fff;box-shadow:inset 0 0 0 1px #ffffff16}
+.viewer-renditions button:not(.active):hover{background:#ffffff14;color:#fff}
+@media(max-width:700px){.viewer-renditions button{padding:0 6px}}
 `;
   document.head.append(style);
 
   const switcher = document.createElement('div');
   switcher.className = 'viewer-renditions';
+  switcher.setAttribute('role', 'group');
+  switcher.setAttribute('aria-label', 'Media version');
   switcher.hidden = true;
-  switcher.innerHTML = '<button type="button" data-rendition="thumbnail">Thumbnail</button><button type="button" data-rendition="original" class="active">Original</button><button type="button" data-rendition="compact" hidden>Squished</button>';
-  viewerOpen.before(switcher);
+  switcher.innerHTML = '<button type="button" data-rendition="thumbnail" aria-pressed="false">Thumbnail</button><button type="button" data-rendition="original" class="active" aria-pressed="true">Original</button><button type="button" data-rendition="compact" aria-pressed="false" hidden>Squished</button>';
+  (actions.querySelector('.viewer-optimize-trigger') || viewerOpen).before(switcher);
 
   const thumbnailButton = switcher.querySelector('[data-rendition="thumbnail"]');
   const compactButton = switcher.querySelector('[data-rendition="compact"]');
@@ -29,7 +36,7 @@ if (viewer && viewerOpen && viewerMedia && viewerMeta && actions) {
   removeCompact.className = 'viewer-menu-action';
   removeCompact.textContent = 'Remove squished';
   removeCompact.hidden = true;
-  menuActions?.prepend(removeCompact);
+  menuActions?.querySelector('#delete')?.before(removeCompact);
 
   let generation = 0;
   let currentHash = '';
@@ -55,8 +62,10 @@ if (viewer && viewerOpen && viewerMedia && viewerMeta && actions) {
   }
 
   async function readRendition(originalHash) {
-    const local = await readJson(`/api/renditions/${encodeURIComponent(originalHash)}`);
-    if (local?.rendition) return { ...local.rendition, remote:false };
+    if (CLIENT) {
+      const local = await readJson(`/api/renditions/${encodeURIComponent(originalHash)}`);
+      if (local?.rendition) return { ...local.rendition, remote:false };
+    }
     const remote = await readJson(`/api/representations/${encodeURIComponent(originalHash)}/rendition`);
     return remote?.rendition ? { ...remote.rendition, remote:true } : null;
   }
@@ -64,13 +73,13 @@ if (viewer && viewerOpen && viewerMedia && viewerMeta && actions) {
   function compactUrl() {
     if (!rendition || !currentHash) return '';
     return rendition.remote
-      ? `/api/representations/${encodeURIComponent(currentHash)}/compact?v=${Date.now()}`
-      : `/api/renditions/file?original=${encodeURIComponent(currentHash)}&v=${Date.now()}`;
+      ? `/api/representations/${encodeURIComponent(currentHash)}/compact?v=${encodeURIComponent(rendition.hash)}`
+      : `/api/renditions/file?original=${encodeURIComponent(currentHash)}&v=${encodeURIComponent(rendition.hash)}`;
   }
 
   function thumbnailUrl() {
     if (!currentHash) return '';
-    return originalThumbnail || `/api/thumbs/${encodeURIComponent(currentHash)}?v=${THUMB_VERSION}`;
+    return originalThumbnail || previewUrl(currentHash);
   }
 
   function currentMediaMode() {
@@ -94,7 +103,11 @@ if (viewer && viewerOpen && viewerMedia && viewerMeta && actions) {
     const hasImage = Boolean(viewerMedia.querySelector(':scope > img'));
     thumbnailButton.hidden = !hasImage;
     compactButton.hidden = !rendition;
-    switcher.querySelectorAll('[data-rendition]').forEach(button => button.classList.toggle('active', button.dataset.rendition === mode));
+    for (const button of switcher.querySelectorAll('[data-rendition]')) {
+      const active = button.dataset.rendition === mode;
+      button.classList.toggle('active', active);
+      button.setAttribute('aria-pressed', String(active));
+    }
     const choices = Number(hasImage) + 1 + Number(Boolean(rendition));
     switcher.hidden = viewer.hidden || !currentHash || choices < 2;
     removeCompact.hidden = !rendition;
@@ -179,7 +192,7 @@ if (viewer && viewerOpen && viewerMedia && viewerMeta && actions) {
     const originalHash = currentHash;
     if (!originalHash || !rendition) return;
     if (mode === 'compact') await show('original');
-    await fetch(`/api/renditions/${encodeURIComponent(originalHash)}`, { method:'DELETE' }).catch(() => {});
+    if (CLIENT) await fetch(`/api/renditions/${encodeURIComponent(originalHash)}`, { method:'DELETE' }).catch(() => {});
     await fetch(`/api/representations/${encodeURIComponent(originalHash)}/rendition`, { method:'DELETE' }).catch(() => {});
     rendition = null;
     if (mode === 'compact') mode = 'original';
@@ -217,16 +230,25 @@ if (viewer && viewerOpen && viewerMedia && viewerMeta && actions) {
       mode = 'original';
       viewerMeta.textContent = originalMeta;
     }
+    if (!CLIENT) syncMediaMode();
     setButtons();
   }
 
-  viewerMedia.addEventListener('load', event => {
-    if (!(event.target instanceof HTMLImageElement) || !currentHash) return;
+  function syncMediaMode() {
+    if (!currentHash || currentHash !== hash()) return;
     const detected = currentMediaMode();
     if (!detected) return;
     mode = detected;
-    if (detected === 'original') originalMeta = viewerMeta.textContent;
+    if (detected === 'original' && CLIENT) originalMeta = viewerMeta.textContent;
+    else if (detected === 'original') viewerMeta.textContent = originalMeta;
+    else if (detected === 'compact' && rendition && !CLIENT) viewerMeta.textContent = compactMeta();
     setButtons();
+  }
+  viewerMedia.addEventListener('load', event => {
+    if (event.target instanceof HTMLImageElement) syncMediaMode();
+  }, true);
+  viewerMedia.addEventListener('loadedmetadata', event => {
+    if (!CLIENT && event.target instanceof HTMLVideoElement) syncMediaMode();
   }, true);
 
   switcher.addEventListener('click', event => {

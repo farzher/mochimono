@@ -3,7 +3,7 @@ const viewerOpen = document.querySelector('#viewer-open');
 const prev = document.querySelector('#viewer-prev');
 const next = document.querySelector('#viewer-next');
 const actions = document.querySelector('.viewer-actions');
-const infoButton = document.querySelector('#viewer-info-button');
+const menu = actions?.querySelector(':scope > #viewer-menu');
 
 if (viewer && viewerOpen && prev && next && actions) {
   const modes = {
@@ -55,7 +55,7 @@ if (viewer && viewerOpen && prev && next && actions) {
       ${Object.entries(modes).map(([value, item]) => `<button type="button" data-related-mode="${value}"><strong>${item.label}</strong><span>${item.detail}</span></button>`).join('')}
     </div>
     <div class="viewer-related-hint"><b></b><span>← → browse</span></div>`;
-  actions.insertBefore(control, infoButton || actions.firstChild);
+  actions.insertBefore(control, menu || null);
 
   const summary = control.querySelector('summary');
   const modeLabel = control.querySelector('.viewer-related-label');

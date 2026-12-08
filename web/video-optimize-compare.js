@@ -427,7 +427,7 @@ if (viewer && compare && canvas && original && optimized) {
   }
 
   compare.addEventListener('pointerdown', event => {
-    if (!active() || dividerHit(event)) return;
+    if (!active() || event.button !== 0 || dividerHit(event)) return;
     pointers.set(event.pointerId, { x:event.clientX, y:event.clientY });
     try { compare.setPointerCapture(event.pointerId); } catch {}
     if (pointers.size >= 2) beginPinch();

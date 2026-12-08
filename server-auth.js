@@ -1,5 +1,6 @@
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { readFile } from 'node:fs/promises';
+import { writeJsonFile } from './lib/durable-file.js';
 import { join } from 'node:path';
 import { DATA_DIR, TOKEN, json, readJson, cookie, now } from './lib/server-context.js';
 
@@ -22,32 +23,35 @@ function deviceToken(req) {
 
 const tokenHash = token => createHash('sha256').update(String(token)).digest('hex');
 
-async function loadAuth() {
-  try {
-    const data = JSON.parse(await readFile(AUTH_PATH, 'utf8'));
-    return { devices: Array.isArray(data.devices) ? data.devices : [] };
-  } catch {
-    return { devices: [] };
-  }
-}
+let auth = readFile(AUTH_PATH, 'utf8').then(text => JSON.parse(text)).catch(error => {
+  if (error.code !== 'ENOENT') throw error;
+  return { devices:[] };
+});
+await auth;
+let pendingWrite = Promise.resolve();
 
-async function saveAuth(data) {
-  await mkdir(DATA_DIR, { recursive: true });
-  await writeFile(AUTH_PATH, `${JSON.stringify(data, null, 2)}\n`);
+function updateDevices(update) {
+  const pending = pendingWrite.then(async () => {
+    const { devices } = await auth;
+    const next = update(devices);
+    if (!next) return false;
+    const data = { devices:next };
+    await writeJsonFile(AUTH_PATH, data, { mode:0o600 });
+    auth = Promise.resolve(data);
+    return true;
+  });
+  pendingWrite = pending.catch(() => {});
+  return pending;
 }
 
 async function issueDevice(name) {
   const token = randomBytes(32).toString('base64url');
-  const data = await loadAuth();
-  data.devices = data.devices.filter(item => item?.hash);
-  data.devices.push({
-    id: randomBytes(8).toString('hex'),
-    name: String(name || 'Mochimono Client').slice(0, 100),
-    hash: tokenHash(token),
-    createdAt: now(),
-    lastSeenAt: now()
-  });
-  await saveAuth(data);
+  await updateDevices(devices => [...devices, {
+    id:randomBytes(8).toString('hex'),
+    name:String(name || 'Mochimono Client').slice(0, 100),
+    hash:tokenHash(token),
+    createdAt:now()
+  }]);
   return token;
 }
 
@@ -55,24 +59,18 @@ async function acceptDevice(req) {
   const token = deviceToken(req);
   if (!token) return false;
   const hash = tokenHash(token);
-  const data = await loadAuth();
-  const device = data.devices.find(item => equal(item.hash, hash));
-  if (!device) return false;
-  device.lastSeenAt = now();
-  saveAuth(data).catch(() => {});
-  return true;
+  const { devices } = await auth;
+  return devices.some(item => equal(item.hash, hash));
 }
 
 async function revokeDevice(req) {
   const token = deviceToken(req);
   if (!token) return false;
   const hash = tokenHash(token);
-  const data = await loadAuth();
-  const before = data.devices.length;
-  data.devices = data.devices.filter(item => !equal(item.hash, hash));
-  if (data.devices.length === before) return false;
-  await saveAuth(data);
-  return true;
+  return updateDevices(devices => {
+    const next = devices.filter(item => !equal(item.hash, hash));
+    return next.length === devices.length ? null : next;
+  });
 }
 
 async function credentials(req) {

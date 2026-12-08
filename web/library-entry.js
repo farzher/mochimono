@@ -1,14 +1,15 @@
 import { updateLibraryLoad, updateLibraryWork } from './library-loading.js';
+import { nativeFetch } from './library-app.js';
 
 const CLIENT = document.documentElement.classList.contains('client-library');
-const nativeFetch = window.fetch.bind(window);
 const FIRST_PAGE = 240;
 const PAGE = 1000;
 let generation = 0;
 let loading = null;
 let events = null;
 let pollTimer = 0;
-let sourcePaths = [];
+let localSources = [];
+let sourceCounts = new Map();
 let activeSeen = null;
 let reloadRequested = false;
 
@@ -17,22 +18,6 @@ async function json(path) {
   if (!response.ok) throw new Error(`${response.status} ${response.statusText}`);
   return response.json();
 }
-
-if (CLIENT) {
-  // Local files are streamed directly from the index. Do not fetch and rebuild
-  // that same index again inside the Cloud/backup provider snapshot.
-  window.fetch = (input, options) => {
-    const value = typeof input === 'string' || input instanceof URL ? input : input.url;
-    const url = new URL(value, location.origin);
-    if (url.origin === location.origin && ['/api/catalog','/api/catalog/version','/api/imports'].includes(url.pathname)) {
-      url.searchParams.set('remote', '1');
-      return nativeFetch(input instanceof Request ? new Request(url, input) : url, options);
-    }
-    return nativeFetch(input, options);
-  };
-}
-
-await import('./library-app.js');
 
 const turn = delay => new Promise(resolve => setTimeout(resolve, delay));
 const pathKey = value => String(value || '').replaceAll('\\', '/').replace(/\/+$/, '').toLowerCase();
@@ -57,6 +42,12 @@ async function page(source, after = '', limit = PAGE) {
   return json(`/api/client/local-catalog?${params}`);
 }
 
+function setSources(sources) {
+  localSources = sources;
+  window.mochimonoLibrary.setSourceScopes(sources);
+  dispatchEvent(new CustomEvent('mochimono:local-sources'));
+}
+
 async function loadLocalLibrary() {
   const token = ++generation;
   const seen = activeSeen = new Set();
@@ -65,7 +56,7 @@ async function loadLocalLibrary() {
   const requested = new URL(location.href).searchParams.get('folder') || '';
   const first = page({ media:true, path:requested }, '', FIRST_PAGE);
   const versionRequest = json('/api/client/local-catalog/version').then(data => {
-    if (token === generation) window.mochimonoLibrary.setSourceScopes(data.sources);
+    if (token === generation) setSources(data.sources);
     return data;
   }).catch(() => ({ version:'', sources:[] }));
   const initial = await first;
@@ -74,10 +65,8 @@ async function loadLocalLibrary() {
   const restoredCount = await window.mochimonoCatalogRestored;
   const { version, sources:configuredSources } = await versionRequest;
   if (token !== generation) return;
-  const sources = configuredSources || [];
-  if (!sources.length) sources.push({ path:'', importId:0 });
+  const sources = configuredSources.length ? [...configuredSources] : [{ path:'', importId:0 }];
   sources.sort((a, b) => Number(pathKey(b.path) === pathKey(requested)) - Number(pathKey(a.path) === pathKey(requested)));
-  sourcePaths = sources.map(source => source.path);
   if (restoredCount && version && window.mochimonoCatalogCache?.state?.().localVersion === version) {
     window.mochimonoLibrary.finishLoading();
     updateLibraryLoad({ complete:true });
@@ -167,6 +156,11 @@ async function pollProgress() {
   try {
     const data = await json('/api/folder-stats');
     const folders = data.folders || [];
+    const counts = new Map(folders.map(folder => [pathKey(folder.path), folder.files]));
+    if (counts.size !== sourceCounts.size || folders.some(folder => sourceCounts.get(pathKey(folder.path)) !== folder.files)) {
+      sourceCounts = counts;
+      dispatchEvent(new CustomEvent('mochimono:local-sources'));
+    }
     const working = folders.find(folder => folder.pending && !folder.hashing) ||
       folders.find(folder => folder.hashing || folder.previewWarming || folder.previewQueueActive || folder.previewQueueBackground || folder.hashPending > 0);
     if (working) {
@@ -203,7 +197,8 @@ if (CLIENT) {
   void startLoading();
   window.mochimonoClientCatalog = {
     refresh:startLoading,
-    sources:() => sourcePaths,
+    sources:() => localSources.map(source => ({ ...source, files:sourceCounts.get(pathKey(source.path)) })),
+    setSources,
     loading:() => Boolean(loading),
     async loadSource(source) {
       const { files } = await page(source, '', FIRST_PAGE);
@@ -211,7 +206,7 @@ if (CLIENT) {
     }
   };
   connectEvents();
-  pollTimer = setTimeout(pollProgress, 2000);
+  void pollProgress();
   addEventListener('mochimono:library-retry', () => { void startLoading(); void window.mochimonoLibrary.refresh().catch(() => {}); });
   addEventListener('beforeunload', () => { generation++; clearTimeout(pollTimer); events?.close(); }, { once:true });
   document.addEventListener('visibilitychange', () => {

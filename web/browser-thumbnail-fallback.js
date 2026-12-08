@@ -183,8 +183,8 @@ export async function browserMediaBlob(record) {
   return (await mediaSource(record)).blob;
 }
 
-async function imageResult(record) {
-  const source = await mediaSource(record);
+async function imageResult(record, source) {
+  source ??= await mediaSource(record);
   const image = await decodeImage(source.blob);
   const sourceWidth = image.width || image.naturalWidth;
   const sourceHeight = image.height || image.naturalHeight;
@@ -197,8 +197,8 @@ async function imageResult(record) {
   return { blob:await canvasBlob(canvas), width, height, duration:null, local:source.local };
 }
 
-async function videoResult(record) {
-  const source = await mediaSource(record);
+async function videoResult(record, source) {
+  source ??= await mediaSource(record);
   const video = document.createElement('video');
   const url = URL.createObjectURL(source.blob);
   video.muted = true;
@@ -234,12 +234,12 @@ async function heicSource(record) {
   return response.blob();
 }
 
-async function heicResult(record) {
-  const file = await heicSource(record);
+async function heicResult(record, file, signal) {
+  file ??= await heicSource(record);
   const response = await fetch(`/api/client/browser-heic-thumb/${record.hash}`, {
     method:'PUT',
     headers:{ 'content-type':file.type || sourceMime(record) || 'image/heic' },
-    body:file
+    body:file, signal
   });
   const result = await response.json().catch(() => ({}));
   if (!response.ok) throw new Error(result.error || 'Could not decode HEIC preview');
@@ -275,13 +275,9 @@ export function heicViewBlob(record, edge = 4096) {
   return pending;
 }
 
-async function generate(record) {
-  const existing = await fetch(`/api/thumbs/${record.hash}?v=${VERSION}`, { method:'HEAD' }).catch(() => null);
-  if (existing?.ok) return null;
-  if (isHeicRecord(record)) return heicResult(record);
-  const result = record.kind === 'video' ? await videoResult(record) : await imageResult(record);
-  const endpoint = result.local ? `/api/client/browser-thumb/${record.hash}` : `/api/thumbs/${record.hash}`;
-  const headers = result.local ? {
+async function savePreview(record, result, local, signal) {
+  const endpoint = local ? `/api/client/browser-thumb/${record.hash}` : `/api/thumbs/${record.hash}`;
+  const headers = local ? {
     'content-type':'image/webp',
     'x-mochimono-width':String(result.width),
     'x-mochimono-height':String(result.height)
@@ -293,9 +289,42 @@ async function generate(record) {
     ...(result.duration == null ? {} : { 'x-mochimono-duration':String(result.duration) }),
     'x-mochimono-source-mime':sourceMime(record)
   };
-  const response = await fetch(endpoint, { method:'PUT', headers, body:result.blob });
-  if (!response.ok) throw new Error('Could not save preview');
+  const response = await fetch(endpoint, { method:'PUT', headers, body:result.blob, signal });
+  if (!response.ok) {
+    const data = await response.json().catch(() => ({}));
+    throw new Error(data.error || `Could not save preview (${response.status})`);
+  }
   return result;
+}
+
+async function generate(record) {
+  const existing = await fetch(`/api/thumbs/${record.hash}?v=${VERSION}`, { method:'HEAD' }).catch(() => null);
+  if (existing?.ok) return null;
+  if (isHeicRecord(record)) return heicResult(record);
+  const result = record.kind === 'video' ? await videoResult(record) : await imageResult(record);
+  return savePreview(record, result, result.local);
+}
+
+export async function uploadBrowserPreview(record, file, signal) {
+  await inflight.get(record.hash)?.catch(() => {});
+  const endpoint = `/api/thumbs/${record.hash}?v=${VERSION}&local=1`;
+  let preview = await fetch(endpoint, { signal });
+  if (!preview.ok && isHeicRecord(record)) {
+    await heicResult(record, file, signal);
+    preview = await fetch(endpoint, { cache:'reload', signal });
+    if (!preview.ok) throw new Error('Could not read HEIC preview');
+  }
+  if (preview.ok) {
+    const blob = await preview.blob();
+    const image = await decodeImage(blob);
+    const width = image.width || image.naturalWidth;
+    const height = image.height || image.naturalHeight;
+    image.close?.();
+    return savePreview(record, { blob, width, height }, false, signal);
+  }
+  const source = { blob:file, local:true };
+  const result = record.kind === 'video' ? await videoResult(record, source) : await imageResult(record, source);
+  return savePreview(record, result, false, signal);
 }
 
 export function ensureBrowserThumbnail(record) {
@@ -354,4 +383,4 @@ export function queueBrowserThumbnail(record) {
 document.addEventListener('visibilitychange', () => { if (!document.hidden) schedule(100); });
 window.addEventListener('mochimono:browser-folders-changed', invalidateBrowserIndex, { passive:true });
 window.addEventListener('mochimono:browser-files-changed', invalidateBrowserIndex, { passive:true });
-warmBrowserIndex();
+if (document.documentElement.classList.contains('client-library')) warmBrowserIndex();

@@ -8,6 +8,7 @@ document.documentElement.style.overflowAnchor = 'none';
 const PAGE_KEYS = new Set(['PageUp', 'PageDown', 'Home', 'End']);
 const VERTICAL_ARROWS = new Set(['ArrowUp', 'ArrowDown']);
 const RAPID_SCROLL_PAGES_PER_SECOND = 3;
+const RAPID_SCROLL_SAMPLE_MS = 48;
 const RAPID_SCROLL_SETTLE_MS = 95;
 const RAPID_KEY_WATCHDOG_MS = 900;
 
@@ -23,6 +24,7 @@ let velocityUntil = 0;
 let lastScrollY = scrollY;
 let lastScrollAt = performance.now();
 let pagesPerSecond = 0;
+let pageRepeated = false;
 let arrowRepeated = false;
 const heldPageKeys = new Set();
 const heldArrowKeys = new Set();
@@ -84,14 +86,14 @@ function layoutBlockingInteraction() {
 }
 
 function wantedRapidMode(now = performance.now()) {
-  if (heldPageKeys.size) return 'page';
+  if (pageRepeated) return 'page';
   if (heldArrowKeys.size && arrowRepeated) return 'arrow';
   if (now < velocityUntil) return 'scroll';
   return '';
 }
 
 function scheduleRapidCheck() {
-  if (rapidTimer || heldPageKeys.size || (heldArrowKeys.size && arrowRepeated)) return;
+  if (rapidTimer || pageRepeated || arrowRepeated) return;
   const wait = velocityUntil - performance.now();
   if (wait > 0) rapidTimer = setTimeout(() => {
     rapidTimer = 0;
@@ -122,7 +124,7 @@ function syncRapid() {
 function clearHeldNavigation() {
   heldPageKeys.clear();
   heldArrowKeys.clear();
-  arrowRepeated = false;
+  pageRepeated = arrowRepeated = false;
   clearTimeout(keyWatchdog);
   keyWatchdog = 0;
 }
@@ -170,14 +172,16 @@ window.mochimonoGridInteraction = {
 window.addEventListener('scroll', () => {
   const now = performance.now();
   const y = scrollY;
-  const elapsed = Math.max(1, now - lastScrollAt);
-  const pages = Math.abs(y - lastScrollY) / Math.max(1, innerHeight);
-  pagesPerSecond = pages * 1000 / elapsed;
-  lastScrollY = y;
-  lastScrollAt = now;
-  if (pagesPerSecond >= RAPID_SCROLL_PAGES_PER_SECOND) {
-    velocityUntil = Math.max(velocityUntil, now + RAPID_SCROLL_SETTLE_MS);
-    syncRapid();
+  const elapsed = now - lastScrollAt;
+  if (elapsed >= RAPID_SCROLL_SAMPLE_MS) {
+    const pages = Math.abs(y - lastScrollY) / Math.max(1, innerHeight);
+    pagesPerSecond = pages * 1000 / elapsed;
+    lastScrollY = y;
+    lastScrollAt = now;
+    if (pagesPerSecond >= RAPID_SCROLL_PAGES_PER_SECOND) {
+      velocityUntil = Math.max(velocityUntil, now + RAPID_SCROLL_SETTLE_MS);
+      syncRapid();
+    }
   }
   pulse(150);
 }, { passive:true });
@@ -190,6 +194,7 @@ document.addEventListener('keydown', event => {
 
   if (PAGE_KEYS.has(event.key)) {
     heldPageKeys.add(event.key);
+    if (event.repeat) pageRepeated = true;
     armKeyWatchdog();
     pulse(180);
     syncRapid();
@@ -206,7 +211,10 @@ document.addEventListener('keydown', event => {
 
 document.addEventListener('keyup', event => {
   const now = performance.now();
-  if (PAGE_KEYS.has(event.key)) heldPageKeys.delete(event.key);
+  if (PAGE_KEYS.has(event.key)) {
+    heldPageKeys.delete(event.key);
+    if (!heldPageKeys.size) pageRepeated = false;
+  }
   if (VERTICAL_ARROWS.has(event.key)) {
     heldArrowKeys.delete(event.key);
     if (!heldArrowKeys.size) arrowRepeated = false;
@@ -216,7 +224,7 @@ document.addEventListener('keyup', event => {
       clearTimeout(keyWatchdog);
       keyWatchdog = 0;
     }
-    velocityUntil = Math.max(velocityUntil, now + 55);
+    if (rapid) velocityUntil = Math.max(velocityUntil, now + 55);
     syncRapid();
   }
 }, true);

@@ -16,8 +16,7 @@ const currentImage = () => CLIENT && Boolean(viewerMedia?.querySelector(':scope 
 
 const style = document.createElement('style');
 style.textContent = `
-.viewer-optimize-trigger{position:absolute;z-index:101;right:max(14px,env(safe-area-inset-right));bottom:max(14px,env(safe-area-inset-bottom));display:inline-flex;align-items:center;justify-content:center;min-height:36px;padding:0 12px;border:1px solid rgba(255,255,255,.1);border-radius:9px;background:rgba(24,23,24,.88);color:#e3ddda;font-size:12px;font-weight:700;line-height:1;box-shadow:0 8px 28px rgba(0,0,0,.32);backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px)}
-.viewer-optimize-trigger:hover{background:rgba(38,36,37,.94);color:#fff}.viewer-optimize-trigger[hidden]{display:none!important}.viewer.image-optimize-active .viewer-optimize-trigger{z-index:108;top:max(14px,env(safe-area-inset-top));right:max(14px,env(safe-area-inset-right));bottom:auto}
+.viewer-optimize-trigger[hidden]{display:none!important}
 .image-optimize-layer[hidden]{display:none!important}.image-optimize-layer{position:absolute;z-index:102;inset:0;background:#050505;overflow:hidden;color:#eee}
 .viewer.image-optimize-active .viewer-nav{display:none!important}
 .image-optimize-compare{--split:50%;position:absolute;inset:0;overflow:hidden;touch-action:none;background:#050505}
@@ -37,16 +36,16 @@ style.textContent = `
 .image-optimize-tuning{display:grid;gap:10px;margin-top:10px;padding:11px;border-radius:10px;background:rgba(255,255,255,.035)}.image-optimize-tune-head{display:flex;align-items:center;justify-content:space-between;color:#d6cfcb;font-size:11px;font-weight:700}.image-optimize-segmented{display:grid;grid-template-columns:auto 1fr;align-items:center;gap:14px}.image-optimize-segmented .image-optimize-choice-grid{justify-self:end;width:220px}.image-optimize-segmented.effort .image-optimize-choice-grid{width:170px}.image-optimize-actions{display:grid;grid-template-columns:1fr 1fr;gap:7px;margin-top:9px}.image-optimize-actions button{min-height:38px;border-radius:9px;font-size:12px;font-weight:700}.image-optimize-keep{background:#2a2829;color:#d2cbc7}.image-optimize-keep:hover{background:#343132;color:#fff}.image-optimize-replace{background:#eee9e5;color:#171416}.image-optimize-replace:hover{background:#fff}.image-optimize-actions button:disabled{opacity:.36;cursor:default}
 .image-optimize-pane-title{margin:0 0 9px;color:#8d8581;font-size:10px;font-weight:700;text-transform:uppercase;letter-spacing:.08em}.image-optimize-choice-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:6px}.image-optimize-choice-grid.two{grid-template-columns:repeat(2,1fr)}.image-optimize-choice.active{background:#eee9e5;color:#171416}
 .image-optimize-slider{display:grid;gap:7px}.image-optimize-slider output{font-variant-numeric:tabular-nums;color:#aaa29e}.image-optimize-slider input[type=range]{width:100%;margin:0;accent-color:#eee9e5}.image-optimize-lossless{display:flex;align-items:center;gap:8px;color:#cfc7c3;font-size:11px}.image-optimize-lossless[hidden]{display:none!important}
-@media(max-width:700px){.viewer-optimize-trigger{right:max(8px,env(safe-area-inset-right));bottom:max(8px,env(safe-area-inset-bottom));min-height:34px;font-size:11px}.viewer.image-optimize-active .viewer-optimize-trigger{top:max(8px,env(safe-area-inset-top));right:max(8px,env(safe-area-inset-right))}.image-optimize-label{top:60px;font-size:10px}.image-optimize-label.original{left:10px}.image-optimize-label.optimized{right:10px}.image-optimize-controls{right:max(8px,env(safe-area-inset-right));bottom:max(8px,env(safe-area-inset-bottom));width:min(340px,calc(100% - 16px));padding:12px}.image-optimize-saving{font-size:32px}.image-optimize-result-size{font-size:16px}.image-optimize-status,.image-optimize-zoom{font-size:10.5px}.image-optimize-quick button,.image-optimize-actions button,.image-optimize-choice{font-size:11px}.image-optimize-divider:after{width:30px;height:30px;font-size:15px}}
+@media(max-width:700px){.image-optimize-label{top:60px;font-size:10px}.image-optimize-label.original{left:10px}.image-optimize-label.optimized{right:10px}.image-optimize-controls{right:max(8px,env(safe-area-inset-right));bottom:max(8px,env(safe-area-inset-bottom));width:min(340px,calc(100% - 16px));padding:12px}.image-optimize-saving{font-size:32px}.image-optimize-result-size{font-size:16px}.image-optimize-status,.image-optimize-zoom{font-size:10.5px}.image-optimize-quick button,.image-optimize-actions button,.image-optimize-choice{font-size:11px}.image-optimize-divider:after{width:30px;height:30px;font-size:15px}}
 `;
 document.head.append(style);
 
 const trigger = document.createElement('button');
 trigger.type = 'button';
-trigger.className = 'viewer-optimize-trigger';
+trigger.className = 'viewer-optimize-trigger viewer-action';
 trigger.textContent = 'Squish';
 trigger.hidden = true;
-viewer?.append(trigger);
+viewerOpen?.before(trigger);
 
 const layer = document.createElement('div');
 layer.className = 'image-optimize-layer';
@@ -215,7 +214,7 @@ function dividerX() {
 }
 
 compare.addEventListener('pointerdown', event => {
-  if (!active()) return;
+  if (!active() || event.button !== 0) return;
   const grab = event.pointerType === 'touch' ? 44 : 30;
   if (Math.abs(event.clientX - dividerX()) > grab) return;
   splitPointer = event.pointerId;
@@ -655,7 +654,7 @@ document.addEventListener('keydown', event => {
     event.stopImmediatePropagation();
     if (openPane) closeDrawer();
     else closeOptimizer();
-  } else if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
+  } else if (!event.altKey && (event.key === 'ArrowLeft' || event.key === 'ArrowRight')) {
     event.preventDefault();
     event.stopImmediatePropagation();
   }

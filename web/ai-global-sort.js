@@ -5,7 +5,6 @@ const viewer = document.querySelector('#viewer');
 const viewerOpen = document.querySelector('#viewer-open');
 const sort = document.querySelector('#sort');
 const views = document.querySelector('#views');
-const fileCount = document.querySelector('#fileCount');
 const dateRail = document.querySelector('#dateRail');
 
 const MODE_KEY = 'mochimono-ai-global-sort-mode';
@@ -302,7 +301,13 @@ function install(result, media, resetScroll, key, selectedMode) {
   document.documentElement.classList.remove('ai-global-sort-indexing');
   patchFilteredHashes();
 
-  aiModel = { version:`ai-global-result:${selectedMode}:${generation}:${ordered.length}`, sort:`ai-global-result:${selectedMode}:${generation}`, items:orderedMedia.map(tuple) };
+  aiModel = {
+    version:`ai-global-result:${selectedMode}:${generation}:${ordered.length}`,
+    sort:`ai-global-result:${selectedMode}:${generation}`,
+    countLabel:'media',
+    countTitle:`AI order: ${MODES[selectedMode].description}`,
+    items:orderedMedia.map(tuple)
+  };
   window.mochimonoGridModel = aiModel;
   originalSetModel?.(aiModel);
   bar.hidden = false;
@@ -312,11 +317,6 @@ function install(result, media, resetScroll, key, selectedMode) {
   const families = Number(result.families) || 0;
   const familyText = families ? ` · ${families.toLocaleString()} neighborhoods` : '';
   updateProgress(media.length, media.length, `${MODES[selectedMode].description} · ${(Number(result.indexed) || 0).toLocaleString()} indexed${familyText}${unavailable ? ` · ${unavailable.toLocaleString()} appended without required embedding` : ''}`);
-  if (fileCount) {
-    fileCount.hidden = false;
-    fileCount.textContent = `${ordered.length.toLocaleString()} media`;
-    fileCount.title = `AI order: ${MODES[selectedMode].description}`;
-  }
   if (resetScroll) requestAnimationFrame(() => scrollTo({ top:0, left:0, behavior:'auto' }));
 }
 

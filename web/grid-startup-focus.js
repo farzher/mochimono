@@ -1,38 +1,6 @@
 const startupGrid = document.querySelector('#files');
 const startupViewer = document.querySelector('#viewer');
 
-function syncStartupType() {
-  const control = document.querySelector('#typeFilter');
-  if (!control) return;
-  const wanted = new URL(location.href).searchParams.get('type') || '';
-  if (!control.querySelector(`option[value="${CSS.escape(wanted)}"]`)) return;
-  control.value = wanted;
-  // library-ui/filter-history can run before library-app's change listener exists.
-  // Re-emit once startup is complete so the visible control and core filter state
-  // cannot disagree because of module load order.
-  control.dispatchEvent(new Event('change', { bubbles:true }));
-}
-
-// The client library used to wait for library-entry.js to rebuild the complete
-// local snapshot before library-app.js was even imported. On a large index that
-// made the UI and window.mochimonoLibrary unavailable for seconds. Start the
-// cache and core library immediately; library-entry can reconcile local/offline
-// state afterward and its later import of library-app is deduplicated by the
-// browser module loader.
-if (document.documentElement.classList.contains('client-library')) {
-  import('./catalog-cache.js')
-    .then(() => import('./library-app.js'))
-    .then(() => {
-      // Wait until all normal module scripts have completed. This deliberately
-      // makes the URL/default rule the final startup authority, independent of
-      // whether library-ui.js happened to restore its control before or after
-      // library-app.js attached its listeners.
-      if (document.readyState === 'complete') syncStartupType();
-      else addEventListener('load', syncStartupType, { once:true });
-    })
-    .catch(error => console.error('Could not start Mochimono library.', error));
-}
-
 let settled = false;
 let userTookFocus = false;
 const navigationKeys = new Set([

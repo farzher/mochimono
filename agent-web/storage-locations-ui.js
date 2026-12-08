@@ -13,6 +13,10 @@ if (storagePane && sourceSection && backupSection) {
   let backups = [];
   let friendBackups = [];
   let shares = [];
+  const inviteCodes = new Map();
+  const pendingShareActions = new Set();
+  let addedShareId;
+  let shareRevision = 0;
   let remembered = [];
   let timer = 0;
   let busy = false;
@@ -23,7 +27,6 @@ if (storagePane && sourceSection && backupSection) {
   const style = document.createElement('style');
   style.textContent = `
     .storage-location-dialog.small-dialog{width:min(460px,calc(100vw - 28px))}
-    .storage-location-dialog .dialog-head{padding-block:11px}
     .storage-location-inspect{display:grid;gap:16px}
     .storage-inspect-title{display:flex;align-items:center;gap:12px}
     .storage-inspect-title>div{min-width:0}
@@ -32,11 +35,6 @@ if (storagePane && sourceSection && backupSection) {
     .storage-location-inspect-icon svg{display:block;width:24px;height:24px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
     .storage-location-capacity{display:grid;gap:7px}.storage-location-capacity-head{display:flex;justify-content:space-between;gap:12px;color:#9a918e;font-size:12px}.storage-location-capacity-head strong{color:#d9d0cc;font-size:13px}.storage-location-capacity-track{height:6px;overflow:hidden;border-radius:999px;background:#292529}.storage-location-capacity-track i{display:block;height:100%;border-radius:inherit;background:#dc9690}.storage-location-detail-list{display:grid;margin:0}.storage-location-detail{display:grid;grid-template-columns:90px minmax(0,1fr);gap:12px;padding:9px 0;border-top:1px solid #242124;font-size:13px}.storage-location-detail:first-child{border-top:0}.storage-location-detail dt{color:#817976}.storage-location-detail dd{margin:0;min-width:0;overflow-wrap:anywhere;color:#c9c0bc}.storage-location-actions{display:flex;justify-content:flex-end;gap:8px;flex-wrap:wrap;padding-top:14px;border-top:1px solid var(--line)}
     .storage-location-actions button{padding-inline:14px}
-    .share-usage{display:grid;gap:9px;padding:13px 14px;border:1px solid var(--line);border-radius:11px;background:var(--bg)}
-    .share-usage-summary{display:flex;align-items:baseline;justify-content:space-between;flex-wrap:wrap;gap:5px 12px;color:var(--muted);font-size:12px}
-    .share-usage-summary strong{color:var(--text);font-size:17px;font-weight:600}
-    .share-usage .storage-location-capacity-track{height:4px;background:var(--surface3)}
-    .share-usage .storage-location-capacity-track i{background:var(--accent)}
     @media(max-width:700px){.storage-location-detail{grid-template-columns:76px minmax(0,1fr)}}
   `;
   document.head.append(style);
@@ -54,11 +52,43 @@ if (storagePane && sourceSection && backupSection) {
   sourceSection.after(section);
   const list = section.querySelector('[data-storage-list]');
   const shareList = section.querySelector('[data-share-list]');
+  const shareDialog = document.createElement('dialog');
+  shareDialog.className = 'small-dialog storage-location-dialog shared-storage-dialog';
+  shareDialog.setAttribute('aria-labelledby', 'manageShareTitle');
+  shareDialog.innerHTML = `<div class="dialog-head"><div class="storage-inspect-title">${icon('friend', true)}<div>
+      <h3 id="manageShareTitle" tabindex="-1" autofocus></h3><span data-inspect-subtitle></span>
+    </div></div><button type="button" class="icon" data-share-action="close" aria-label="Close">×</button></div>
+    <div class="storage-location-inspect">
+      <div data-share-usage class="managed-storage-usage"></div>
+      <div class="shared-storage-folder"><span data-share-path></span><div class="shared-storage-actions">
+        <button type="button" class="secondary" data-share-action="folder">Open folder</button>
+        <button type="button" class="secondary" data-share-action="relink">Relink folder…</button>
+      </div><p class="backup-note" data-share-transfer hidden>Wait for the transfer to finish before moving the folder.</p></div>
+      <form class="shared-storage-settings"><div class="backup-fields">
+        <label>Name<input name="shareName" required maxlength="120"></label>
+        <label>Limit (GB)<input name="limit" type="number" min="0" step="any" placeholder="No limit"></label>
+      </div><button type="submit" class="primary">Save changes</button></form>
+      <div class="shared-storage-sharing">
+        <div class="shared-storage-invite" hidden><code aria-label="Invite code"></code><button type="button" class="secondary" data-share-action="copy">Copy code</button></div>
+        <div class="shared-storage-actions">
+          <button type="button" class="secondary" data-share-action="invite"></button>
+          <button type="button" class="secondary" data-share-action="revoke">Revoke invite</button>
+          <button type="button" class="secondary" data-share-action="pause">Pause sharing</button>
+          <button type="button" class="secondary" data-share-action="resume">Resume sharing</button>
+        </div>
+      </div>
+      <p class="backup-error" role="status"></p>
+    </div>`;
+  document.body.append(shareDialog);
+  const shareForm = shareDialog.querySelector('form');
+  const shareName = shareForm.elements.shareName;
+  const shareLimit = shareForm.elements.limit;
+  const shareError = shareDialog.querySelector('[role="status"]');
 
   const inspectDialog = document.createElement('dialog');
   inspectDialog.className = 'small-dialog storage-location-dialog';
   inspectDialog.setAttribute('aria-labelledby', 'storageLocationTitle');
-  inspectDialog.innerHTML = '<div class="dialog-head"><div class="storage-inspect-title"><span data-inspect-icon></span><div><h3 id="storageLocationTitle" data-inspect-title>Storage</h3><span data-inspect-subtitle></span></div></div><button type="button" class="icon" data-inspect-close aria-label="Close">×</button></div><div data-inspect-body></div>';
+  inspectDialog.innerHTML = '<div class="dialog-head"><div class="storage-inspect-title"><span data-inspect-icon></span><div><h3 id="storageLocationTitle" data-inspect-title tabindex="-1" autofocus>Storage</h3><span data-inspect-subtitle></span></div></div></div><div data-inspect-body></div>';
   document.body.append(inspectDialog);
 
   const esc = value => String(value ?? '').replace(/[&<>"']/g, char => ({ '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;' }[char]));
@@ -164,11 +194,128 @@ if (storagePane && sourceSection && backupSection) {
   function render() {
     const cards = locations.map(card).join('');
     if (cards !== list.dataset.rendered) { list.innerHTML = cards; list.dataset.rendered = cards; }
-    const sharedCards = shares.map(share => `<button class="managed-storage-card" type="button" data-share-id="${esc(share.id)}" data-location-type="friend" aria-haspopup="dialog">
-      ${cardHeading('friend', share.name || 'Shared space', share.paired ? share.peerName || 'Paired' : 'Not paired')}
-      <span class="managed-storage-footer"><span>${share.paused ? 'Paused · ' : ''}${bytes(share.storage?.usedBytes)} used</span><span class="storage-chevron" aria-hidden="true">›</span></span>
-    </button>`).join('');
-    if (sharedCards !== shareList.dataset.rendered) { shareList.innerHTML = sharedCards; shareList.dataset.rendered = sharedCards; }
+    const sharedCards = shares.map(shareCard).join('');
+    if (sharedCards !== shareList.dataset.rendered) {
+      const focusedId = shareList.contains(document.activeElement) && document.activeElement.dataset.shareId;
+      shareList.innerHTML = sharedCards;
+      shareList.dataset.rendered = sharedCards;
+      if (focusedId) shareCardById(focusedId)?.focus({ preventScroll:true });
+    }
+    if (shareDialog.open) renderShareDialog();
+  }
+  function shareStatus(share) {
+    return [share.paired ? share.peerName || 'Paired' : 'Not paired', share.paused ? 'Paused' : share.invitePending ? 'Invite pending' : ''].filter(Boolean);
+  }
+  function shareUsage(share) {
+    const used = Math.max(0, Number(share.storage?.usedBytes) || 0);
+    const limit = Math.max(0, Number(share.quotaBytes) || 0);
+    return `<span><strong>${bytes(used)} used</strong><span>${limit ? `${bytes(limit)} limit` : 'No limit'}</span></span>
+      ${limit ? `<span class="managed-storage-meter" aria-hidden="true"><i style="width:${Math.min(100, used / limit * 100)}%"></i></span>` : ''}`;
+  }
+  function shareCard(share) {
+    return `<button type="button" class="managed-storage-card shared-storage-card" data-share-id="${esc(share.id)}" data-location-type="friend" aria-haspopup="dialog">
+      <span class="managed-storage-head">${icon('friend')}<span class="managed-storage-copy">
+        <span class="shared-storage-title"><strong>${esc(share.name || 'Shared space')}</strong>${shareStatus(share).map(label => `<span class="shared-storage-state" title="${esc(label)}">${esc(label)}</span>`).join('')}</span>
+        ${share.path ? `<span class="managed-storage-meta" title="${esc(share.path)}">${esc(share.path)}</span>` : ''}
+      </span></span>
+      <span class="managed-storage-usage">${shareUsage(share)}</span>
+    </button>`;
+  }
+  function shareCardById(id) {
+    return shareList.querySelector(`[data-share-id="${CSS.escape(id)}"]`);
+  }
+  const currentShare = () => shares.find(item => item.id === shareDialog.dataset.shareId);
+  const shareButton = action => shareDialog.querySelector(`[data-share-action="${action}"]`);
+  function setShareFields(share) {
+    shareName.defaultValue = share.name || 'Shared space';
+    shareLimit.defaultValue = share.quotaBytes ? share.quotaBytes / 1_000_000_000 : '';
+    shareForm.reset();
+  }
+  function openShare(share) {
+    shareDialog.dataset.shareId = share.id;
+    setShareFields(share);
+    shareError.textContent = '';
+    renderShareDialog();
+    shareDialog.showModal();
+  }
+  function renderShareDialog() {
+    const share = currentShare();
+    if (!share) return;
+    const code = !share.paused && share.invitePending ? inviteCodes.get(share.id) : '';
+    const working = pendingShareActions.has(share.id);
+    shareDialog.querySelector('h3').textContent = share.name || 'Shared space';
+    shareDialog.querySelector('[data-inspect-subtitle]').textContent = shareStatus(share).join(' · ');
+    shareDialog.querySelector('[data-share-path]').textContent = share.path;
+    shareDialog.querySelector('[data-share-usage]').innerHTML = shareUsage(share);
+    shareDialog.querySelector('code').textContent = code || '';
+    shareDialog.querySelector('.shared-storage-invite').hidden = !code;
+    shareButton('invite').textContent = share.invitePending ? 'Replace invite' : share.paired ? 'Re-pair' : 'Create invite';
+    shareButton('invite').hidden = shareButton('pause').hidden = share.paused;
+    shareButton('revoke').hidden = share.paused || !share.invitePending;
+    shareButton('resume').hidden = !share.paused;
+    for (const button of shareDialog.querySelectorAll('.shared-storage-sharing button')) button.disabled = working;
+    const draining = share.paused && share.transferring;
+    shareDialog.querySelector('[data-share-transfer]').hidden = !draining;
+    shareButton('relink').disabled = working || draining;
+    shareName.readOnly = shareLimit.readOnly = working;
+    shareForm.querySelector('[type="submit"]').disabled = working || (shareName.value === shareName.defaultValue && shareLimit.value === shareLimit.defaultValue);
+  }
+  async function handleShareAction(action, body) {
+    const share = currentShare();
+    if (!share) return;
+    const { id } = share;
+    shareError.textContent = '';
+    if (action === 'folder') return main('/api/open-folder', { method:'POST', body:{ path:share.path } });
+    if (action === 'copy') {
+      try {
+        await navigator.clipboard.writeText(inviteCodes.get(id));
+        toast('Invite code copied');
+      } catch { shareError.textContent = 'Could not copy. Select and copy the invite code.'; }
+      return;
+    }
+    if (pendingShareActions.has(id)) return;
+    if (action === 'relink' && !share.paused) {
+      shareError.textContent = 'Pause sharing before moving the folder in Explorer.';
+      return;
+    }
+    pendingShareActions.add(id);
+    renderShareDialog();
+    try {
+      if (action === 'relink') {
+        const { path } = await main('/api/pick-folder');
+        if (!path) return;
+        body = { path };
+      }
+      const data = await local(`/local/friend-shares/${encodeURIComponent(id)}/${action}`, { method:'POST', body });
+      const current = shares.find(item => item.id === id);
+      if (action === 'settings') {
+        if (current) Object.assign(current, data);
+        if (shareDialog.open && currentShare()?.id === id) setShareFields(data);
+        toast('Changes saved');
+      } else if (action === 'relink') {
+        if (current) {
+          current.path = data.path;
+          current.storage = { ...current.storage, usedBytes:data.usedBytes };
+        }
+        toast('Folder relinked');
+      } else if (action === 'invite') {
+        inviteCodes.set(id, data.code);
+        if (current) current.invitePending = true;
+      } else {
+        if (current) Object.assign(current, { paused:data.paused, transferring:data.transferring });
+        if (action !== 'resume') {
+          inviteCodes.delete(id);
+          if (current) current.invitePending = false;
+        }
+      }
+      shareRevision++;
+      schedule();
+    } catch (error) {
+      if (shareDialog.open && currentShare()?.id === id) shareError.textContent = error.message;
+    } finally {
+      pendingShareActions.delete(id);
+      render();
+    }
   }
   function row(label, value) {
     if (value == null || value === '') return '';
@@ -224,7 +371,6 @@ if (storagePane && sourceSection && backupSection) {
       actions = `<button class="primary" data-action="friend-update" ${location.online ? '' : 'disabled'}>Update</button><button class="secondary" data-action="friend-verify" ${hasFiles && location.online ? '' : 'disabled'}>Verify</button><button class="secondary" data-action="friend-restore" ${hasFiles ? '' : 'disabled'}>Restore</button><button class="secondary" data-action="friend-key">Key</button>`;
     }
     inspectDialog.dataset.locationId = location.id;
-    delete inspectDialog.dataset.shareId;
     const kind = {cloud:'Cloud storage', friend:'Friend Drive', local:'Local cache', backup:'Backup drive'}[location.type];
     inspectHeading(location.type, title(location), location.paused ? `${kind} · Paused by friend` : kind);
     const mode = media => {
@@ -243,28 +389,6 @@ if (storagePane && sourceSection && backupSection) {
     if (!inspectDialog.open) inspectDialog.showModal();
   }
 
-  function openShare(share) {
-    inspectDialog.dataset.shareId = share.id;
-    delete inspectDialog.dataset.locationId;
-    const peer = share.paired ? share.peerName || 'Friend' : 'Not paired';
-    inspectHeading('friend', share.name || 'Shared space', [share.name && 'Shared space', share.paused && 'Paused', peer].filter(Boolean).join(' · '));
-    const used = Number(share.storage?.usedBytes) || 0;
-    const limit = Number(share.quotaBytes) || 0;
-    const inviteLabel = share.invitePending ? 'Replace invite' : share.paired ? 'Re-pair' : 'Invite';
-    const actions = share.paused
-      ? '<button class="primary" data-action="share-resume">Resume sharing</button>'
-      : `<button class="primary" data-action="share-invite">${inviteLabel}</button>
-        ${share.invitePending ? '<button class="secondary" data-action="share-revoke">Revoke invite</button>' : ''}
-        <button class="secondary" data-action="share-pause">Pause sharing</button>`;
-    inspectDialog.querySelector('[data-inspect-body]').innerHTML = `<div class="storage-location-inspect">
-      <div class="share-usage"><div class="share-usage-summary"><span><strong>${bytes(used)}</strong> used</span><span>${limit ? `${bytes(limit)} limit` : 'No set limit'}</span></div>
-      ${limit ? `<div class="storage-location-capacity-track" aria-hidden="true"><i style="width:${Math.min(100, used / limit * 100)}%"></i></div>` : ''}</div>
-      <dl class="storage-location-detail-list">${row('Folder', share.path || '')}</dl>
-      <div class="storage-location-actions">${actions}</div>
-    </div>`;
-    if (!inspectDialog.open) inspectDialog.showModal();
-  }
-
   async function addBackup(button) {
     button.disabled = true;
     try {
@@ -280,7 +404,6 @@ if (storagePane && sourceSection && backupSection) {
 
   async function handleAction(action) {
     const current = locations.find(item => item.id === inspectDialog.dataset.locationId);
-    const share = shares.find(item => item.id === inspectDialog.dataset.shareId);
     if(action==='forget-backup'&&current?.remembered){
       const id=current.protectionId;
       const impact=await main(`/api/protection/locations/${encodeURIComponent(id)}/impact`);
@@ -339,12 +462,6 @@ if (storagePane && sourceSection && backupSection) {
       if (!await api.backup(id, action.slice(7))) toast('Still loading');
       return;
     }
-    if (action?.startsWith('share-') && share) {
-      const api = window.mochimonoFriendStorage;
-      if (!api?.share) return toast('Still loading');
-      inspectDialog.close();
-      if (!await api.share(share.id, action.slice(6))) toast('Still loading');
-    }
   }
 
   function fallbackLocations(state) {
@@ -394,6 +511,7 @@ if (storagePane && sourceSection && backupSection) {
     if (busy) return schedule(120);
     if (storagePane.hidden || document.hidden) return;
     busy = true;
+    const revision = shareRevision;
     let active = false;
     try {
       const [stateResult, backupResult, rawResult, friendResult, shareResult, protectionResult] = await Promise.allSettled([
@@ -402,7 +520,13 @@ if (storagePane && sourceSection && backupSection) {
       const state = cloudState = stateResult.status === 'fulfilled' ? stateResult.value : null;
       backups = backupResult.status === 'fulfilled' ? backupResult.value.backups || [] : [];
       friendBackups = friendResult.status === 'fulfilled' ? friendResult.value.backups || [] : [];
-      shares = shareResult.status === 'fulfilled' ? shareResult.value.shares || [] : [];
+      if (shareResult.status === 'fulfilled' && revision === shareRevision) {
+        const nextShares = shareResult.value.shares || [];
+        for (const share of shares) {
+          if (share.invitePending && !nextShares.some(item => item.id === share.id && item.invitePending)) inviteCodes.delete(share.id);
+        }
+        shares = nextShares;
+      }
       const raw = rawResult.status === 'fulfilled' ? rawResult.value.locations || [] : fallbackLocations(state);
       locations = mergeLocations(raw, state);
       if(protectionResult.status==='fulfilled')remembered=protectionResult.value.locations || [];
@@ -411,10 +535,16 @@ if (storagePane && sourceSection && backupSection) {
         locations.push({id:`remembered:${location.id}`,protectionId:location.id,type:'backup',name:location.name,online:false,remembered:true,lastSeen:location.lastSeen});
       }
       render();
-      active = state?.job?.status === 'running';
+      const addedShare = addedShareId && shares.find(item => item.id === addedShareId);
+      if (addedShare) {
+        addedShareId = undefined;
+        if (!document.querySelector('dialog[open]')) openShare(addedShare);
+      }
+      window.dispatchEvent(new CustomEvent('mochimono:storage-map-locations',{detail:locations}));
+      active = state?.job?.status === 'running' || shares.some(share => share.paused && share.transferring);
     } finally {
       busy = false;
-      schedule(active ? 2000 : 10000);
+      schedule(revision !== shareRevision ? 0 : active ? 2000 : 10000);
     }
   }
   function schedule(delay = 0) {
@@ -438,14 +568,38 @@ if (storagePane && sourceSection && backupSection) {
     const share = shared && shares.find(item => item.id === shared.dataset.shareId);
     if (share) openShare(share);
   });
+  shareDialog.addEventListener('click', event => {
+    const action = event.target.closest('[data-share-action]')?.dataset.shareAction;
+    if (action === 'close') shareDialog.close();
+    else if (action) handleShareAction(action).catch(error => toast(error.message));
+  });
+  shareDialog.addEventListener('close', () => {
+    if (!shareDialog.open) shareCardById(shareDialog.dataset.shareId)?.focus({ preventScroll:true });
+  });
+  shareForm.oninput = renderShareDialog;
+  shareForm.onsubmit = event => {
+    event.preventDefault();
+    const quotaBytes = Math.round(Number(shareLimit.value) * 1_000_000_000);
+    if (Number(shareLimit.value) > 0 && !quotaBytes) {
+      shareError.textContent = 'Enter a limit of at least 1 byte';
+      return;
+    }
+    void handleShareAction('settings', { name:shareName.value.trim(), quotaBytes });
+  };
   inspectDialog.addEventListener('click', event => {
     const action = event.target.closest('[data-action]')?.dataset.action;
     if (action) handleAction(action).catch(error => toast(error.message));
   });
-  inspectDialog.querySelector('[data-inspect-close]').onclick = () => inspectDialog.close();
 
   new MutationObserver(() => { if (!storagePane.hidden) schedule(0); }).observe(storagePane, { attributes:true, attributeFilter:['hidden'] });
   window.addEventListener('mochimono:friend-storage-changed', () => { if (!storagePane.hidden) schedule(100); });
+  window.addEventListener('mochimono:friend-share-added', event => {
+    const { id, code } = event.detail;
+    addedShareId = id;
+    if (code) inviteCodes.set(id, code);
+    shareRevision++;
+    if (!storagePane.hidden) schedule();
+  });
   window.addEventListener('mochimono:storage-changed', () => { if (!storagePane.hidden) schedule(0); });
   window.addEventListener('mochimono:protection-changed', () => { if (!storagePane.hidden) schedule(0); });
   window.addEventListener('focus', () => { if (!storagePane.hidden) schedule(0); });

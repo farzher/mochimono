@@ -18,16 +18,16 @@ if (document.documentElement.classList.contains('client-library')) {
   function render() {
     const state = window.mochimonoLibrary?.state?.();
     const failed = document.querySelector('.library-loading-status.error:not([hidden])');
-    const ready = settled && state && !failed && !window.mochimonoLocalCatalogLoading && !document.documentElement.dataset.exactFolder;
-    const noMatches = state?.view !== 'folders' && !state?.filtered && files.querySelector(':scope > .empty:not(.loading)');
-    const next = !ready ? '' : !state.total ? 'new' : noMatches ? 'filtered' : '';
+    const ready = settled && state && !state.sourceFolderStatus && !failed && !window.mochimonoLocalCatalogLoading && !document.documentElement.dataset.exactFolder;
+    const noMatches = !state?.filtered && files.querySelector(':scope > .empty:not(.loading)');
+    const next = !ready ? '' : !state.total ? 'new' : !noMatches ? '' : state.view === 'grid' ? 'media' : 'filtered';
     empty.hidden = !next;
     files.classList.toggle('client-empty-replaced', Boolean(next));
     if (next === mode) return;
     mode = next;
-    title.textContent = mode === 'new' ? 'Your library is empty' : 'No matching files';
+    title.textContent = mode === 'new' ? 'Your library is empty' : mode === 'media' ? 'No matching photos or videos' : 'No matching files';
     description.textContent = mode === 'new' ? 'Drop a folder here or add folders from Backup.' : '';
-    action.hidden = mode !== 'filtered';
+    action.hidden = mode === 'new';
   }
 
   const ready = () => { settled = true; render(); };

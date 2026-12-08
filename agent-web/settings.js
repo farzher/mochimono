@@ -6,12 +6,13 @@ const find = selector => dialog.querySelector(selector);
 const form = find('form');
 const fields = find('fieldset');
 const save = find('#saveSettingsChanges');
-const close = find('[data-close]');
+const actions = find('.source-save-actions');
+const closeButtons = dialog.querySelectorAll('[data-close]');
 const status = find('#settingsStatus');
-const automatic = find('#automaticBackup');
+const automatic = form.elements.automaticBackup;
 const name = find('#deviceName');
 const place = find('#devicePlace');
-const uploads = find('#uploadWorkers');
+const uploads = form.elements.uploadWorkers;
 const lan = find('#lanAccess');
 const lanUrls = find('#lanUrls');
 const backupPath = '/api/client/protection/settings';
@@ -32,9 +33,31 @@ function setStatus(message, error = false) {
   status.classList.toggle('backup-error', error);
 }
 
-document.querySelector('#deviceButton').onclick = async () => {
+function changes() {
+  const backupChanges = {};
+  if (automatic.value !== backup.background) backupChanges.background = automatic.value;
+  if (place.value.trim() !== backup.place) backupChanges.place = place.value.trim();
+  const deviceChanges = {};
+  if (name.value.trim() !== device.device) deviceChanges.device = name.value.trim();
+  if (Number(uploads.value) !== device.uploadWorkers) deviceChanges.uploadWorkers = Number(uploads.value);
+  if (!device.lanAccessLocked && lan.checked !== device.lanAccess) deviceChanges.lanAccess = lan.checked;
+  return { backupChanges, deviceChanges };
+}
+
+function updateActions() {
+  const { backupChanges, deviceChanges } = changes();
+  actions.hidden = !Object.keys(backupChanges).length && !Object.keys(deviceChanges).length;
+  save.disabled = actions.hidden || saving;
+}
+
+function setSaving(value) {
+  saving = save.disabled = fields.disabled = value;
+  for (const button of closeButtons) button.disabled = value;
+}
+
+document.querySelector('#settingsButton').onclick = async () => {
   const request = ++opening;
-  save.disabled = fields.disabled = fields.hidden = true;
+  actions.hidden = save.disabled = fields.disabled = fields.hidden = true;
   find('details').open = false;
   setStatus('Loading settings…');
   dialog.showModal();
@@ -50,17 +73,18 @@ document.querySelector('#deviceButton').onclick = async () => {
     lan.checked = device.lanAccess;
     lan.disabled = device.lanAccessLocked;
     showLan();
-    save.disabled = fields.disabled = fields.hidden = false;
+    fields.disabled = fields.hidden = false;
+    updateActions();
     setStatus('');
   } catch (error) {
     if (dialog.open && request === opening) setStatus(`Couldn’t load settings: ${error.message}`, true);
   }
 };
 
+form.addEventListener('input', updateActions);
 lan.onchange = showLan;
 find('#settingsIgnoredFolders').onclick = () => openExclusions();
 dialog.addEventListener('cancel', event => { if (saving) event.preventDefault(); });
-dialog.addEventListener('close', () => document.querySelector('.client-menu summary').focus());
 form.onsubmit = async event => {
   event.preventDefault();
   if (save.disabled) return;
@@ -70,14 +94,8 @@ form.onsubmit = async event => {
     name.focus();
     return;
   }
-  const backupChanges = {};
-  if (automatic.value !== backup.background) backupChanges.background = automatic.value;
-  if (place.value.trim() !== backup.place) backupChanges.place = place.value.trim();
-  const deviceChanges = {};
-  if (deviceName !== device.device) deviceChanges.device = deviceName;
-  if (Number(uploads.value) !== device.uploadWorkers) deviceChanges.uploadWorkers = Number(uploads.value);
-  if (!device.lanAccessLocked && lan.checked !== device.lanAccess) deviceChanges.lanAccess = lan.checked;
-  saving = close.disabled = save.disabled = fields.disabled = true;
+  const { backupChanges, deviceChanges } = changes();
+  setSaving(true);
   setStatus('');
   let backupSaved = false, deviceSaved = false;
   try {
@@ -94,7 +112,8 @@ form.onsubmit = async event => {
   } catch (error) {
     setStatus(backupSaved ? `Backup settings saved. Device settings couldn’t be saved: ${error.message}` : error.message, true);
   } finally {
-    saving = close.disabled = save.disabled = fields.disabled = false;
+    setSaving(false);
+    if (dialog.open) updateActions();
     if (backupSaved || deviceSaved) sourcesChanged();
   }
 };

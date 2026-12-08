@@ -1,7 +1,5 @@
-import './fetch-coalescer.js';
 import '/files/dialog-behavior.js';
 import './work-focus.js';
-import './client-shell.js';
 import './app.js';
 import './settings.js';
 import './protection-guards.js';

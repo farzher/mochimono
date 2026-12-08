@@ -5,7 +5,7 @@ const commandbar = document.querySelector('.commandbar');
 const filterMenu = document.querySelector('.library-filter-menu');
 const viewer = document.querySelector('#viewer');
 const viewerOpen = document.querySelector('#viewer-open');
-const viewerActions = document.querySelector('.viewer-actions');
+const viewerMenu = document.querySelector('#viewer-menu');
 const viewerTags = document.querySelector('#viewerTags');
 const manager = document.querySelector('.tag-manager');
 const managerEditor = manager?.querySelector('.tag-editor');
@@ -14,7 +14,6 @@ const managerList = manager?.querySelector('.tag-list');
 const style = document.createElement('style');
 style.textContent = `
 .command-tags{height:32px;min-width:46px;padding:0 9px;border:0;border-radius:8px;background:transparent;color:#a79e9a;font:700 10.5px/1 system-ui;cursor:pointer;flex:0 0 auto}.command-tags:hover,.command-tags:focus-visible{outline:0;background:#272328;color:#eee8e4}.command-tags.active{background:#eee8e4;color:#171416}
-.viewer-action.viewer-tag-action{border:0;font:700 11px/1 system-ui;cursor:pointer}.viewer-action.viewer-tag-action[data-count]:not([data-count="0"]){color:#eee8e4}
 .tag-quick-help{padding:9px 10px;border:1px solid rgba(255,255,255,.075);border-radius:9px;background:#111012;color:#928986;font:10.5px/1.5 system-ui}.tag-quick-help strong{color:#d8cfcb;font-weight:750}.tag-editor-toggle.tag-advanced-hidden{display:none!important}
 .file-context-action[data-tag-context]{order:-1}
 .tag-review-clear{margin-left:auto!important;background:transparent!important;color:#b9908e!important;padding:0 7px!important}.tag-review-clear:hover{background:#2b2225!important;color:#efb7b3!important}
@@ -64,39 +63,17 @@ async function fileTagState(hash) {
   } catch { return []; }
 }
 
-async function tagCount(hash) {
-  const rows = await fileTagState(hash);
-  return rows.filter(row => row.source).length;
-}
-
-// One-file manual tagging should be a first-class viewer action.
 const viewerTagButton = document.createElement('button');
 viewerTagButton.type = 'button';
-viewerTagButton.className = 'viewer-action viewer-tag-action';
-viewerTagButton.textContent = 'Tag';
-viewerTagButton.title = 'Add or remove tags';
-viewerTagButton.hidden = true;
+viewerTagButton.className = 'viewer-menu-action';
+viewerTagButton.textContent = 'Edit tags';
 viewerTagButton.addEventListener('click', () => {
   const hash = currentHash();
-  if (hash) api.picker([hash]);
+  if (!hash) return;
+  viewerMenu.open = false;
+  api.picker([hash]);
 });
-viewerActions?.insertBefore(viewerTagButton, viewerOpen);
-
-let viewerSync = 0;
-async function syncViewerTagButton() {
-  const generation = ++viewerSync;
-  const hash = currentHash();
-  viewerTagButton.hidden = !hash || Boolean(viewer?.hidden);
-  if (viewerTagButton.hidden) return;
-  const count = await tagCount(hash);
-  if (generation !== viewerSync || hash !== currentHash()) return;
-  viewerTagButton.dataset.count = String(count);
-  viewerTagButton.textContent = count ? `Tags · ${count}` : 'Tag';
-}
-new MutationObserver(syncViewerTagButton).observe(viewerOpen, { attributes:true, attributeFilter:['href'] });
-new MutationObserver(syncViewerTagButton).observe(viewer, { attributes:true, attributeFilter:['hidden'] });
-if (viewerTags) new MutationObserver(syncViewerTagButton).observe(viewerTags, { childList:true });
-void syncViewerTagButton();
+viewerMenu?.querySelector('#delete')?.before(viewerTagButton);
 
 // Make membership provenance and AI-training role visible directly on a file.
 let viewerRoleGeneration = 0;

@@ -4,8 +4,7 @@ const viewerMedia = document.querySelector('#viewer-media');
 const viewerOpen = document.querySelector('#viewer-open');
 const viewerClose = document.querySelector('#viewer-close');
 const viewerMenu = document.querySelector('#viewer-menu > div');
-const viewerInfoButton = viewerMenu?.querySelector('#viewer-info-button');
-const fileCount = document.querySelector('#fileCount');
+const viewerTrashButton = viewerMenu?.querySelector('#delete');
 const views = document.querySelector('#views');
 const rail = document.querySelector('#dateRail');
 
@@ -65,7 +64,7 @@ findButton.className = 'viewer-menu-action';
 findButton.textContent = 'Find similar';
 findButton.title = 'Find visually similar images';
 findButton.hidden = true;
-if (viewerMenu) viewerMenu.insertBefore(findButton, viewerInfoButton || viewerMenu.firstChild);
+viewerTrashButton?.before(findButton);
 
 const clamp = (value, low = 0, high = 1) => Math.max(low, Math.min(high, value));
 const uq01 = value => (Number(value) || 0) / 255;
@@ -337,6 +336,8 @@ function modelForResults() {
   return {
     version:`similarity-find-v3:${targetHash}:${generation}`,
     sort:`similarity-find:${targetHash}`,
+    countLabel:resultOrder.length === 1 ? 'similar image' : 'similar images',
+    countTitle:`Closest visual matches to ${targetName}`,
     items:resultOrder.map(hash => fileTuple(resultFiles.get(hash)))
   };
 }
@@ -350,11 +351,6 @@ function installResultsModel() {
   installingModel = false;
   resetResultsScroll = true;
   if (rail) rail.hidden = true;
-  if (fileCount) {
-    fileCount.hidden = false;
-    fileCount.textContent = `${resultOrder.length.toLocaleString()} similar images`;
-    fileCount.title = `Closest visual matches to ${targetName}`;
-  }
   requestAnimationFrame(() => decorateScores(files));
 }
 

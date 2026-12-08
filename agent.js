@@ -1,7 +1,7 @@
-import { createReadStream } from 'node:fs';
-import { stat } from 'node:fs/promises';
+import { createReadStream, openAsBlob } from 'node:fs';
+import { opendir, stat } from 'node:fs/promises';
 import { networkInterfaces, platform } from 'node:os';
-import { join, resolve, sep } from 'node:path';
+import { isAbsolute, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawn } from 'node:child_process';
 import http from 'node:http';
@@ -13,8 +13,9 @@ import { backupContents, backupDisconnect, backupInit, backupLocations, backupRe
 import { invalidateClientProviders } from './lib/client-provider-cache.js';
 import { pickFolder } from './lib/folder-picker.js';
 import { handleSourceExclusions } from './lib/source-exclusion-routes.js';
-import { ignoredFoldersForSource, sourceExclusions } from './lib/source-exclusions.js';
-import { thumbnailAgentStatus } from './lib/thumbnail-agent.js';
+import { ignoredFoldersForSource, isIgnoredFolderPath, isSourceExcluded, sourceExclusions } from './lib/source-exclusions.js';
+import { folderFingerprint } from './web/folder-fingerprint.js';
+import { startThumbnailAgent, thumbnailAgentStatus } from './lib/thumbnail-agent.js';
 import { handleProtectionAgent } from './lib/protection-agent.js';
 
 const ROOT = fileURLToPath(new URL('.', import.meta.url));
@@ -43,6 +44,7 @@ const compressionDefaults = () => compressionDefaultsPromise ||= import('./lib/c
 function ensureSyncService() {
   if (syncServiceStarted) return;
   syncServiceStarted = true;
+  Promise.resolve(startThumbnailAgent()).catch(error => console.error('Thumbnail agent failed to start:', error));
   startSyncService();
 }
 
@@ -57,6 +59,23 @@ async function browseFolders(startService = false) {
 
 const browseScope = path => String(settings.browseFolderScopes?.[pathKey(path)] || '').toLowerCase() === 'all' ? 'all' : 'media';
 const configuredBrowsePath = path => settings.browseFolders.find(item => pathKey(item) === pathKey(path));
+
+async function* nativeFolderEntries(root, prefix = '') {
+  const dir = await opendir(join(root, prefix));
+  for await (const entry of dir) {
+    const path = prefix ? `${prefix}/${entry.name}` : entry.name;
+    const fullPath = join(root, path);
+    if (entry.name === '.mochimono' || isIgnoredFolderPath(fullPath) || isSourceExcluded(root, fullPath)) continue;
+    if (entry.isDirectory()) {
+      yield { path };
+      yield* nativeFolderEntries(root, path);
+    } else if (entry.isFile()) {
+      yield { path, file:await openAsBlob(fullPath) };
+    } else {
+      throw Object.assign(new Error('The chosen folder contains a link or special file and can’t be matched.'), { status:400 });
+    }
+  }
+}
 
 function clientImportRoute(pathname) {
   return pathname === '/api/client/folder-tree' ||
@@ -402,8 +421,11 @@ async function handleLocalApi(req, res, url) {
     const body = await readJson(req);
     if (!body.path) json(res, 400, { error:'Folder required' });
     else {
-      if (folderFor(body.path)) await removeFolder(body.path);
-      else if (configuredBrowsePath(body.path)) await (await browseFolders(true)).removeBrowseFolder(body.path);
+      const folder = folderFor(body.path);
+      if (folder) {
+        if (folder.importId) await api(`/api/protection/imports/${folder.importId}/keep`,{method:'POST',body:{}});
+        await removeFolder(body.path);
+      } else if (configuredBrowsePath(body.path)) await (await browseFolders(true)).removeBrowseFolder(body.path);
       else return json(res, 404, { error:'Folder not found' });
       invalidateClientProviders();
       json(res, 200, { ok:true });
@@ -420,6 +442,36 @@ async function handleLocalApi(req, res, url) {
       invalidateClientProviders();
       json(res, 200, { path });
     }
+    return true;
+  }
+
+  if (req.method === 'POST' && url.pathname === '/api/browse-folders/link-browser') {
+    const { path, fingerprint, scope } = await readJson(req);
+    if (typeof path !== 'string' || !isAbsolute(path) || !/^[a-f0-9]{64}$/.test(fingerprint) || !['all','media'].includes(scope)) {
+      json(res, 400, { error:'Choose a local folder.' });
+      return true;
+    }
+    const root = resolve(path);
+    if (isIgnoredFolderPath(root)) {
+      json(res, 409, { error:'The chosen folder is ignored on this device.' });
+      return true;
+    }
+    if (await folderFingerprint(nativeFolderEntries(root)) !== fingerprint) {
+      json(res, 409, { error:'The folders don’t match. The browser folder was kept. Choose another folder or add this one separately.' });
+      return true;
+    }
+    const protectedFolder = folderFor(root);
+    const existingScope = protectedFolder ? protectedFolder.scope : configuredBrowsePath(root) ? browseScope(root) : null;
+    if (existingScope && existingScope !== scope) {
+      json(res, 409, { error:'The chosen source has a different “Library includes” setting. Match the settings before switching.' });
+      return true;
+    }
+    if (!existingScope) {
+      noteWorkRequested();
+      await (await browseFolders(true)).addBrowseFolder(root, scope);
+      invalidateClientProviders();
+    }
+    json(res, 200, { path:root });
     return true;
   }
 
@@ -603,5 +655,6 @@ listenServer(activeHost).then(() => {
   openBrowser(url);
 }).catch(error => {
   console.error(`Could not start Mochimono Agent on ${activeHost}:${PORT}:`, error);
+  if (process.env.MOCHIMONO_TRAY === '1') process.exit(1);
   process.exitCode = 1;
 });

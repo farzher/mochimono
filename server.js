@@ -3,6 +3,7 @@ import { mkdir, rm, stat, statfs } from 'node:fs/promises';
 import { join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import http from 'node:http';
+import { pipeline } from 'node:stream/promises';
 import { backupCatalog } from './lib/db.js';
 import { objectPath, readObject, removeObject, validHash, writeVerifiedObject } from './lib/store.js';
 import { DATA_DIR, TOKEN, db, json, now, readJson, requireAuth } from './lib/server-context.js';
@@ -17,6 +18,8 @@ import { handleIntegrity } from './integrity-server.js';
 import { handleCompressionServer } from './compression-server.js';
 import { handleRepresentationPolicyServer } from './representation-policy-server.js';
 import { handleSourceScopeServer } from './source-scope-server.js';
+import { startServerThumbnailWorker } from './lib/server-thumbnail-worker.js';
+import { warmStorageIdentity } from './lib/storage-identity.js';
 
 const ROOT = fileURLToPath(new URL('.', import.meta.url));
 const WEB_DIR = join(ROOT, 'web');
@@ -55,7 +58,6 @@ function reviewSql(review, alias = 'o') {
 }
 
 function fileSortSql(sort) {
-  if (sort === 'date-asc') return 'fileDate ASC, o.hash';
   if (sort === 'name') return 'filename COLLATE NOCASE ASC, o.hash';
   if (sort === 'size-desc') return 'o.size DESC, filename COLLATE NOCASE ASC';
   return 'fileDate DESC, o.hash';
@@ -75,17 +77,23 @@ function staticType(path) {
   return 'application/octet-stream';
 }
 
-async function serveStatic(res, pathname) {
+async function serveStatic(req, res, pathname) {
   const relative = pathname === '/' ? '/index.html' : pathname;
   const path = resolve(WEB_DIR, `.${relative}`);
   if (path !== WEB_DIR && !path.startsWith(`${WEB_DIR}${sep}`)) return false;
-  try {
-    const info = await stat(path);
-    if (!info.isFile()) return false;
-    res.writeHead(200, { 'content-type': staticType(path), 'content-length': info.size, 'cache-control': 'no-cache' });
-    createReadStream(path).pipe(res);
-    return true;
-  } catch { return false; }
+  const info = await stat(path).catch(() => null);
+  if (!info?.isFile()) return false;
+  const etag = `W/"${info.size}-${info.mtimeMs}"`;
+  const headers = { etag, 'cache-control':'no-cache' };
+  if (req.headers['if-none-match'] === etag) {
+    res.writeHead(304, headers);
+    res.end();
+  } else {
+    res.writeHead(200, { ...headers, 'content-type':staticType(path), 'content-length':info.size });
+    if (req.method === 'HEAD') res.end();
+    else await pipeline(createReadStream(path), res);
+  }
+  return true;
 }
 
 async function serveObject(req, res, hash) {
@@ -103,7 +111,7 @@ async function serveObject(req, res, hash) {
   if (!range) {
     res.writeHead(200, { ...headers, 'content-length': info.size });
     if (req.method === 'HEAD') return res.end();
-    return readObject(DATA_DIR, hash).pipe(res);
+    return pipeline(readObject(DATA_DIR, hash), res);
   }
 
   const match = /^bytes=(\d*)-(\d*)$/.exec(range);
@@ -124,7 +132,7 @@ async function serveObject(req, res, hash) {
   end = Math.min(end, info.size - 1);
   res.writeHead(206, { ...headers, 'content-range': `bytes ${start}-${end}/${info.size}`, 'content-length': end - start + 1 });
   if (req.method === 'HEAD') return res.end();
-  readObject(DATA_DIR, hash, { start, end }).pipe(res);
+  await pipeline(readObject(DATA_DIR, hash, { start, end }), res);
 }
 
 async function handleCoreApi(req, res, url) {
@@ -189,14 +197,25 @@ async function handleCoreApi(req, res, url) {
     const path = cleanRelativePath(url.searchParams.get('path'));
     const prefix = path ? `${path}/` : '';
     const prefixLength = prefix.length;
+    if (url.searchParams.get('recursive') === '1') {
+      const range = path ? 'AND s.original_path >= ? AND s.original_path < ?' : '';
+      const files = db.prepare(`
+        SELECT DISTINCT s.object_hash AS hash, s.original_path AS originalPath
+        FROM sources s JOIN objects o ON o.hash = s.object_hash
+        WHERE s.import_id IN (SELECT id FROM imports WHERE source_name = ?) AND o.state = 'active' ${range}
+      `).all(source.sourceName, ...(path ? [prefix, `${path}0`] : []));
+      return json(res, 200, { source, path, folders:[], files });
+    }
     const folders = db.prepare(`
       WITH scoped AS (
-        SELECT substr(s.original_path, ? + 1) AS rest
+        SELECT substr(s.original_path, ? + 1) AS rest, o.hash, o.mime, t.object_hash AS thumbnail
         FROM sources s JOIN objects o ON o.hash = s.object_hash
+        LEFT JOIN thumbnails t ON t.object_hash = o.hash
         WHERE s.import_id IN (SELECT id FROM imports WHERE source_name = ?) AND o.state = 'active'
           AND substr(s.original_path, 1, ?) = ?
       )
-      SELECT substr(rest, 1, instr(rest, '/') - 1) AS name, COUNT(*) AS files
+      SELECT substr(rest, 1, instr(rest, '/') - 1) AS name, COUNT(*) AS files,
+             COALESCE(MIN(thumbnail), MIN(CASE WHEN mime LIKE 'image/%' OR mime LIKE 'video/%' THEN hash END)) AS preview
       FROM scoped WHERE instr(rest, '/') > 0
       GROUP BY name ORDER BY lower(name), name
     `).all(prefixLength, source.sourceName, prefixLength, prefix);
@@ -410,16 +429,21 @@ const server = http.createServer(async (req, res) => {
       for (const route of featureRoutes) if (await route(req, res, url) || res.headersSent) return;
       return await handleCoreApi(req, res, url);
     }
-    if (await serveStatic(res, decodeURIComponent(url.pathname))) return;
+    if (await serveStatic(req, res, decodeURIComponent(url.pathname))) return;
     json(res, 404, { error: 'Not found' });
   } catch (error) {
+    if (error.code === 'ERR_STREAM_PREMATURE_CLOSE' ||
+        (error.code === 'ERR_STREAM_UNABLE_TO_PIPE' && res.destroyed)) return;
     console.error(error);
+    if (res.destroyed) return;
     if (!res.headersSent) json(res, error.status || 500, { error: error.status ? error.message : 'Internal server error' });
     else res.destroy();
   }
 });
 
+await warmStorageIdentity();
 server.listen(PORT, HOST, () => {
   console.log(`Mochimono listening on http://${HOST}:${PORT}`);
   console.log(`Data directory: ${DATA_DIR}`);
+  startServerThumbnailWorker();
 });

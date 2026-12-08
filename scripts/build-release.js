@@ -1,9 +1,9 @@
-import { chmod, copyFile, cp, mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises';
-import { join, resolve } from 'node:path';
+import { chmod, copyFile, lstat, mkdir, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 
-const ROOT = resolve(fileURLToPath(new URL('..', import.meta.url)));
+const ROOT = await realpath(fileURLToPath(new URL('..', import.meta.url)));
 const DIST = join(ROOT, 'dist');
 const target = String(process.argv[2] || '').toLowerCase();
 if (!['agent','server'].includes(target)) {
@@ -16,17 +16,37 @@ const out = join(DIST, target);
 await rm(out, { recursive:true, force:true });
 await mkdir(out, { recursive:true });
 
-const skip = new Set(['.git', '.github', 'data', 'dist', 'node_modules', 'scripts']);
-if (target === 'server') skip.add('agent-web');
-for (const entry of await readdir(ROOT, { withFileTypes:true })) {
-  if (skip.has(entry.name)) continue;
-  const source = join(ROOT, entry.name);
-  const destination = join(out, entry.name);
-  if (entry.isDirectory()) await cp(source, destination, { recursive:true });
-  else if (entry.isFile()) await copyFile(source, destination);
+const agentFiles = new Set(['agent-entry.js', 'agent.js', 'client-gateway.js', 'client-import.js']);
+const serverFiles = new Set([
+  'server-entry.js', 'server.js', 'server-auth.js', 'backup-policy-server.js', 'collections-server.js',
+  'compression-server.js', 'device-identity-server.js', 'folder-tree-server.js', 'friend-signaling-server.js',
+  'integrity-server.js', 'metadata-server.js', 'protection-server.js', 'rendition-remote-server.js',
+  'representation-policy-server.js', 'source-scope-server.js', 'tags-server.js', 'thumbnail-server.js',
+  'lib/backup-health.js', 'lib/db.js', 'lib/durable-file.js', 'lib/server-context.js', 'lib/storage-identity.js', 'lib/store.js',
+  'deploy/mochimono.env.example', 'deploy/mochimono.service', 'deploy/nginx.conf'
+]);
+const webAsset = /^(?:agent-web|web)\/[^/]+\.(?:js|css|html|ico)$/;
+const tracked = execFileSync('git', ['ls-files', '--cached', '-z'], { cwd:ROOT, encoding:'utf8' });
+for (const file of new Set(tracked.split('\0'))) {
+  const required = (target === 'agent' ? agentFiles : serverFiles).has(file);
+  const asset = webAsset.test(file) && (target === 'agent' || file.startsWith('web/'));
+  if (!required && !asset && !(target === 'agent' && /^lib\/[^/]+\.js$/.test(file))) continue;
+  const source = join(ROOT, file);
+  const entry = await lstat(source).catch(error => {
+    // The Git index still lists files deleted in the working tree.
+    if (error.code === 'ENOENT' && !required) return null;
+    throw error;
+  });
+  if (!entry) continue;
+  if (!entry.isFile() || await realpath(source) !== source) {
+    throw new Error(`Release input is not a regular file: ${file}`);
+  }
+  const destination = join(out, file);
+  await mkdir(dirname(destination), { recursive:true });
+  await copyFile(source, destination);
 }
 
-const agentDependencies = sourcePackage.dependencies || {};
+const agentDependencies = sourcePackage.dependencies;
 const releasePackage = {
   name:`mochimono-${target}`,
   version:sourcePackage.version,
@@ -38,9 +58,6 @@ const releasePackage = {
     : { start:'node server-entry.js' },
   dependencies:target === 'agent' ? agentDependencies : {}
 };
-await writeFile(join(out, 'package.json'), `${JSON.stringify(releasePackage, null, 2)}\n`);
-await rm(join(out, 'package-lock.json'), { force:true });
-await rm(join(out, 'ensure-deps.js'), { force:true });
 
 async function run(command, args, cwd) {
   const windows = process.platform === 'win32';
@@ -58,10 +75,14 @@ async function run(command, args, cwd) {
 
 if (target === 'agent') {
   console.log('Installing Agent runtime dependencies...');
-  await run('npm', ['install','--omit=dev','--no-audit','--no-fund','--package-lock=false'], out);
+  await copyFile(join(ROOT, 'package.json'), join(out, 'package.json'));
+  await copyFile(join(ROOT, 'package-lock.json'), join(out, 'package-lock.json'));
+  await run('npm', ['ci','--omit=dev','--no-audit','--no-fund'], out);
+  await rm(join(out, 'package-lock.json'));
 } else {
   console.log('Server uses Node built-ins only; no npm runtime dependencies to install.');
 }
+await writeFile(join(out, 'package.json'), `${JSON.stringify(releasePackage, null, 2)}\n`);
 
 const runtime = join(out, 'runtime');
 await mkdir(runtime, { recursive:true });
@@ -72,8 +93,12 @@ if (process.platform !== 'win32') await chmod(runtimeNode, 0o755);
 
 if (target === 'agent') {
   if (process.platform === 'win32') {
-    await writeFile(join(out, 'Mochimono.ps1'), `$ErrorActionPreference = 'SilentlyContinue'\n$here = $PSScriptRoot\n$url = 'http://127.0.0.1:8643'\nfunction Ready {\n  try { Invoke-WebRequest -UseBasicParsing -TimeoutSec 1 "$url/api/health" | Out-Null; return $true } catch { return $false }\n}\nif (-not (Ready)) {\n  Start-Process -WindowStyle Hidden -WorkingDirectory $here -FilePath "$here\\runtime\\node.exe" -ArgumentList @('agent-entry.js')\n  for ($i = 0; $i -lt 80 -and -not (Ready); $i++) { Start-Sleep -Milliseconds 250 }\n}\nif (Ready) { Start-Process $url; exit 0 }\nWrite-Error 'Mochimono Agent did not start.'\nexit 1\n`);
-    await writeFile(join(out, 'Mochimono.cmd'), `@echo off\r\npowershell -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "%~dp0Mochimono.ps1"\r\n`);
+    const csc = join(process.env.WINDIR || 'C:\\Windows', 'Microsoft.NET', 'Framework', 'v4.0.30319', 'csc.exe');
+    await run(csc, [
+      '/nologo', '/target:winexe', '/optimize+', '/out:Mochimono.exe',
+      '/reference:System.Windows.Forms.dll', '/reference:System.Drawing.dll',
+      '/win32icon:agent-web/favicon.ico', join(ROOT, 'scripts', 'windows-tray.cs')
+    ], out);
   } else {
     await writeFile(join(out, 'mochimono'), `#!/bin/sh\nset -eu\nHERE="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"\nexec "$HERE/runtime/node" "$HERE/agent-entry.js"\n`, { mode:0o755 });
   }
@@ -83,7 +108,7 @@ await writeFile(join(out, 'RELEASE.txt'), [
   `Mochimono ${target} ${sourcePackage.version}`,
   `Built with ${process.version} for ${process.platform}-${process.arch}.`,
   target === 'agent'
-    ? 'This directory is portable. Keep all files together. User data is stored outside this directory in the normal Mochimono config location.'
+    ? `Start with ${process.platform === 'win32' ? 'Mochimono.exe' : './mochimono'}. Keep all files together. User data is stored in the normal Mochimono config location.`
     : 'This directory includes its Node runtime and has no npm runtime dependencies. Set MOCHIMONO_TOKEN and MOCHIMONO_DATA before starting it behind a reverse proxy.'
 ].join('\n') + '\n');
 

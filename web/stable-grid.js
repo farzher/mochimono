@@ -1,15 +1,18 @@
+import { nameRailEntries, nameRailLabel } from './rail-hover.js';
+
 const files = document.querySelector('#files');
 const commandbar = document.querySelector('.commandbar');
+const fileCount = document.querySelector('#fileCount');
 const rail = document.querySelector('#dateRail');
 const mediaSize = document.querySelector('#mediaSize');
 
 const ROW_GAP = 4;
-const MOUNT_AHEAD = 4.5;
-const MOUNT_BEHIND = 3.5;
-const KEEP_AHEAD = 8;
-const KEEP_BEHIND = 7;
+const MOUNT_AHEAD = 3;
+const MOUNT_BEHIND = 1.5;
+const KEEP_AHEAD = 5;
+const KEEP_BEHIND = 4;
 const THUMB_AHEAD_SCREENS = 2.65;
-const THUMB_BEHIND_SCREENS = .35;
+const THUMB_BEHIND_SCREENS = .75;
 const THUMB_PRIORITY_STEP = .18;
 const RAPID_AHEAD = 1.15;
 const RAPID_BEHIND = .55;
@@ -28,6 +31,8 @@ let building = false;
 let buildConfig = null;
 let layout = null;
 let pendingLayout = null;
+const folderLayouts = new Map();
+let homeLayout = null;
 let owned = false;
 let plane = null;
 let rowLayer = null;
@@ -51,6 +56,7 @@ let lastThumbPriorityY = -Infinity;
 let lastThumbDirection = 1;
 let railScrub = false;
 let lastRailMove = 0;
+let lastRailTarget = -1;
 let railKey = '';
 let railThumb = null;
 let railTicks = [];
@@ -149,7 +155,7 @@ function rowRange(targetLayout, startY, endY) {
 }
 
 function rowsForScroll(targetLayout, scrollTop, aheadScreens, behindScreens, directional = true) {
-  const top = Math.max(0, Number(scrollTop) + viewportTop - filesDocumentTop);
+  const top = Number(scrollTop) + viewportTop - filesDocumentTop;
   const ahead = viewportHeight * aheadScreens;
   const behind = viewportHeight * behindScreens;
   const start = directional && scrollDirection < 0 ? top - ahead : top - behind;
@@ -162,7 +168,7 @@ function rowsForScroll(targetLayout, scrollTop, aheadScreens, behindScreens, dir
 }
 
 function thumbnailPriorityRange(scrollTop = scrollY) {
-  const top = localYForScroll(scrollTop);
+  const top = scrollTop + viewportTop - filesDocumentTop;
   const ahead = viewportHeight * THUMB_AHEAD_SCREENS;
   const behind = viewportHeight * THUMB_BEHIND_SCREENS;
   if (scrollDirection < 0) {
@@ -180,7 +186,7 @@ function thumbnailPriorityRange(scrollTop = scrollY) {
 }
 
 function thumbnailPriorityMoved() {
-  return scrollDirection !== lastThumbDirection || Math.abs(localYForScroll() - lastThumbPriorityY) >= viewportHeight * THUMB_PRIORITY_STEP;
+  return scrollDirection !== lastThumbDirection || Math.abs(scrollY + viewportTop - filesDocumentTop - lastThumbPriorityY) >= viewportHeight * THUMB_PRIORITY_STEP;
 }
 
 function syncThumbnailPriority(refresh = false) {
@@ -233,14 +239,13 @@ function backupBadge(item) {
   const state=String(item?.[7]||'');
   if(!state)return '';
   const value={
-    protected:['✓','Protected'],
-    'simulated-protected':['✓','Backup goal met in dev simulation'],
+    protected:['','Backed up'],
     'backing-up':['↻','Backing up'],
-    'needs-backup':['!','Needs backup'],
+    'needs-backup':['','Needs backup'],
     'remote-only':['☁','Remote only'],
     unlinked:['?','Needs review']
   }[state];
-  return value?`<span class="file-backup-badge ${state}" title="${value[1]}" aria-label="${value[1]}">${value[0]}</span>`:'';
+  return value?`<span class="file-backup-badge ${state}" role="img" title="${value[1]}" aria-label="${value[1]}">${value[0]}</span>`:'';
 }
 
 function dayInfo(ms) {
@@ -267,7 +272,7 @@ function cardMarkup(index, rowHeight) {
   const common = `data-hash="${escapeHtml(hash)}" data-local-id="${escapeHtml(item[9] || hash)}" data-filename="${escapeHtml(filename)}" data-day="${day.key}" data-day-label="${escapeHtml(day.label)}" style="left:${x.toFixed(2)}px;width:${width.toFixed(2)}px;height:${Number(rowHeight).toFixed(2)}px;flex-basis:${width.toFixed(2)}px;--ratio:${ratio}" ${media ? 'aria-label' : 'title'}="${escapeHtml(filename)}"`;
 
   if (media) {
-    return `<button class="file-card media-card ${video ? 'video-card' : ''}" ${common} data-width="${dataWidth}" data-height="${dataHeight}" data-preview-ready="${item[8] ? '1' : '0'}"><div class="thumb media-thumb"><span class="video-thumb-pending" data-video-thumb="${escapeHtml(hash)}"></span>${video ? '<span class="play-badge">▶</span>' : ''}</div>${backupBadge(item)}</button>`;
+    return `<button class="file-card media-card ${video ? 'video-card' : ''}" ${common} data-width="${dataWidth}" data-height="${dataHeight}" data-preview-ready="${item[8] ? '1' : '0'}" data-preview-revision="${escapeHtml(item[10] || '')}"><div class="thumb media-thumb"><span class="video-thumb-pending" data-video-thumb="${escapeHtml(hash)}"></span>${video ? '<span class="play-badge">▶</span>' : ''}</div>${backupBadge(item)}</button>`;
   }
   return `<button class="file-card" ${common}><div class="thumb"><div class="file-icon ${escapeHtml(itemType(item))}">${iconFor(itemType(item))}</div></div>${backupBadge(item)}</button>`;
 }
@@ -292,6 +297,7 @@ function createRow(rowId) {
           card.classList.contains('video-card') !== placeholder.classList.contains('video-card')) continue;
       reusableCards.delete(card.dataset.hash);
       reusableCards.delete(card.dataset.localId);
+      const revision = card.dataset.previewRevision;
       window.mochimonoThumbnails?.retarget?.(card, placeholder.dataset.hash);
       for (const attribute of placeholder.attributes) {
         if (attribute.name !== 'class') card.setAttribute(attribute.name, attribute.value);
@@ -303,6 +309,7 @@ function createRow(rowId) {
         if (nextBadge) card.append(nextBadge);
       }
       placeholder.replaceWith(card);
+      if (revision !== card.dataset.previewRevision) window.mochimonoThumbnails?.previewChanged?.(card);
     }
   }
   return row;
@@ -448,7 +455,9 @@ function visibleIndex() {
 function railLabel(index) {
   const item = model?.items?.[Math.max(0, Math.min((model?.items?.length || 1) - 1, index))];
   if (!item) return '';
-  if (model?.sort === 'size-desc') return formatBytes(item[6]);
+  if (model.sort === 'random') return `${Math.round(index / Math.max(1, model.items.length - 1) * 100)}%`;
+  if (model.sort === 'name-asc') return nameRailLabel(item[1]);
+  if (model.sort === 'size-desc') return formatBytes(item[6]);
   if (!Number(item[5])) return 'Unknown date';
   const date = new Date(Number(item[5]));
   return Number.isNaN(date.getTime()) ? '' : monthFormat.format(date);
@@ -456,7 +465,7 @@ function railLabel(index) {
 
 function railEntries() {
   const items = model?.items || [];
-  if (!items.length) return [];
+  if (!items.length || model?.sort === 'random') return [];
   if (model?.sort === 'size-desc') {
     const count = Math.min(18, items.length);
     const indexes = [...new Set(Array.from({ length:count }, (_, i) => Math.round(i * (items.length - 1) / Math.max(1, count - 1))))];
@@ -469,6 +478,7 @@ function railEntries() {
     }));
   }
 
+  if (model.sort === 'name-asc') return nameRailEntries(items, item => item[1]);
   const groups = [];
   let previous = '';
   for (let index = 0; index < items.length; index++) {
@@ -501,7 +511,7 @@ function railEntries() {
 
 function ensureRailShell() {
   if (!rail) return;
-  const showRail = Boolean(layout?.count) && model?.sort !== 'random';
+  const showRail = Boolean(layout?.count);
   rail.hidden = !showRail;
   railIndex = -1;
   document.documentElement.classList.toggle('library-scroll', showRail);
@@ -514,7 +524,7 @@ function ensureRailShell() {
   }
 
   const entries = railEntries();
-  const nextKey = entries.map(entry => `${entry.index}:${entry.short}:${entry.major ? 1 : 0}`).join('|');
+  const nextKey = entries.map(entry => `${entry.index}:${entry.position.toFixed(5)}:${entry.short}:${entry.major ? 1 : 0}`).join('|');
   if (nextKey !== railKey || !rail.querySelector('#railThumb')) {
     railKey = nextKey;
     rail.innerHTML = `<div class="rail-track"></div>${entries.map(entry => `<button data-index="${entry.index}" class="rail-tick ${entry.major ? 'major' : ''}" style="top:${(entry.position * 100).toFixed(3)}%" title="${escapeHtml(entry.label)}"><span>${escapeHtml(entry.short)}</span></button>`).join('')}<div id="railThumb" class="rail-thumb"><span></span><i></i></div>`;
@@ -526,7 +536,12 @@ function ensureRailShell() {
 
 function updateRail() {
   if (!owned || !layout?.count || !rail || rail.hidden) return;
-  const index = visibleIndex();
+  let index = visibleIndex();
+  if (scrollY <= 1) index = 0;
+  else if (scrollY + innerHeight >= filesDocumentTop + layout.totalHeight - 1) {
+    const page = document.scrollingElement;
+    if (scrollY >= page.scrollHeight - page.clientHeight - 1) index = layout.count - 1;
+  }
   if (index === railIndex) return;
   railIndex = index;
   if (railThumb) {
@@ -575,9 +590,9 @@ function renderCurrent() {
 }
 
 function rowWindowMoved(rapid = rapidMode()) {
-  const top = localYForScroll();
-  const ahead = viewportHeight * (rapid ? .5 : 2.5);
-  const behind = viewportHeight * (rapid ? .2 : 1);
+  const top = scrollY + viewportTop - filesDocumentTop;
+  const ahead = viewportHeight * (rapid ? .5 : THUMB_AHEAD_SCREENS);
+  const behind = viewportHeight * (rapid ? .2 : THUMB_BEHIND_SCREENS);
   const start = Math.max(0, top - (scrollDirection < 0 ? ahead : behind));
   const end = Math.min(layout.totalHeight, top + viewportHeight + (scrollDirection < 0 ? behind : ahead));
   return start < mountedStart || end > mountedEnd;
@@ -613,20 +628,25 @@ function installEmpty() {
   const exactFolder = model?.exactFolder;
   const folderState = document.documentElement.dataset.exactFolderState;
   const failed = exactFolder && folderState === 'error';
-  const loading = exactFolder ? folderState === 'loading' :
+  const sourceStatus = model?.sourceFolderStatus;
+  const loading = exactFolder ? folderState === 'loading' : sourceStatus ? sourceStatus === 'loading' :
     document.documentElement.classList.contains('mochimono-library-booting') ||
     (window.mochimonoLocalCatalogLoading === true && !document.querySelector('#search')?.value);
-  if (exactFolder && loading) files.setAttribute('aria-busy', 'true');
+  if ((exactFolder || sourceStatus) && loading) files.setAttribute('aria-busy', 'true');
   else files.removeAttribute('aria-busy');
-  files.style.height = loading ? `${Math.max(400, innerHeight * .65)}px` : exactFolder && !failed ? '40vh' : '1px';
+  files.style.height = loading ? 'auto' : exactFolder && !failed ? '40vh' : '1px';
   if (failed) files.replaceChildren();
   else if (loading && window.mochimonoLibraryLoading) {
     if (!files.querySelector(':scope > .library-skeleton')) files.innerHTML = window.mochimonoLibraryLoading.skeleton();
   } else {
     const empty = document.createElement('div');
     empty.className = loading ? 'empty loading' : 'empty';
-    empty.textContent = loading ? 'Loading…' : !exactFolder ? 'No files.' :
-      folderState === 'ignored' ? 'Folder ignored.' : 'No indexed photos or videos in this folder.';
+    empty.textContent = sourceStatus === 'loading' ? 'Loading folder…' : sourceStatus === 'error' ? 'Couldn’t load this folder.' :
+      loading ? 'Loading…' : !exactFolder ? 'No photos or videos match these filters.' :
+      folderState === 'ignored' ? 'Folder ignored.' :
+      folderState === 'unavailable' ? 'The source is unavailable and there are no indexed photos or videos to show.' :
+      folderState === 'no-server-records' ? 'No matching folder records on the Mochimono server.' :
+      'No photos or videos to show.';
     files.replaceChildren(empty);
   }
   ensureRailShell();
@@ -634,8 +654,13 @@ function installEmpty() {
 
 function installLayout(nextLayout) {
   if (!model || nextLayout.generation !== generation) return;
-  // A new folder can replace its placeholder immediately, even after the jump to the top.
-  if (owned && !files.hasAttribute('aria-busy') && interactionActive()) {
+  if (currentWidth() !== buildConfig.width || currentTarget() !== buildConfig.target) {
+    build();
+    return;
+  }
+  // Navigation should not wait for the scroll-to-top debounce.
+  if (owned && model?.home === buildConfig.model.home && model?.exactFolder === buildConfig.model.exactFolder &&
+      !files.hasAttribute('aria-busy') && interactionActive()) {
     pendingLayout = nextLayout;
     clearTimeout(pendingTimer);
     pendingTimer = setTimeout(applyPendingLayout, 220);
@@ -687,7 +712,8 @@ function installLayout(nextLayout) {
     const index = model.items.findIndex(item => item[0] === anchor.hash || (anchor.localId && item[9] === anchor.localId));
     if (index >= 0) targetScroll = Math.max(0, filesDocumentTop + Number(layout.rowTops[layout.itemRows[index]]) - anchor.top);
   }
-  materializeRows(rowsForScroll(layout, targetScroll, MOUNT_AHEAD, MOUNT_BEHIND).rows);
+  // Recover decoded previews before outgoing rows can evict them from the pool.
+  materializeRows(rowsForScroll(layout, targetScroll, MOUNT_AHEAD, MOUNT_BEHIND).rows, true);
   for (const row of oldRows.values()) {
     window.mochimonoThumbnails?.release?.(row);
     row.remove();
@@ -696,7 +722,6 @@ function installLayout(nextLayout) {
   if (Math.abs(scrollY - targetScroll) > 1) window.scrollTo({ top:targetScroll, behavior:'instant' });
   document.querySelector('#top-scroll-sentinel')?.setAttribute('hidden','');
   document.querySelector('#scroll-sentinel')?.setAttribute('hidden','');
-  measureViewport();
   mountedStart = 0;
   mountedEnd = 0;
   lastThumbPriorityY = -Infinity;
@@ -737,8 +762,26 @@ function build() {
     return;
   }
   const target = currentTarget();
+  if (buildConfig?.generation === generation && buildConfig.model === snapshot &&
+      buildConfig.width === width && buildConfig.target === target &&
+      (building || pendingLayout || layout?.generation === generation)) return;
   const nextGeneration = ++generation;
   buildConfig = { generation:nextGeneration, width, target, sort:snapshot.sort, gap:ROW_GAP, model:snapshot };
+  pendingLayout = null;
+  const cached = snapshot.home ? homeLayout : folderLayouts.get(snapshot.exactFolder);
+  if (cached && cached.layout.width === width && cached.layout.target === target && sameGeometrySequence(cached.model, snapshot)) {
+    if (snapshot.exactFolder) {
+      folderLayouts.delete(snapshot.exactFolder);
+      folderLayouts.set(snapshot.exactFolder, cached);
+    }
+    building = true;
+    requestAnimationFrame(() => {
+      if (generation !== nextGeneration) return;
+      building = false;
+      installLayout({ ...cached.layout, generation:nextGeneration });
+    });
+    return;
+  }
   building = true;
   metrics.modelBuilds++;
   performance.mark?.(`mochimono-grid-build-${nextGeneration}-start`);
@@ -789,6 +832,11 @@ function syncRenderedMetadata() {
       window.mochimonoThumbnails?.retarget?.(card, item[0]);
       card.dataset.localId = item[9] || item[0];
       card.dataset.previewReady = item[8] ? '1' : '0';
+      const revision = item[10] || '';
+      if (revision !== (card.dataset.previewRevision || '')) {
+        card.dataset.previewRevision = revision;
+        window.mochimonoThumbnails?.previewChanged?.(card);
+      }
       if (item[3] > 0 && item[4] > 0) {
         card.dataset.width = item[3];
         card.dataset.height = item[4];
@@ -809,8 +857,23 @@ function setModel(snapshot) {
     release();
     return false;
   }
+  if (!files.classList.contains('grid')) {
+    files.className = 'files grid';
+    files.replaceChildren();
+  }
   requestedModel = snapshot;
-  if (owned && layout && sameGeometrySequence(model, snapshot)) {
+  if (fileCount) {
+    const count = snapshot.items.length;
+    const bytes = snapshot.items.reduce((sum, item) => sum + (Number(item[6]) || 0), 0);
+    const label = snapshot.countLabel || (count === 1 ? 'file' : 'files');
+    const summary = snapshot.sourceFolderStatus ? '' : `${count.toLocaleString()} ${label} · ${formatBytes(bytes)}`;
+    if (fileCount.textContent !== summary) fileCount.textContent = summary;
+    fileCount.title = snapshot.countTitle || (snapshot.exactFolder
+      ? 'Photos and videos in this folder and its subfolders'
+      : 'Files in this view');
+  }
+  if (owned && layout && (!snapshot.items.length || (layout.width === currentWidth() && layout.target === currentTarget())) &&
+      sameGeometrySequence(model, snapshot)) {
     generation++;
     building = false;
     pendingLayout = null;
@@ -874,7 +937,11 @@ function scrollToIndex(index, block = 'center') {
   const top = filesDocumentTop + Number(layout.rowTops[row] || 0);
   const height = Number(layout.rowHeights[row] || 0);
   let target = top - viewportTop;
-  if (block === 'center') target -= Math.max(0, (viewportHeight - height) / 2);
+  if (block === 'rail' && index === 0) target = 0;
+  else if (block === 'rail' && index === layout.count - 1) {
+    const page = document.scrollingElement;
+    target = page.scrollHeight - page.clientHeight;
+  } else if (block === 'center' || block === 'rail') target -= Math.max(0, (viewportHeight - height) / 2);
   else if (block === 'end') target -= Math.max(0, viewportHeight - height);
   target = Math.max(0, target);
   const margin = railScrub ? RAPID_BEHIND : 2.5;
@@ -894,13 +961,17 @@ function installRail() {
     return Math.round(Math.max(0, Math.min(1, (event.clientY - rect.top) / Math.max(1, rect.height))) * (layout.count - 1));
   };
   const move = (event, final = false) => {
+    if (!layout?.count) return;
+    const index = indexFromEvent(event);
+    const endpoint = index === 0 || index === layout.count - 1;
     const now = performance.now();
-    if (!final && now - lastRailMove < 32) return;
+    if (!final && (index === lastRailTarget || (!endpoint && now - lastRailMove < 32))) return;
     lastRailMove = now;
-    scrollToIndex(indexFromEvent(event), 'center');
+    lastRailTarget = index;
+    scrollToIndex(index, 'rail');
   };
   rail.addEventListener('pointerdown', event => {
-    if (!owned || rail.hidden) return;
+    if (!owned || rail.hidden || event.button !== 0) return;
     railScrub = true;
     rail.classList.add('dragging');
     try { rail.setPointerCapture(event.pointerId); } catch {}
@@ -938,10 +1009,6 @@ worker?.addEventListener('message', event => {
     return;
   }
   if (message.type !== 'ready' || !model || !buildConfig) return;
-  if (currentWidth() !== buildConfig.width || currentTarget() !== buildConfig.target) {
-    build();
-    return;
-  }
   metrics.workerReady++;
   metrics.lastWorkerBuildMs = Number(message.buildMs) || 0;
   try {
@@ -950,6 +1017,8 @@ worker?.addEventListener('message', event => {
   } catch {}
   const nextLayout = {
     generation,
+    width:buildConfig.width,
+    target:buildConfig.target,
     count:Number(message.count) || 0,
     totalHeight:Number(message.totalHeight) || 1,
     rowStarts:message.rowStarts,
@@ -962,6 +1031,13 @@ worker?.addEventListener('message', event => {
     headers:message.headers || [],
     dayStarts:message.dayStarts || []
   };
+  const snapshot = buildConfig.model;
+  if (snapshot.home) homeLayout = { model:snapshot, layout:nextLayout };
+  else if (snapshot.exactFolder && snapshot.items.length <= 30_000) {
+    folderLayouts.delete(snapshot.exactFolder);
+    folderLayouts.set(snapshot.exactFolder, { model:snapshot, layout:nextLayout });
+    if (folderLayouts.size > 4) folderLayouts.delete(folderLayouts.keys().next().value);
+  }
   installLayout(nextLayout);
 });
 
@@ -1008,6 +1084,10 @@ window.addEventListener('mochimono:grid-interaction-end', () => {
 });
 
 if (typeof ResizeObserver === 'function' && files) {
+  new ResizeObserver(() => {
+    measureViewport();
+    scheduleRows(true);
+  }).observe(document.querySelector('#browseFolders'));
   new ResizeObserver(entries => {
     const width = Math.round(entries[0]?.contentRect?.width || currentWidth());
     if (!width || width === observedWidth) return;

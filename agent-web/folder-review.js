@@ -30,7 +30,7 @@ export async function setFolderGoal(path, scope, goal) {
 const dialog = document.createElement('dialog');
 dialog.className = 'folder-review-dialog';
 dialog.setAttribute('aria-labelledby', 'folderReviewTitle');
-dialog.innerHTML = `<div class="dialog-head"><div><h3 id="folderReviewTitle"></h3><p class="picker-subtitle">Originals stay in their folders.</p></div><button class="icon" data-review-close aria-label="Close">×</button></div>
+dialog.innerHTML = `<div class="dialog-head"><div><h3 id="folderReviewTitle"></h3><p class="picker-subtitle">Originals stay in their folders.</p></div></div>
   <div data-review-list></div>
   <div class="folder-review-footer"><p class="backup-note" data-review-total></p><div class="backup-error" role="status" data-review-error></div>
   <div class="dialog-actions"><button class="secondary" data-review-close>Cancel</button><div class="spacer"></div><button class="primary" data-review-start disabled></button></div></div>`;
@@ -86,13 +86,12 @@ export async function reviewFolders(paths, { goal, scope } = {}) {
   cloudConnected = Boolean(state.settings?.hasToken);
   items = [...new Set(paths)].map(path => {
     const existing=state.settings?.folders?.find(folder=>key(folder.path)===key(path));
-    let inherited=existing?.protected!==false&&existing ? existing.protectionLevel || rules.find(rule=>Number(rule.scopeId)===Number(existing.importId))?.level || 'normal' : 'browse';
-    if(inherited==='critical')inherited='important';
+    const inherited=existing?.protected!==false&&existing ? existing.protectionLevel || rules.find(rule=>Number(rule.scopeId)===Number(existing.importId))?.level || 'normal' : 'browse';
     return {path,goal:goal ?? inherited,scope:scope ?? existing?.scope ?? 'all',wasProtected:Boolean(existing&&existing.protected!==false)};
   });
   list.innerHTML = items.map((item,index) => `<section class="folder-review-row" data-review-index="${index}"><strong>${esc(item.path.split(/[\\/]/).filter(Boolean).at(-1) || item.path)}</strong><div class="folder-review-path" title="${esc(item.path)}">${esc(item.path)}</div>
     <p data-review-detail>Scanning locally…</p>
-    <div class="backup-fields"><label>Backup plan<select data-review-goal><option value="browse">No backup</option><option value="normal">Back up · 2 original copies</option><option value="important">Off-site backup · 3 originals, one off-site</option>${item.goal==='disposable'?'<option value="disposable">One copy · no redundancy</option>':''}</select></label>
+    <div class="backup-fields"><label>Backup plan<select data-review-goal><option value="browse">Don’t back up</option><option value="normal">Back up</option><option value="${item.goal === 'critical' ? 'critical' : 'important'}">Back up off-site</option>${item.goal==='disposable'?'<option value="disposable">Keep current storage setting</option>':''}</select></label>
     <label>Include<select data-review-scope><option value="all">All files</option><option value="media">Media</option></select></label></div></section>`).join('');
   for (const [index,item] of items.entries()) {
     const row = list.children[index];

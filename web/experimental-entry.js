@@ -1,4 +1,4 @@
-const viewerMenu = document.querySelector('#viewer-menu');
+const viewer = document.querySelector('#viewer');
 let imageTools = null;
 let sensitiveTools = null;
 
@@ -10,7 +10,8 @@ async function loadImageTools() {
       './image-optimize.js',
       './image-optimize-dual.js',
       './image-optimize-dual-polish.js',
-      './image-optimize-zoom.js'
+      './image-optimize-zoom.js',
+      './image-optimize-compact.js'
     ]) await import(path);
   })().catch(error => {
     imageTools = null;
@@ -32,11 +33,11 @@ async function loadSensitiveTools() {
   return sensitiveTools;
 }
 
-// Normal viewing stays on the core path. Image optimization is experimental and
-// loads only when the viewer's extra-tools menu is actually opened.
-viewerMenu?.addEventListener('toggle', () => {
-  if (viewerMenu.open) void loadImageTools();
-});
+if (viewer && document.documentElement.classList.contains('client-library')) {
+  const loadForViewer = () => { if (!viewer.hidden) void loadImageTools(); };
+  new MutationObserver(loadForViewer).observe(viewer, { attributes:true, attributeFilter:['hidden'] });
+  loadForViewer();
+}
 
 function watchTagManager() {
   const manager = document.querySelector('.tag-manager');

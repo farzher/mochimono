@@ -1,3 +1,5 @@
+import './fetch-coalescer.js';
+
 const $ = selector => document.querySelector(selector);
 const tabs = [...document.querySelectorAll('[data-client-tab]')];
 const filesPane = $('#filesPane');
@@ -8,7 +10,6 @@ const connectionForm = $('#connectionForm');
 const connectionError = $('#connectionError');
 const logoutError = $('#cloudLogoutError');
 const connectButton = $('#connectSubmit');
-const closeConnection = connection.querySelector('[data-close]');
 const serverUrl = $('#serverUrl');
 const serverUrlField = $('#serverUrlField');
 const serverPreset = $('#serverPreset');
@@ -21,7 +22,6 @@ const logoutButton = $('#clientLogout');
 const header = document.querySelector('.client-header');
 const brand = document.querySelector('.app-brand');
 const manageButton = tabs.find(button => button.dataset.clientTab === 'storage');
-const clientMenu = document.querySelector('.client-menu');
 const TAB_KEY = 'mochimono:client-tab';
 let libraryScrollY = 0;
 let libraryLoaded = false;
@@ -70,10 +70,10 @@ function syncHeaderScroll() {
 
 function showTab(name) {
   const files = name !== 'storage';
-  if (files) loadLibrary();
+  document.body.classList.toggle('client-library-active', files);
   filesPane.hidden = !files;
   storagePane.hidden = files;
-  document.body.classList.toggle('client-library-active', files);
+  if (files) loadLibrary();
   localStorage.setItem(TAB_KEY, files ? 'files' : 'storage');
   if (manageButton) {
     manageButton.classList.toggle('active', !files);
@@ -85,7 +85,6 @@ function showTab(name) {
     libraryButton?.setAttribute('aria-current', files ? 'page' : 'false');
     manageButton.setAttribute('aria-label', manageButton.title);
   }
-  clientMenu?.removeAttribute('open');
   syncHeaderScroll();
 }
 
@@ -109,17 +108,6 @@ header?.addEventListener('click', event => {
   if (filesPane.hidden || connection?.open) return;
   if (event.target?.closest?.('button,a,input,select,textarea,summary,details,[contenteditable="true"]')) return;
   queueMicrotask(() => frame?.contentWindow?.focus());
-});
-clientMenu?.addEventListener('click', event => {
-  if (event.target.closest('button') && !event.target.closest('[data-client-tab]')) queueMicrotask(() => clientMenu.removeAttribute('open'));
-});
-function dismissSettings(event) {
-  if (clientMenu?.open && !clientMenu.contains(event.target)) clientMenu.open = false;
-}
-document.addEventListener('pointerdown', dismissSettings, true);
-// Library clicks stay inside the iframe and don't bubble to the shell.
-frame?.addEventListener('load', () => {
-  frame.contentDocument?.addEventListener('pointerdown', dismissSettings, true);
 });
 
 const libraryArrows = new Set(['ArrowLeft','ArrowRight','ArrowUp','ArrowDown']);
@@ -207,7 +195,7 @@ connection.addEventListener('close', () => {
 });
 
 function setConnectionBusy(busy) {
-  connectionBusy = closeConnection.disabled = connectButton.disabled = logoutButton.disabled = busy;
+  connectionBusy = connectButton.disabled = logoutButton.disabled = busy;
   changeServer.disabled = toggleServerPassword.disabled = busy;
   serverUrl.readOnly = serverUsername.readOnly = serverPassword.readOnly = busy;
 }
@@ -354,7 +342,7 @@ window.addEventListener('message', event => {
     return;
   }
   if (event.data?.type === 'mochimono-viewer-state') {
-    document.body.classList.toggle('library-viewer-open', Boolean(event.data.open));
+    document.documentElement.classList.toggle('library-viewer-active', Boolean(event.data.open || event.data.pending));
     if (!event.data.pending) syncShellFileUrl(event.data.open ? event.data.hash : '');
     return;
   }

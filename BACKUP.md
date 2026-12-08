@@ -77,16 +77,17 @@ Source replica inventory is separate. It describes physical local copies that ca
 
 Protection is Original durability: how many independent verified Original copies must exist. Smaller media copies are displayed separately and do not satisfy Original protection.
 
-The overview reports selected files, browse-only folders, deliberately trashed/ignored source contents, One copy goals, and incomplete/unavailable folder checks separately. It never calls an unchecked latest source or a deliberately unselected folder fully backed up.
+Choose what to protect against, separately from the scope (**All files** or **Media**):
 
-| UI name | Internal level | Target |
-| --- | --- | --- |
-| One copy | `disposable` | 1 verified Original storage domain; no redundancy promise |
-| Back up | `normal` | 2 independent Original storage domains, including a managed backup |
-| Important | `important` | 3 independent Original storage domains, including a managed off-site Original across 2 explicitly named places |
-| 3 + off-site | `critical` | Same Original requirements as Important |
+| Backup choice | Target |
+| --- | --- |
+| Don’t back up | No automatic backup for this source |
+| Back up | Survive drive loss: 2 independent verified Original storage domains, including a managed copy |
+| Back up off-site | Also survive site loss: 3 independent verified Original storage domains, including managed off-site placement across 2 confirmed physical places |
 
-Back up is the default when enabling backup. Folders set inherited protection; individual files may override it. Browse only requests no automatic backup. One copy remains an explicit lower target and is not labeled Backed up.
+Copy counts and verification are visible in **Copies**. **One copy** is storage without redundancy, not a setup choice. Existing storage-only settings are kept unless changed explicitly. No copy is removed by the choice redesign.
+
+In source settings, **Subfolder protection** applies to paths relative to that source. Nested folders inherit the strongest ancestor goal unless they request a stronger one. A file inherits the strongest of its active source paths unless explicitly overridden in **Copies**; select **Inherit** to remove that override. For example, **Documents** can stay together on USB while **Documents/Tax** gets an additional off-site copy. Hash deduplication still applies.
 
 Physical disk identities group partitions and directories/repositories on the same disk, including server storage on the source disk. Windows uses physical disk UniqueId, with volume-serial checks to invalidate cached mappings after drive changes. Linux uses available physical block-device WWID/serial information; ambiguous virtual/network storage stays unidentified. Machine grouping uses a supported hardware UUID, never a hostname or user-visible device name.
 
@@ -115,7 +116,7 @@ A verified Squished version is an extra smaller copy, not an Original protection
 
 Before removing an Original from a Squished-only backup, Mochimono creates and verifies the Squished version and requires the **entire remaining Original protection target** to stay satisfied.
 
-Backup location settings expose Originals and Originals + smaller copies. Existing smaller-only settings are disclosed, but new smaller-only setup is not offered before independent smaller-copy recovery is implemented. Current Restore re-imports Originals into Mochimono; it is not yet standalone folder or smaller-copy recovery.
+Backup location settings expose Originals and Originals + smaller copies. Existing smaller-only settings are disclosed, but new smaller-only setup is not offered before independent smaller-copy recovery is implemented. The regular managed **Restore** re-imports Originals into Mochimono; Friend Drive also supports independent folder recovery as described below.
 
 File details use one Copies panel for the Original target, all known physical copies, smaller representations, verification, and known source paths.
 
@@ -148,13 +149,7 @@ Two representations on one physical drive are one independent recovery destinati
 
 ## Backup health
 
-The main Backup percentage is:
-
-`protected managed files / managed files`
-
-Managed files are Current + Remote only.
-
-Unlinked files are shown separately as **Needs review** and never make the percentage look healthier.
+The Backup overview and Storage map count source paths, not distinct file contents. Two paths with identical contents count as two files, even if storage and the Library deduplicate them. Remote only and **Unlinked / Needs review** are shown separately. Backup status uses actual placement except when previewing the backup UI with `npm run dev` (see `README.md`).
 
 Files that are still preparing/uploading remain in the managed denominator. They therefore show honestly as not yet protected instead of disappearing until upload completes.
 
@@ -167,12 +162,11 @@ Per-source health is derived from the same intent/protection model. A protected 
 1. sync/hash/upload the protected source folders;
 2. publish the fresh protection intent and local source-copy inventory;
 3. evaluate Current + Remote-only files against their inherited or overridden protection targets;
-4. choose allowed destinations that improve missing copy/device/place/remote requirements;
-5. copy and verify data;
-6. record the recovery copy;
-7. repeat until all satisfiable targets are met.
+4. plan whole-folder placements against reachable destinations’ free space, quotas, and reserves. Prefer a destination already holding verified Originals for that folder; prefer a qualifying off-site destination when it advances the site goal. Plan the source default before stronger subfolder and file exceptions;
+5. copy and verify each Original without splitting it;
+6. record the recovery copy only after the required recovery metadata has been committed.
 
-Background Protection uses the same planner after refreshing source inventory.
+Background Protection uses the same planner after refreshing source inventory. If no eligible destination fits the missing portion of a whole copy, keep existing verified copies, report the shortfall, and continue other feasible work. The planner does not delete, move, or scatter healthy copies to rebalance. Interrupted runs can still leave partial coverage. Primary storage is still the point of ingest and can itself meet an eligible managed backup slot.
 
 Smaller copies never replace a missing Original protection slot. Representation reconciliation may remove a managed Original only when the remaining Originals still satisfy the full goal. If that is not possible, the Original remains.
 
@@ -186,11 +180,11 @@ Potentially destructive or protection-reducing actions explain their consequence
 
 Examples:
 
-- Removing a protected source explains that its files stop being Current and that existing Mochimono copies are not automatically erased. Source-less stored objects move to Unlinked review unless they were already deliberately Remote only.
+- Removing a protected source keeps its source files and managed copies. Stored files that lose their last source this way become **Remote only** and retain their inherited goal and any file override. Unexpectedly source-less files remain **Unlinked / Needs review**; use **Keep stored** to retain them deliberately.
 - Disconnecting or forgetting a backup destination reports how many managed files would fall below their requested protection level.
 - Marking a destination **Do not rely on** reports the same protection impact.
 - Changing smaller-media placement keeps Original protection separate and revokes destructive retention before returning to additive/original storage.
-- Freeing a local source requires the remaining reachable copies to satisfy the protection target and requires a reachable verified Original. The source’s actual content hash is checked before moving it to Trash.
+- In Library → **Copies**, **Free up space on this PC** confirms the exact source path. It hashes the source and verifies reachable managed Originals against the current goal without relying on the source copy. It blocks if the goal cannot be established or the OS Trash cannot accept the file. It never permanently removes the file or deletes managed copies. **Remote only** means no active source, not that this PC holds no bytes: local server storage and attached backup drives may still have copies.
 
 ## Storage UI
 
@@ -199,6 +193,10 @@ Actual recovery destinations belong together:
 - Mochimono storage;
 - backup drives;
 - Friend Drives / remote peers.
+
+The **Storage map** shows files selected for backup, excluding browse-only, storage-only, ignored, trashed, and unlinked files. It uses indexed source paths and cataloged replicas, not a scan of every backup drive. Expand a folder to see its copies by location. Complete coverage requires a current source check and a verified Original for every selected path at that location. The map reports Original sizes; location cards report drive usage separately.
+
+Open **Storage map** from the Backup header and turn off one or more drives under **Simulate drive loss**. The map updates in place to show backup status and known copies with those drives gone. Locations on the same known physical disk share a toggle, except that dev preview treats the Mochimono server as a separate drive. The simulation does not change storage or perform a live recovery check.
 
 Local cache is app housekeeping for previews/index metadata. It is **App storage**, not a backup destination and not a recovery copy.
 
@@ -224,7 +222,7 @@ File cards may show Backed up, One copy, Waiting for backup, Needs backup, Not b
 
 Automatic backup is On or Paused. Paused stops automatic Original source uploads and additional local/Friend placement; locally indexing folders remains possible. Explicit Back up now overrides the pause. Work scheduling is automatic: focused Mochimono windows run promptly; unattended indexing, previews, hashing, and backups wait for 60 seconds of inactivity and low CPU use. Work yields between items and transfer chunks when activity returns; media workers use low process priority. Browser folders participate in the Backup screen’s manual action before destination placement starts.
 
-Friend Drive setup requires saving the recovery key outside this PC before upload. Full recovery-kit export and standalone recovery remain unfinished.
+Friend Drive setup requires saving the recovery key outside this PC before upload. Invites are non-expiring and single-use, with revoke/replace. Pause/Resume is reversible. **Add Friend Drive → Restore from folder** uses the copied encrypted share and recovery key without pairing or Cloud; **Offer space** can re-share an existing folder. Offline recovery requires an intact encrypted index. If only the catalog is damaged, intact files can still be recovered by hash, but names and paths may be missing. Restore skips damaged objects and reports them separately; repair requires another verified Original.
 
 ## Placement policy
 
@@ -234,7 +232,7 @@ The replacement is destination eligibility inside Protection. Future placement r
 
 ## Safety rules
 
-- Require the requested independent Original redundancy, including a managed backup for Back up/Important.
+- Require the requested independent Original redundancy, including a managed backup for Back up and Back up off-site.
 - Smaller copies never make missing Original redundancy look complete.
 - Require a reachable verified Original before freeing the last local source.
 - Create and verify Squished before removing an Original from that backup, and preserve the remaining full Original target.
@@ -254,10 +252,9 @@ The UI now has Library/Backup navigation, scan/review folder setup, labeled goal
 Still required:
 
 1. Genuine local-only backup plans and direct source-to-destination copying. Browse only is **not** a local-only backup; enabled backup still stores primary Originals.
-2. Inherited subfolder rules and per-plan destination restrictions.
-3. Standalone restore to ordinary folders, including independent local/friend and smaller-copy recovery.
-4. Path/version history, retention, pinning, and a saved Friend Drive recovery kit.
-5. Per-file physical source-drive inventory, richer capacity/priority rules, and disaster-impact views.
-6. Retire the legacy per-drive collection scope completely, finish scoped deletion across Friend providers, and finish merging suppression status into raw local-index Library rows.
+2. Independent local-drive and smaller-copy folder recovery, and a Friend Drive recovery kit beyond the saved key.
+3. Path/version history, retention, and pinning.
+4. Per-file physical source-drive identity on multi-drive PCs; more precise capacity and place/PC-loss views. The Storage map does not match browse-only paths to retained server copies.
+5. Retire the old per-drive collection scope, finish scoped deletion across Friend providers, and finish merging suppression status into raw local-index Library rows.
 
-No history retention or standalone disaster recovery is advertised by the shipped UI yet.
+Automated recovery testing is deferred.

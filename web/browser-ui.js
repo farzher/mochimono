@@ -4,7 +4,6 @@ import './random-sort.js';
 import './viewer-grid-return.js';
 import './browser-folder-client-loader.js';
 import './grid-source-folder.js';
-import './heic-media.js';
 import './visual-similarity.js';
 import './ai-lab.js';
 import './ai-lab-controls.js';
@@ -22,33 +21,14 @@ import './similarity-sort-startup.js';
 import './navigation-state.js';
 import './filter-history.js';
 import './collection-history.js';
-import './folder-tree.js';
 import './library-ux-cleanup.js';
 
+if (document.documentElement.classList.contains('client-library')) import('./heic-media.js').catch(console.warn);
+
 const files = document.querySelector('#files');
-const views = document.querySelector('#views');
-const folderbar = document.querySelector('#folderbar');
 const similarOption = document.querySelector('#sort option[value="similar"]');
 const visualOption = document.querySelector('#sort option[value="visual"]');
 if (similarOption && visualOption) similarOption.after(visualOption);
-
-const currentView = () => views.querySelector('[data-view].active')?.dataset.view || 'grid';
-const syncLayoutMode = () => document.documentElement.classList.toggle('library-grid-view', currentView() === 'grid');
-
-views.addEventListener('click', syncLayoutMode);
-syncLayoutMode();
-
-folderbar.addEventListener('click', event => {
-  if (!event.target.closest('[data-folder-home]') || currentView() === 'folders') return;
-  const url = new URL(location.href);
-  url.searchParams.delete('source');
-  url.searchParams.delete('path');
-  history.replaceState(history.state, '', url);
-  requestAnimationFrame(() => {
-    folderbar.hidden = true;
-    folderbar.replaceChildren();
-  });
-});
 
 // Escape closes the top-most dialog before the viewer/application sees it.
 document.addEventListener('keydown', event => {

@@ -4,7 +4,6 @@ const filter = document.querySelector('#collectionFilter');
 const search = document.querySelector('#search');
 const typeFilter = document.querySelector('#typeFilter');
 const sort = document.querySelector('#sort');
-const views = document.querySelector('#views');
 const strip = document.querySelector('#collectionStrip');
 const viewer = document.querySelector('#viewer');
 const viewerOpen = document.querySelector('#viewer-open');
@@ -53,10 +52,6 @@ function currentHash() {
   return match?.[1] || '';
 }
 
-function currentView() {
-  return views.querySelector('[data-view].active')?.dataset.view || 'grid';
-}
-
 function rawSearch() {
   return window.mochimonoSearch?.raw?.() ?? search.value;
 }
@@ -75,7 +70,7 @@ function currentSpec() {
 }
 
 function saveableView() {
-  if (currentView() === 'folders' || activeKey) return false;
+  if (activeKey) return false;
   const spec = currentSpec();
   return Boolean(spec.query || spec.type || spec.sourceName);
 }
@@ -140,8 +135,6 @@ function updateCollectionUrl(key) {
   const url = new URL(location.href);
   if (key) {
     url.searchParams.set('collection', key);
-    url.searchParams.delete('source');
-    url.searchParams.delete('path');
   } else {
     url.searchParams.delete('collection');
   }
@@ -163,12 +156,11 @@ function clearSmartControls() {
 function applySmartSpec(spec = {}) {
   applyingSmart = true;
   window.mochimonoSetCollectionHashes?.(null);
-  if (currentView() === 'folders') views.querySelector('[data-view="grid"]')?.click();
   source.value = '';
   source.dispatchEvent(new Event('change', { bubbles: true }));
   typeFilter.value = ['', 'media', 'image', 'video', 'audio', 'application', 'other'].includes(spec.type) ? spec.type : '';
   typeFilter.dispatchEvent(new Event('change', { bubbles: true }));
-  sort.value = ['date-desc', 'date-asc', 'size-desc'].includes(spec.sort) ? spec.sort : 'date-desc';
+  sort.value = ['date-desc', 'size-desc', 'name-asc'].includes(spec.sort) ? spec.sort : 'date-desc';
   sort.dispatchEvent(new Event('change', { bubbles: true }));
 
   const sourceName = String(spec.sourceName || '').replace(/["']/g, ' ').replace(/\s+/g, ' ').trim();
@@ -258,11 +250,6 @@ for (const control of [typeFilter, sort]) control.addEventListener('change', () 
 search.addEventListener('input', () => {
   if (!applyingSmart && isSmartKey(activeKey)) clearActiveIndicator();
   renderStrip();
-});
-views.addEventListener('click', event => {
-  if (!event.target.closest('[data-view="folders"]') || !activeKey) return;
-  if (isSmartKey(activeKey)) clearSmartControls();
-  clearActiveIndicator();
 });
 
 async function fileCollections(hash) {

@@ -1,19 +1,21 @@
 import { backupRequest, reviewFolders, setFolderGoal, sourcesChanged } from './folder-review.js';
 import { removeNativeFolder } from './protection-guards.js';
 import { openExclusions } from './source-exclusions.js';
+import { setFolderStatus } from './folder-status.js';
 
 const folders = document.querySelector('#folders');
-const labels = {browse:'Off',normal:'Standard',important:'Off-site',disposable:'One copy',checking:'Unavailable'};
-const descriptions = {normal:'2 original copies on separate drives.',important:'3 original copies, including an off-site copy.',disposable:'1 original copy · no redundancy.',checking:'Backup settings could not be loaded.'};
+const labels = {browse:'Don’t back up',normal:'Back up',important:'Back up off-site',critical:'Back up off-site',disposable:'Keep current storage setting',checking:'Unavailable'};
+const descriptions = {normal:'Protect against drive loss.',important:'Also protect against loss of a physical site.',critical:'Also protect against loss of a physical site.',disposable:'Stored without redundancy.',checking:'Backup settings could not be loaded.'};
 let model, current, saving = false;
+const refreshing = new Set();
 
 const dialog = document.createElement('dialog');
 dialog.className = 'small-dialog source-settings-dialog';
 dialog.setAttribute('aria-labelledby', 'sourceSettingsTitle');
 dialog.innerHTML = `<div class="dialog-head">
     <div class="source-dialog-thumb" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/></svg><img data-source-thumb alt="" hidden></div>
-    <div class="source-dialog-identity"><h3 id="sourceSettingsTitle"></h3><div class="source-settings-health"><span data-source-health></span><span data-source-coverage hidden></span><span data-source-size hidden></span></div></div>
-    <button type="button" class="icon source-dialog-close" data-close-source aria-label="Close" autofocus>×</button>
+    <div class="source-dialog-identity"><h3 id="sourceSettingsTitle" tabindex="-1" autofocus></h3><div class="source-settings-health"><span data-source-health></span><span data-source-coverage hidden></span><span data-source-size hidden></span></div></div>
+    <button type="button" class="icon" data-source-dismiss aria-label="Close">×</button>
   </div>
   <div class="source-settings-fields">
     <div class="source-setting">
@@ -28,9 +30,16 @@ dialog.innerHTML = `<div class="dialog-head">
       <fieldset class="source-options" name="source-scope" data-source-selection aria-labelledby="sourceScopeLabel"></fieldset>
     </div>
   </div>
+  <details data-subfolder-controls hidden><summary>Subfolder protection</summary>
+    <ul data-subfolder-rules></ul>
+    <div class="backup-fields"><label>Subfolder path<input data-subfolder-path placeholder="e.g. Tax"></label>
+      <label>Backup<select data-subfolder-level></select></label></div>
+    <button type="button" class="secondary" data-save-subfolder>Save subfolder protection</button>
+  </details>
   <div class="source-tool-actions">
     <button type="button" class="action-link" data-source-refresh><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M16 8a6 6 0 1 0 0 4m0-8v4h-4"/></svg><span></span></button>
     <button type="button" class="action-link" data-source-exclusions><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 5.5h12m-12 4.5h9m-9 4.5h6"/></svg>Ignored paths</button>
+    <button type="button" class="action-link" data-source-link hidden>Switch to local folder…</button>
     <button type="button" class="action-link source-remove" data-source-remove>Remove folder</button>
   </div>
   <p class="backup-error" role="status" data-source-error></p>
@@ -41,6 +50,7 @@ const plan = find('[data-source-goal]');
 const scope = find('[data-source-selection]');
 const save = find('[data-source-save]');
 const saveActions = find('.source-save-actions');
+const refresh = find('[data-source-refresh]');
 const error = find('[data-source-error]');
 const choice = group => group.querySelector(':checked').value;
 
@@ -58,21 +68,36 @@ function setChoices(group, options, selected) {
   }));
 }
 
-function decorate() {
-  for (const row of folders.querySelectorAll('[data-browser-folder]')) {
+function decorate(onlyRow) {
+  for (const row of onlyRow instanceof HTMLElement ? [onlyRow] : folders.querySelectorAll('[data-browser-folder]')) {
     const enabled = row.dataset.sourceCloud === '1';
-    const health = row.querySelector('[data-folder-status]');
     const detail = row.querySelector('[data-folder-coverage]');
-    const coverage = model?.summary?.imports?.find(item => item.importId && Number(item.importId) === Number(row.dataset.folderImportId));
-    const issue = {warn:'Folder access needed',bad:'Scan incomplete'}[row.dataset.sourceHealth];
-    const checking = row.dataset.sourceChecked !== '1' || row.dataset.sourceHealth !== 'ok' || row.matches('.source-busy,.source-queued');
+    if (row.dataset.sourceProgress) {
+      setFolderStatus(row, row.dataset.sourceProgress, 'working');
+      const text = row.dataset.sourceProgressDetail;
+      if (detail.textContent !== text) detail.textContent = text;
+      detail.hidden = !text;
+      continue;
+    }
+    const coverage = model?.summary?.sources?.find(item => item.importId && Number(item.importId) === Number(row.dataset.folderImportId));
+    const issue = {warn:'Folder access needed',bad:enabled ? 'Backup incomplete' : 'Scan incomplete'}[row.dataset.sourceHealth];
+    const checked = row.dataset.sourceChecked === '1' && row.dataset.sourceHealth === 'ok';
+    const stale = coverage?.publishing || (coverage && coverage.publishedAt < row.dataset.sourceSynced);
     const files = Number(coverage?.files) || 0;
     const protectedFiles = Number(coverage?.protectedFiles) || 0;
-    const showCoverage = enabled && !checking && files > 0;
+    const showCoverage = enabled && checked && !stale && files > 0;
     const backedUp = showCoverage && protectedFiles === files;
-    health.textContent = issue || (!enabled ? 'No backup' : checking ? 'Checking contents' : !showCoverage ? 'Coverage unconfirmed' : backedUp ? 'Backed up' : 'Needs backup');
-    health.className = `item-state${backedUp ? ' good' : issue || (enabled && !checking) ? ' warning' : enabled ? ' working' : ''}`;
-    detail.textContent = showCoverage && !backedUp ? `${protectedFiles.toLocaleString()} of ${files.toLocaleString()} meet goal` : issue && !enabled ? 'No backup' : '';
+    const label = issue || (!enabled ? 'No backup'
+      : !model?.summary ? 'Backup status unavailable'
+      : checked && !files && row.dataset.sourceFiles === '0' ? 'No selected files'
+      : showCoverage ? backedUp ? 'Backed up' : 'Needs backup'
+      : model.config.background === 'paused' ? 'Backup paused'
+      : stale ? 'Backup records out of date'
+      : 'No backup recorded');
+    const tone = backedUp ? 'good' : issue || (enabled && label !== 'No selected files') ? 'warning' : '';
+    setFolderStatus(row, label, tone, showCoverage && !backedUp);
+    detail.textContent = issue && row.dataset.sourceHealth === 'bad' ? row.dataset.sourceError
+      : row.dataset.previewError || (showCoverage && !backedUp ? `${protectedFiles.toLocaleString()} of ${files.toLocaleString()} meet goal` : '');
     detail.hidden = !detail.textContent;
   }
 }
@@ -85,6 +110,14 @@ function updateEditor() {
   save.textContent = starting ? (current.browserId ? 'Start backup' : 'Review backup') : 'Save changes';
   saveActions.hidden = goal === current.goal && choice(scope) === current.scope;
   save.disabled = saving || current.goal === 'checking';
+  updateRefresh();
+}
+
+function updateRefresh() {
+  const {browserId,path,needsAccess,enabled} = current;
+  const working = refreshing.has(browserId || path);
+  refresh.disabled = saving || working;
+  refresh.querySelector('span').textContent = working ? 'Working…' : needsAccess ? 'Allow folder access' : enabled ? 'Back up now' : 'Scan now';
 }
 
 function openSettings(row) {
@@ -92,8 +125,7 @@ function openSettings(row) {
   const enabled = browserId ? sourceCloud === '1' : folderProtected === '1';
   const importId = Number(folderImportId);
   const rule = model?.rules?.find(rule => Number(rule.scopeId) === importId);
-  let goal = !enabled ? 'browse' : browserId ? 'normal' : rule?.level || protectionLevel || (importId && !model?.summary ? 'checking' : 'normal');
-  if (goal === 'critical') goal = 'important';
+  let goal = !enabled ? 'browse' : rule?.level || protectionLevel || (importId && !model?.summary ? 'checking' : 'normal');
   current = {row,path,browserId,importId,enabled,goal,scope:sourceScope === 'all' ? 'all' : 'media',needsAccess:sourceHealth === 'warn'};
   const title = document.createElement(browserId ? 'span' : 'button');
   title.className = 'source-path';
@@ -119,15 +151,48 @@ function openSettings(row) {
   const coverage = find('[data-source-coverage]');
   coverage.textContent = row.querySelector('[data-folder-coverage]:not([hidden])')?.textContent || '';
   coverage.hidden = !coverage.textContent;
-  const goals = goal === 'checking' ? [goal] : ['browse','normal',...(!browserId ? ['important'] : []),...(goal === 'disposable' ? [goal] : [])];
+  const goals = goal === 'checking' ? [goal] : ['browse','normal',goal === 'critical' ? goal : 'important',...(goal === 'disposable' ? [goal] : [])];
   setChoices(plan, goals.map(value => [value, labels[value]]), goal);
   setChoices(scope, [['media', 'Media'], ['all', 'All files']], current.scope);
   plan.disabled = scope.disabled = goal === 'checking';
   error.textContent = '';
-  find('[data-source-refresh] span').textContent = current.needsAccess ? 'Allow folder access' : enabled ? 'Back up now' : 'Scan now';
+  find('[data-source-link]').hidden = !browserId || enabled;
   updateEditor();
+  const subfolders = find('[data-subfolder-controls]');
+  subfolders.open = false;
+  subfolders.hidden = !enabled || !importId || goal === 'checking';
+  find('[data-subfolder-path]').value = '';
+  renderSubfolders(model?.subfolders || []);
   dialog.showModal();
 }
+
+function renderSubfolders(rules) {
+  const list = find('[data-subfolder-rules]');
+  list.replaceChildren(...rules.filter(rule => rule.importId === current.importId).map(rule => {
+    const row = document.createElement('li');
+    const remove = document.createElement('button');
+    remove.type = 'button';
+    remove.className = 'action-link';
+    remove.textContent = 'Inherit';
+    remove.onclick = () => saveSubfolder(rule.path,'inherit');
+    row.append(`${rule.path} · ${labels[rule.level]} `, remove);
+    return row;
+  }));
+  const want = find('[data-subfolder-level]');
+  want.replaceChildren(...(current.goal === 'disposable' ? ['normal','important'] : current.goal === 'normal' ? ['important'] : []).map(level => new Option(labels[level],level)));
+  find('[data-save-subfolder]').hidden = want.parentElement.parentElement.hidden = !want.options.length;
+}
+
+function saveSubfolder(path,level) {
+  return perform(async () => {
+    await backupRequest(`/api/protection/rules/import/${current.importId}/subfolder`,{method:'POST',body:{path,level}});
+    const {subfolders} = await backupRequest('/api/protection/rules');
+    renderSubfolders(subfolders);
+    find('[data-subfolder-path]').value = '';
+    sourcesChanged();
+  },false);
+}
+find('[data-save-subfolder]').onclick = () => saveSubfolder(find('[data-subfolder-path]').value,find('[data-subfolder-level]').value);
 
 async function perform(work, close = true) {
   if (saving) return;
@@ -156,7 +221,7 @@ folders.addEventListener('click',event => {
     void openExclusions(folderPath || browserPath, browserFolder);
   } else openSettings(row);
 });
-dialog.querySelectorAll('[data-close-source]').forEach(button => button.onclick = () => dialog.close());
+find('[data-source-dismiss]').onclick = find('[data-close-source]').onclick = () => dialog.close();
 dialog.addEventListener('cancel',event => { if (saving) event.preventDefault(); });
 dialog.addEventListener('change',updateEditor);
 save.onclick = () => {
@@ -173,19 +238,50 @@ save.onclick = () => {
     if (browserId) {
       const shell = window.mochimonoBrowserFolderShell;
       if (selection !== oldScope) await shell.setScope(browserId,selection);
-      if ((goal !== 'browse') !== enabled) await shell.setCloud(browserId,goal !== 'browse');
+      if (goal !== current.goal) await shell.setCloud(browserId,goal !== 'browse',goal);
     } else await setFolderGoal(path,selection,goal);
     row.dataset.sourceScope = selection;
   });
 };
-find('[data-source-refresh]').onclick = () => perform(() => current.browserId
-  ? window.mochimonoBrowserFolderShell.sync(current.browserId)
-  : backupRequest('/api/folders/sync',{method:'POST',body:{path:current.path}}));
+refresh.onclick = async () => {
+  const source = current;
+  const {browserId,path} = source;
+  const key = browserId || path;
+  refreshing.add(key);
+  error.textContent = '';
+  updateRefresh();
+  try {
+    const result = await (browserId
+      ? window.mochimonoBrowserFolderShell.sync(browserId)
+      : backupRequest('/api/folders/sync',{method:'POST',body:{path}}));
+    if (result !== false) {
+      if (dialog.open && current === source && !saving && saveActions.hidden) dialog.close();
+      sourcesChanged();
+    }
+  } catch (failure) {
+    if (dialog.open && current === source) error.textContent = failure.message;
+  } finally {
+    refreshing.delete(key);
+    updateRefresh();
+  }
+};
 find('[data-source-exclusions]').onclick = () => openExclusions(current.path, current.browserId);
+const link = find('[data-source-link]');
+link.onclick = () => perform(async () => {
+  const { path } = await backupRequest('/api/pick-folder');
+  if (!path) return false;
+  link.textContent = 'Matching folder…';
+  try {
+    const api = await window.mochimonoBrowserFolderShell.activate();
+    await api.linkNativeFolder(current.browserId, path);
+  } finally {
+    link.textContent = 'Switch to local folder…';
+  }
+});
 find('[data-source-remove]').onclick = () => perform(async () => {
-  const {path,browserId,importId,enabled} = current;
-  if (!browserId) return removeNativeFolder(path,importId,enabled);
-  if (!confirm('Remove this folder from Mochimono? Your original files and existing backup copies are kept.')) return false;
+  const {path,browserId,enabled} = current;
+  if (!browserId) return removeNativeFolder(path,enabled);
+  if (!confirm(`Remove this folder from Mochimono? Originals stay in place.${enabled ? ' Stored files without another active source are kept as Remote only.' : ''}`)) return false;
   await window.mochimonoBrowserFolderShell.remove(browserId);
 });
 new MutationObserver(decorate).observe(folders,{childList:true});

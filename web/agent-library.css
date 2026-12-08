@@ -2,16 +2,6 @@ html.client-library body .shell { padding-top: calc(var(--client-header-height) 
 .client-library body :is(.commandbar, .library-meta) { max-width: none; }
 .client-library .library-filter-popover label:has(#source) { display: none; }
 
-.client-library body .commandbar > select.agent-origin {
-  flex: 0 1 clamp(112px, 14vw, 160px); min-width: 0;
-  height: var(--toolbar-control); min-height: var(--toolbar-control);
-  padding: 0 32px 0 12px; border-color: transparent; border-radius: 8px;
-  background-color: transparent; color: var(--text); text-overflow: ellipsis;
-}
-.client-library body .commandbar > select.agent-origin:hover { background-color: var(--surface2); }
-.client-library body .commandbar > select.agent-origin:has(option:checked:not([value=""])) { color: var(--accent); }
-.client-library body .commandbar > select.agent-origin option,
-.client-library body .commandbar > select.agent-origin optgroup { background-color: var(--surface); color: var(--text); }
 .agent-active-filters { display: flex; gap: 6px; flex-wrap: wrap; min-width: 0; }
 .agent-active-filters[hidden] { display: none; }
 .agent-active-filters button {
@@ -51,13 +41,7 @@ html.client-library body .shell { padding-top: calc(var(--client-header-height) 
 .client-drop-target span { color: var(--muted); font-size: 13px; }
 @media (prefers-reduced-motion: reduce) { .client-drop-target { transition: none; } }
 .client-library .viewer-action[aria-expanded="true"] { color: var(--accent); background: var(--accent-soft); }
-@media (max-width: 560px) {
-  .client-library body .commandbar { flex-wrap: wrap; }
-  .client-library body .commandbar .library-search { flex-basis: calc(100% - var(--toolbar-control) - 4px); }
-  .client-library body .commandbar > select.agent-origin { flex: 1 1 0; font-size: 16px; }
-  .client-library body .commandbar > .library-filter-menu { margin-inline-start: auto; }
-}
 @media (max-width: 440px) {
   .client-library body .filter-label { display: none; }
-  .client-library body :is(.library-filter-menu, .library-size-menu) > summary { min-width: 44px; padding: 0 6px; }
+  .client-library body .library-filter-menu > summary { min-width: 44px; padding: 0 6px; }
 }

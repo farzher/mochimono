@@ -306,7 +306,7 @@ search?.addEventListener('input', () => {
 });
 
 document.addEventListener('keydown', event => {
-  if (event.target.closest?.('dialog[open],.exact-folder-bar,.exact-subfolders,.library-filter-menu')) return;
+  if (event.target.closest?.('dialog[open],#browseFolders,.library-filter-menu')) return;
   const viewerOpenNow = !viewer.hidden;
   if (typingTarget(event.target) && !viewerOpenNow) return;
   if (viewerOpenNow) {

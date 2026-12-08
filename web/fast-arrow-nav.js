@@ -1,3 +1,6 @@
+import { previewUrl as thumbUrl } from './preview-url.js';
+
+const CLIENT = document.documentElement.classList.contains('client-library');
 const files = document.querySelector('#files');
 const viewer = document.querySelector('#viewer');
 const viewerOpen = document.querySelector('#viewer-open');
@@ -10,7 +13,6 @@ const VIEWER_FALLBACK_STEP = 5;
 const VIEWER_THUMB_RADIUS = 8;
 const VIEWER_WARM_RETRY = 120;
 const VIEWER_RAPID_MS = 80;
-const THUMB_VERSION = 3;
 
 let holding = false;
 let verticalAnchorX = null;
@@ -27,7 +29,6 @@ const viewerThumbImages = new Map();
 
 const gridActive = () => Boolean(files?.classList.contains('grid'));
 const viewerHash = () => viewerOpen?.getAttribute('href')?.match(/\/api\/objects\/([a-f0-9]{64})/)?.[1] || '';
-const thumbUrl = hash => `/api/thumbs/${hash}?v=${THUMB_VERSION}`;
 const viewerRapid = () => performance.now() < viewerRapidUntil;
 
 function editingControl(event) {
@@ -248,7 +249,7 @@ function viewerVideoBox(hash) {
   const width = Number(card?.dataset.width) || 0;
   const height = Number(card?.dataset.height) || 0;
   if (!width || !height) return null;
-  const scale = Math.min(1, innerWidth / width, innerHeight / height);
+  const scale = Math.min(1, (viewerMedia?.clientWidth || innerWidth) / width, (viewerMedia?.clientHeight || innerHeight) / height);
   return {
     width: Math.max(1, Math.round(width * scale)),
     height: Math.max(1, Math.round(height * scale))
@@ -296,7 +297,7 @@ async function checkViewerThumbs(hashes, background = false) {
 }
 
 function scheduleViewerWarm(hash, delay = 0) {
-  if (!hash || viewer?.hidden) return;
+  if (!CLIENT || !hash || viewer?.hidden) return;
   if (viewerWarmHash !== hash) {
     viewerWarmHash = hash;
     viewerWarmPasses = 0;
@@ -419,6 +420,7 @@ function prepareViewerMedia(hash) {
     try { image.fetchPriority = 'high'; } catch {}
   }
 
+  if (!CLIENT) return;
   const video = viewerMedia.querySelector('video:not([src])');
   if (!video) return;
   const preview = document.createElement('img');

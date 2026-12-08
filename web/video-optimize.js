@@ -620,7 +620,7 @@ function setSplit(value) {
 compare.addEventListener('pointerdown', event => {
   const rect = compare.getBoundingClientRect();
   const dividerX = rect.left + rect.width * split / 100;
-  if (!active() || Math.abs(event.clientX - dividerX) > (event.pointerType === 'touch' ? 50 : 32)) return;
+  if (!active() || event.button !== 0 || Math.abs(event.clientX - dividerX) > (event.pointerType === 'touch' ? 50 : 32)) return;
   splitPointer = event.pointerId;
   try { compare.setPointerCapture(event.pointerId); } catch {}
   setSplit((event.clientX - rect.left) / rect.width * 100);
@@ -645,7 +645,7 @@ document.addEventListener('keydown', event => {
     event.preventDefault();
     event.stopImmediatePropagation();
     closeOptimizer();
-  } else if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
+  } else if (!event.altKey && (event.key === 'ArrowLeft' || event.key === 'ArrowRight')) {
     event.preventDefault();
     event.stopImmediatePropagation();
   } else if (event.key === ' ') {

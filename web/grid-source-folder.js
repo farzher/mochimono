@@ -44,7 +44,7 @@ function enter(card) {
   const name = browser?.name || nameFromCatalog(hash);
   setLabel(name || 'Source folder', name ? `Open source folder: ${browser?.label || name}` : 'Open source folder');
   shortcut.style.left = `calc(${card.style.left} + ${card.style.width} - 4px)`;
-  shortcut.style.maxWidth = `min(180px, calc(${card.style.width} - 8px))`;
+  shortcut.style.maxWidth = `min(180px, calc(${card.style.width} - 8px - var(--backup-offset, 0px)))`;
   card.after(shortcut);
   entry.timer = setTimeout(async () => {
     if (!isCurrent(entry)) return;

@@ -16,6 +16,7 @@
   <link rel="stylesheet" href="/tags.css">
   <link rel="stylesheet" href="/file-info.css">
   <link rel="stylesheet" href="/design.css">
+  <link rel="modulepreload" href="/library-app.js">
 </head>
 <body>
   <main class="shell">
@@ -51,32 +52,23 @@
               <label><span>Groups</span><select id="collectionFilter" aria-label="Groups"><option value="">Groups</option></select></label>
               <label><span>Where</span><select id="locationFilter" aria-label="Where files are stored"><option value="">Everywhere</option></select></label>
               <label><span>Backup</span><select id="protectionFilter" aria-label="Backup state"><option value="">Any state</option><option value="managed">Selected for backup</option><option value="protected">Backed up</option><option value="needs-backup">Needs backup</option><option value="not-backed-up">Not backed up</option><option value="remote-only">Stored without a source</option><option value="unlinked">Needs review</option></select></label>
-              <label><span>Type</span><select id="typeFilter" aria-label="File type"><option value="">All files</option><option value="media">Media</option><option value="not-media">Not media</option><option value="image">Images</option><option value="video">Video</option><option value="audio">Audio</option><option value="application">Docs</option><option value="other">Other</option></select></label>
-              <label><span>Sort</span><select id="sort" aria-label="Sort"><option value="date-desc">Newest</option><option value="date-added">Recently added</option><option value="date-asc">Oldest</option><option value="size-desc">Largest</option></select></label>
+              <label><span>Type</span><select id="typeFilter" aria-label="File type"><option value="">All</option><option value="media">Media</option><option value="not-media">Not media</option><option value="image">Images</option><option value="video">Video</option><option value="audio">Audio</option><option value="application">Docs</option><option value="other">Other</option></select></label>
+              <label><span>Sort</span><select id="sort" aria-label="Sort"><option value="date-desc">Newest</option><option value="size-desc">Largest</option><option value="date-added">Recently added</option><option value="name-asc">Name (A–Z)</option></select></label>
               <div class="library-filter-tools"></div>
             </div>
           </details>
           <button id="selectFiles" class="select-toggle" hidden aria-hidden="true" tabindex="-1">Select</button>
-          <details class="library-size-menu">
-            <summary title="View options" aria-label="View options"><svg viewBox="0 0 20 20" aria-hidden="true"><rect x="3" y="3" width="14" height="14" rx="2.5"/><path d="M8 3v14"/></svg><span class="filter-label">View</span></summary>
-            <div class="library-size-popover">
-              <div class="library-view-switch">
-                <div id="views" class="views" role="group" aria-label="Layout">
-                  <button type="button" data-view="grid" class="active" aria-pressed="true">Grid</button>
-                  <button type="button" data-view="list" aria-pressed="false">List</button>
-                  <button type="button" data-view="folders" aria-pressed="false">Folders</button>
-                </div>
-              </div>
-              <div id="mediaSizeControl" class="media-sizes" aria-label="Preview size">
-                <input id="mediaSize" type="range" min="96" max="420" value="170" hidden>
-                <button data-media-size="112" title="Small" aria-label="Small previews"><span class="size-glyph size-1"></span></button>
-                <button data-media-size="170" title="Medium" aria-label="Medium previews" class="active"><span class="size-glyph size-2"></span></button>
-                <button data-media-size="270" title="Large" aria-label="Large previews"><span class="size-glyph size-3"></span></button>
-                <button data-media-size="400" title="Extra large" aria-label="Extra large previews"><span class="size-glyph size-4"></span></button>
-              </div>
-              <button id="gridFolderToggle" class="grid-folders-toggle" type="button" aria-controls="gridFolderStrip" aria-pressed="false"><span class="grid-folder-toggle-icon" aria-hidden="true"></span>Show folders in grid</button>
-            </div>
-          </details>
+          <div id="views" class="views library-view-switch" role="group" aria-label="Layout">
+            <button type="button" data-view="grid" class="active" aria-pressed="true" aria-label="Grid" title="Grid"><svg class="view-icon" viewBox="0 0 20 20" aria-hidden="true"><rect x="3.5" y="3.5" width="5" height="5" rx="1"/><rect x="11.5" y="3.5" width="5" height="5" rx="1"/><rect x="3.5" y="11.5" width="5" height="5" rx="1"/><rect x="11.5" y="11.5" width="5" height="5" rx="1"/></svg></button>
+            <button type="button" data-view="list" aria-pressed="false" aria-label="Browse" title="Browse"><svg class="view-icon" viewBox="0 0 20 20" aria-hidden="true"><path d="M8 5h8.5M8 10h8.5M8 15h8.5M3.5 5h1M3.5 10h1M3.5 15h1"/></svg></button>
+          </div>
+          <div id="mediaSizeControl" class="media-sizes" role="group" aria-label="Preview size">
+            <input id="mediaSize" type="range" min="96" max="420" value="170" hidden>
+            <button type="button" data-media-size="112" title="Small" aria-label="Small previews" aria-pressed="false"><span class="size-glyph size-1" aria-hidden="true"></span></button>
+            <button type="button" data-media-size="170" title="Medium" aria-label="Medium previews" aria-pressed="true"><span class="size-glyph size-2" aria-hidden="true"></span></button>
+            <button type="button" data-media-size="270" title="Large" aria-label="Large previews" aria-pressed="false"><span class="size-glyph size-3" aria-hidden="true"></span></button>
+            <button type="button" data-media-size="400" title="Extra large" aria-label="Extra large previews" aria-pressed="false"><span class="size-glyph size-4" aria-hidden="true"></span></button>
+          </div>
           <div class="library-count"><span id="fileCount" class="file-count" aria-live="polite"></span><span id="libraryTotal" class="library-total" hidden></span></div>
           <div id="selectionBar" class="selection-bar" hidden>
             <strong id="selectionCount">0 selected</strong>
@@ -89,8 +81,11 @@
           </div>
         </div>
         <div class="library-meta"></div>
-        <div id="folderbar" class="folderbar" hidden></div>
-        <section id="gridFolderStrip" class="grid-folder-strip" hidden></section>
+        <nav id="browseFolders" class="browse-folders" aria-label="Folders" hidden>
+          <div class="folder-location" hidden></div>
+          <div class="folder-cards" role="group" aria-label="Folders" hidden></div>
+          <div class="browse-folder-status" hidden><span role="status"></span><button type="button" hidden>Retry</button></div>
+        </nav>
         <div id="files" class="files grid"><div class="empty loading">Loading…</div></div>
         <div id="scroll-sentinel" style="height:1px" hidden></div>
         <nav id="dateRail" class="date-rail" aria-label="Browse library" hidden></nav>
@@ -100,10 +95,25 @@
   </main>
 
   <div id="viewer" class="viewer" hidden>
-    <div class="viewer-bar"><button id="viewer-close" class="viewer-icon" aria-label="Close">×</button><div class="viewer-title"><div class="viewer-title-main"><strong id="viewer-name"></strong><div id="viewer-backup" role="status"></div></div><div class="viewer-title-sub"><span id="viewer-meta"></span><div id="viewer-context" class="viewer-context"></div></div></div><div class="viewer-actions"><button id="viewer-reveal-local" class="viewer-action viewer-reveal-local" type="button" hidden title="Show in Explorer" aria-label="Show in Explorer"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M2.7 5.8h5l1.5-1.9h2.5l1.3 1.9h4.3v9.3H2.7z"/><path d="M7.2 10h5.6M10.9 7.7l2.3 2.3-2.3 2.3"/></svg></button><a id="viewer-open" class="viewer-action" target="_blank">Open</a><details id="viewer-menu" class="viewer-menu"><summary aria-label="More">•••</summary><div><button id="viewer-info-button" class="viewer-menu-action" type="button">Details</button><button id="delete" class="viewer-menu-action">Trash</button><button id="delete-ignore" class="viewer-menu-action danger-text">Trash + Ignore</button></div></details></div></div>
+    <div class="viewer-bar">
+      <div class="viewer-identity">
+        <button id="viewer-close" class="viewer-icon" type="button" aria-label="Close" title="Close"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="m5.5 5.5 9 9m0-9-9 9"/></svg></button>
+        <div class="viewer-title">
+          <strong id="viewer-name"></strong>
+          <span id="viewer-meta"></span>
+        </div>
+      </div>
+      <div class="viewer-actions">
+        <div class="viewer-source-status"><div id="viewer-context" class="viewer-context"></div><div id="viewer-backup" role="status"></div></div>
+        <a id="viewer-open" class="viewer-action" target="_blank" aria-label="Open in new tab" title="Open in new tab"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M11 4h5v5m0-5-7 7m7 1v4H4V4h4"/></svg></a>
+        <button id="viewer-reveal-local" class="viewer-action viewer-reveal-local" type="button" hidden title="Show in Explorer" aria-label="Show in Explorer"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M2.7 5.8h5l1.5-1.9h2.5l1.3 1.9h4.3v9.3H2.7z"/><path d="M7.2 10h5.6M10.9 7.7l2.3 2.3-2.3 2.3"/></svg></button>
+        <button id="viewer-info-button" class="viewer-action" type="button" aria-controls="viewerInfo" aria-expanded="false" aria-label="File details" title="File details (I)"><svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="7"/><path d="M10 9.5v4m0-7h.01"/></svg></button>
+        <details id="viewer-menu" class="viewer-menu"><summary aria-label="More actions" title="More actions"><svg class="viewer-more-icon" viewBox="0 0 20 20" aria-hidden="true"><circle cx="4" cy="10" r="1.3"/><circle cx="10" cy="10" r="1.3"/><circle cx="16" cy="10" r="1.3"/></svg></summary><div><button id="delete" class="viewer-menu-action">Trash</button><button id="delete-ignore" class="viewer-menu-action danger-text">Trash + Ignore</button></div></details>
+      </div>
+    </div>
     <div id="viewerCollections" class="viewer-collections"></div>
     <div id="viewer-stage" class="viewer-stage"><button id="viewer-prev" class="viewer-nav viewer-prev" aria-label="Previous">‹</button><div id="viewer-media" class="viewer-media"></div><button id="viewer-next" class="viewer-nav viewer-next" aria-label="Next">›</button></div>
-    <aside id="viewerInfo" class="viewer-info" hidden></aside>
+    <aside id="viewerInfo" class="viewer-info" aria-label="File details" hidden></aside>
   </div>
 
   <script type="module" src="/dialog-behavior.js"></script>

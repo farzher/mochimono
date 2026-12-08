@@ -27,6 +27,7 @@ if (initialHash && !history.state?.[VIEWER_STATE]) {
   const viewerUrl = new URL(location.href);
   const baseUrl = new URL(viewerUrl);
   baseUrl.searchParams.delete('file');
+  baseUrl.searchParams.delete('copies');
   history.replaceState(viewerState(false), '', baseUrl);
   history.pushState(viewerState(true), '', viewerUrl);
 } else if (history.state?.[VIEWER_STATE] == null) {

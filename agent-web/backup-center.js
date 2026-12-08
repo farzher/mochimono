@@ -1,4 +1,5 @@
 import { backupRequest, sourcesChanged } from './folder-review.js';
+import { storageMap, setStorageMapOpen, updateStorageMap } from './storage-map.js';
 
 const pane = document.querySelector('#storagePane');
 const section = document.createElement('section');
@@ -11,11 +12,11 @@ section.innerHTML = `
     <div class="backup-health-heading">
       <div class="backup-health-copy">
         <div data-backup-health aria-live="polite"></div>
-        <span class="backup-simulation" data-backup-simulation hidden title="The dev server counts as a separate drive here. No extra redundancy is created.">Dev simulation</span>
         <div class="backup-file-counts" data-backup-counts hidden></div>
       </div>
       <div class="backup-health-actions">
         <button type="button" class="backup-toggle" data-backup-toggle aria-expanded="false" aria-controls="backupDetails" hidden>Review</button>
+        <button type="button" class="backup-toggle" data-map-toggle aria-expanded="false" aria-controls="storageMap" hidden>Storage map</button>
         <button type="button" class="secondary" data-backup-now hidden disabled>Back up now</button>
       </div>
     </div>
@@ -27,9 +28,10 @@ section.innerHTML = `
 pane.prepend(section);
 
 const find = selector => section.querySelector(selector);
+find('.backup-health-panel').append(storageMap);
+const mapToggle = find('[data-map-toggle]');
 const health = find('[data-backup-health]');
 const counts = find('[data-backup-counts]');
-const simulation = find('[data-backup-simulation]');
 const attention = find('[data-backup-attention]');
 const more = find('#backupDetails');
 const toggle = find('[data-backup-toggle]');
@@ -67,14 +69,17 @@ function fileCount(value, label, mode, { warning = false, total = 0 } = {}) {
 
 function render(localState, stats) {
   if (!localState.settings.hasToken) {
-    section.hidden = true;
+    section.hidden = mapToggle.hidden = true;
     runError.textContent = '';
     setDetailsOpen(false);
+    setMapOpen(false);
     window.dispatchEvent(new CustomEvent('mochimono:protection-summary', {detail:null}));
     window.dispatchEvent(new CustomEvent('mochimono:backup-state', {detail:model}));
     return;
   }
 
+  section.hidden = mapToggle.hidden = false;
+  updateStorageMap({model, localState, stats});
   const summary = model.summary;
   const folders = localState.settings.folders || [];
   const selected = folders.filter(folder => folder.protected !== false);
@@ -82,10 +87,14 @@ function render(localState, stats) {
   const statsByPath = new Map(stats.map(stat => [pathKey(stat.path), stat]));
   const unchecked = selected.filter(folder => {
     const stat = statsByPath.get(pathKey(folder.path));
-    return !stat?.available || !stat.lastSynced || stat.lastError || stat.pending;
+    const source = summary?.sources?.find(item => item.deviceName === localState.settings.device && pathKey(item.rootPath) === pathKey(folder.path));
+    return !stat?.available || !stat.lastSynced || stat.lastError || stat.pending || source?.publishing ||
+      (stat.files > 0 && (!source || summary.sourceRevision == null || summary.sourceRevision !== stat.sourceRevision));
   });
   for (const row of browserRoots) {
-    if (row.dataset.sourceChecked !== '1' || row.dataset.sourceHealth !== 'ok' || row.matches('.source-busy,.source-queued')) {
+    const source = summary?.sources?.find(item => item.importId && item.importId === Number(row.dataset.folderImportId));
+    if (row.dataset.sourceChecked !== '1' || row.dataset.sourceHealth !== 'ok' || row.matches('.source-busy,.source-queued') || source?.publishing ||
+        (Number(row.dataset.sourceFiles) > 0 && (!source || source.publishedAt < row.dataset.sourceSynced))) {
       unchecked.push({path:row.dataset.browserPath, browserId:row.dataset.browserFolder});
     }
   }
@@ -102,37 +111,37 @@ function render(localState, stats) {
   run.disabled = working || !hasWork;
   run.textContent = working ? 'Working…' : 'Back up now';
   if (!summary) {
-    unavailable();
+    unavailable(model.summaryError || localState.server?.error);
     window.dispatchEvent(new CustomEvent('mochimono:backup-state', {detail:model}));
     return;
   }
 
-  const total = Number(summary.files) || 0;
-  const met = Number(summary.protectedFiles) || 0;
-  const remaining = Math.max(0, total - met);
-  const oneCopy = Number(summary.levels?.disposable?.files) || 0;
-  const oneCopyMet = Number(summary.levels?.disposable?.protectedFiles) || 0;
-  const backedUp = Math.max(0, met - oneCopyMet);
-  const backupTotal = Math.max(0, total - oneCopy);
+  const sources = summary.sources || [];
+  const total = sources.reduce((sum, source) => sum + source.files, 0);
+  const met = sources.reduce((sum, source) => sum + source.protectedFiles, 0);
+  const remaining = total - met;
+  const oneCopy = sources.reduce((sum, source) => sum + source.oneCopyFiles, 0);
+  const oneCopyMet = sources.reduce((sum, source) => sum + (source.oneCopyProtectedFiles || 0), 0);
+  const backedUp = met - oneCopyMet;
+  const backupTotal = total - oneCopy;
   const keys = (model.locations || []).filter(location => location.encrypted && location.recoveryReady !== true);
   const paused = model.config.background === 'paused';
-  const needsAttention = remaining || keys.length || summary.unlinkedFiles;
+  const needsAttention = remaining || keys.length || summary.unlinkedFiles || summary.remoteOnlyNeedsProtection;
   const title = working ? job?.progress?.phase || 'Backing up…'
-    : needsAttention ? 'Backup needs attention'
     : unchecked.length ? 'Folder checks incomplete'
+    : needsAttention ? 'Backup needs attention'
     : paused && hasWork ? 'Automatic backup paused'
     : !total ? ''
     : oneCopy ? 'Backup goals met' : 'Backups up to date';
   const tone = working ? 'working' : needsAttention || unchecked.length || paused || oneCopy ? 'needs' : total ? 'good' : '';
   health.hidden = !title;
   update(health, title ? `<div class="backup-status-strip ${tone}"><strong>${esc(title)}</strong></div>` : '');
-  simulation.hidden = !summary.simulatedRemoteBackup;
-  counts.hidden = !total;
+  counts.hidden = !total || Boolean(unchecked.length);
   update(counts, [
     backupTotal
-      ? fileCount(backedUp, 'backed up', 'managed', { total:backupTotal })
+      ? (backedUp ? fileCount(backedUp, 'backed up', 'managed', { total:backupTotal }) : '')
       : fileCount(oneCopyMet, 'one-copy goals met', 'managed', { total:oneCopy }),
-    fileCount(remaining, remaining === 1 ? 'needs backup' : 'need backup', simulation.hidden ? 'needs-backup' : '', { warning:true }),
+    fileCount(remaining, remaining === 1 ? 'file needs backup' : 'files need backup', 'needs-backup', { warning:true }),
     backupTotal ? fileCount(oneCopyMet, 'one-copy goal met') : ''
   ].join(''));
 
@@ -143,13 +152,12 @@ function render(localState, stats) {
   }
   if (keys.length) rows.push(`<a href="#backupLocationsTitle">Save recovery ${keys.length === 1 ? 'key' : 'keys'}: ${keys.map(location => esc(location.name)).join(', ')} <span aria-hidden="true">↓</span></a>`);
   if (summary.unlinkedFiles) rows.push(`<button type="button" class="action-link" data-view="unlinked">Review ${number(summary.unlinkedFiles)} unlinked ${Number(summary.unlinkedFiles) === 1 ? 'file' : 'files'} <span aria-hidden="true">↗</span></button>`);
-  if (summary.remoteOnlyFiles) rows.push(`<button type="button" class="action-link" data-view="remote-only">${number(summary.remoteOnlyFiles)} stored without an active source <span aria-hidden="true">↗</span></button>`);
+  if (summary.remoteOnlyFiles) rows.push(`<button type="button" class="action-link" data-view="remote-only">${number(summary.remoteOnlyFiles)} stored without an active source${summary.remoteOnlyNeedsProtection ? ` · ${number(summary.remoteOnlyNeedsProtection)} need backup` : ''} <span aria-hidden="true">↗</span></button>`);
   if (summary.ignoredSourceFiles) rows.push(`<p>${number(summary.ignoredSourceFiles)} source files excluded (trashed or ignored)</p>`);
   if (paused && title !== 'Automatic backup paused') rows.push('<p>Automatic backup paused</p>');
   update(attention, rows.join(''));
   toggle.hidden = !rows.length;
   if (toggle.hidden) setDetailsOpen(false);
-  section.hidden = !title && simulation.hidden && run.hidden && toggle.hidden && !runError.textContent;
   window.dispatchEvent(new CustomEvent('mochimono:protection-summary', {detail:summary}));
   window.dispatchEvent(new CustomEvent('mochimono:backup-state', {detail:model}));
 }
@@ -157,7 +165,7 @@ function render(localState, stats) {
 function unavailable(message = '') {
   section.hidden = health.hidden = false;
   update(health, `<div class="backup-status-strip needs"><strong>Backup status unavailable</strong>${message ? `<p>${esc(message)}</p>` : ''}</div>`);
-  simulation.hidden = counts.hidden = toggle.hidden = true;
+  counts.hidden = toggle.hidden = true;
   setDetailsOpen(false);
   window.dispatchEvent(new CustomEvent('mochimono:protection-summary', {detail:null}));
 }
@@ -184,6 +192,17 @@ function setDetailsOpen(open) {
   toggle.setAttribute('aria-expanded', String(open));
 }
 toggle.onclick = () => setDetailsOpen(more.hidden);
+
+function setMapOpen(open, source) {
+  mapToggle.setAttribute('aria-expanded', String(open));
+  setStorageMapOpen(open, source);
+}
+mapToggle.onclick = () => setMapOpen(storageMap.hidden);
+
+pane.addEventListener('click', event => {
+  const link = event.target.closest('[data-open-folder-map]');
+  if (link) setMapOpen(true, link.closest('.folder-item').dataset);
+});
 
 section.addEventListener('click', event => {
   const mode = event.target.closest('[data-view]')?.dataset.view;

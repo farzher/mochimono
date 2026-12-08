@@ -1,3 +1,4 @@
+import { setFolderStatus } from './folder-status.js';
 
 const $ = selector => document.querySelector(selector);
 const $$ = selector => [...document.querySelectorAll(selector)];
@@ -141,7 +142,7 @@ function folderRow(folder) {
   return `<article class="storage-item folder-item" data-folder-path="${esc(folder.path)}" data-folder-import-id="${Number(folder.importId) || 0}" data-folder-protected="${folder.protected!==false?'1':'0'}" data-source-scope="${folder.scope==='media'?'media':'all'}">
     <a class="storage-folder-samples storage-source-link" href="#" tabindex="-1" aria-label="View ${esc(name)} in Library"></a>
     <div class="storage-copy">
-      <button type="button" class="source-path" data-open-source-folder title="Open in file manager" aria-label="Open ${esc(name)} in file manager">${parent ? `<span class="source-path-parent"><bdi dir="ltr">${esc(parent)}</bdi></span>` : ''}<span class="source-path-name" dir="auto">${esc(parent ? name : folder.path)}</span></button>
+      <button type="button" class="source-path" data-open-source-folder title="${esc(folder.path)}" aria-label="Open ${esc(name)} in file manager">${parent ? `<span class="source-path-parent"><bdi dir="ltr">${esc(parent)}</bdi></span>` : ''}<span class="source-path-name" dir="auto">${esc(parent ? name : folder.path)}</span></button>
       <div class="source-meta"><span class="source-stats" data-folder-stats></span><span class="source-scope">Media</span><button type="button" class="source-ignored" data-edit-ignored aria-haspopup="dialog" title="Edit ignored paths" hidden></button></div>
     </div>
     <div class="source-controls">
@@ -244,18 +245,15 @@ function renderItemProgress(row, job, container = row?.querySelector('[data-item
 
 function renderSourceStats(row, folder) {
   const stats = row.querySelector('[data-folder-stats]');
-  const count = folder.uniqueFiles;
+  const count = folder.files;
   stats.textContent = folder.lastIndexed || folder.lastSynced || count
-    ? `${count.toLocaleString()} ${count === 1 ? 'file' : 'files'} · ${bytes(folder.uniqueBytes)}` : '';
-  stats.title = folder.files > count ? `${folder.files.toLocaleString()} files on disk, including duplicates` : '';
+    ? `${count.toLocaleString()} ${count === 1 ? 'file' : 'files'} · ${bytes(folder.bytes)}` : '';
 }
 
 function sourceStatus(row, folder) {
   if (folder?.protected !== false) return;
-  const status = row.querySelector('[data-folder-status]');
   const issue = folder.available === false ? 'Source unavailable' : folder.lastError ? 'Scan incomplete' : '';
-  status.textContent = issue || 'No backup';
-  status.className = `item-state${issue ? ' warning' : ''}`;
+  setFolderStatus(row, issue || 'No backup', issue ? 'warning' : '');
   const detail = row.querySelector('[data-folder-coverage]');
   detail.textContent = issue ? 'No backup' : '';
   detail.hidden = !issue;
@@ -296,12 +294,45 @@ function renderFolderProtection(summary) {
     const detail=row.querySelector('[data-folder-coverage]');
     detail.hidden=true;
     detail.textContent='';
-    const status=row.querySelector('[data-folder-status]');
-    if(!status)continue;
-    status.className='item-state';
-    if(!source){
-      status.textContent=summary?'Preparing…':'Coverage unconfirmed';
-      status.classList.add(summary?'working':'warning');
+    const stats=folderStatsByPath.get(String(row.dataset.folderPath||'').replace(/[\\/]+$/,'').toLowerCase());
+    if (stats?.available === false) {
+      setFolderStatus(row, 'Source unavailable', 'warning');
+      continue;
+    }
+    if (stats?.waitingForIdle) {
+      setFolderStatus(row, 'Waiting for idle', 'working');
+      continue;
+    }
+    if (stats?.progress) {
+      const p = stats.progress;
+      setFolderStatus(row, p.phase || 'Starting…', 'working');
+      if (p.phase === 'Scanning' && p.scanned != null) detail.textContent = `${p.scanned.toLocaleString()} found`;
+      if (p.phase === 'Finalizing index' && p.total) detail.textContent = `${p.checked.toLocaleString()} / ${p.total.toLocaleString()} files`;
+      if (['Hashing', 'Uploading'].includes(p.phase) && p.totalBytes) detail.textContent = `${bytes(p.doneBytes)} / ${bytes(p.totalBytes)}`;
+      detail.hidden = !detail.textContent;
+      continue;
+    }
+    if (stats?.lastError) {
+      setFolderStatus(row, 'Scan incomplete', 'warning');
+      continue;
+    }
+    if (stats?.pending) {
+      setFolderStatus(row, 'Queued', 'working');
+      continue;
+    }
+    if (!summary) {
+      setFolderStatus(row, 'Backup status unavailable', 'warning');
+      continue;
+    }
+    if (summary.sourceError) {
+      setFolderStatus(row, 'Backup check incomplete', 'warning');
+      detail.textContent = summary.sourceError;
+      detail.hidden = false;
+      continue;
+    }
+    if (!source) {
+      const empty = stats?.lastSynced && stats.files === 0 && summary.sourceRevision === stats.sourceRevision;
+      setFolderStatus(row, empty ? 'No selected files' : 'No backup recorded', empty ? '' : 'warning');
       continue;
     }
     const files=Number(source.files)||0;
@@ -309,25 +340,19 @@ function renderFolderProtection(summary) {
     const preparing=Number(source.preparingFiles)||0;
     const needs=Number(source.needsProtection)||0;
     const remaining=Math.max(0,files-protectedFiles);
-    const stats=folderStatsByPath.get(String(row.dataset.folderPath||'').replace(/[\\/]+$/,'').toLowerCase());
-    const coverageStale = stats && files > stats.files;
-    if(!stats || stats.available===false || stats.lastError || !stats.lastSynced || stats.pending){
-      status.textContent=stats?.available===false?'Source unavailable':stats?.lastError?'Scan incomplete':'Checking contents';
-      status.classList.add('warning');
+    const coverageStale = source.publishing || (stats && (files > stats.files || summary.sourceRevision == null || summary.sourceRevision !== stats.sourceRevision));
+    if(!stats?.lastSynced){
+      setFolderStatus(row, 'Waiting for first backup', 'working');
     }else if(coverageStale){
-      status.textContent='Updating coverage…';
-      status.classList.add('working');
+      setFolderStatus(row, 'Backup records out of date', 'warning');
     }else if(!files){
-      status.textContent='No selected files';
+      setFolderStatus(row, 'No selected files');
     }else if(preparing||Number(source.pendingFiles)){
-      status.textContent='Waiting for backup';
-      status.classList.add('working');
+      setFolderStatus(row, 'Waiting for backup', 'working');
     }else if(needs||remaining){
-      status.textContent='Needs backup';
-      status.classList.add('warning');
+      setFolderStatus(row, 'Needs backup', 'warning', true);
     }else{
-      status.textContent=source.oneCopyFiles===files?'One-copy goal met':source.oneCopyFiles?'Backup goals met':'Backed up';
-      status.classList.add(source.oneCopyFiles ? 'warning' : 'good');
+      setFolderStatus(row, source.oneCopyFiles===files?'One-copy goal met':source.oneCopyFiles?'Backup goals met':'Backed up', source.oneCopyFiles ? 'warning' : 'good');
     }
     if (files && !coverageStale && stats?.available && stats.lastSynced && !stats.lastError && !stats.pending) {
       if (remaining) detail.textContent=`${protectedFiles.toLocaleString()} of ${files.toLocaleString()} meet goal`;
@@ -400,7 +425,6 @@ async function state() {
     const current = await req('/api/state');
     currentJob = current.job;
     defaultDevice = current.settings.device || defaultDevice;
-    $('#deviceLabel').textContent = defaultDevice;
     renderFolders(current.settings.folders || []);
     renderBackupProgress(current.job);
     backgroundActivity(current.job, current.previews);
@@ -707,6 +731,7 @@ window.addEventListener('mochimono:activity-model', event => {
       renderSourceStats(row, stats);
     }
   }
+  renderFolderProtection(protectionSummary);
 });
 
 document.addEventListener('visibilitychange', () => {

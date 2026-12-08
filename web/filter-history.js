@@ -4,18 +4,9 @@ const type = document.querySelector('#typeFilter');
 const sort = document.querySelector('#sort');
 const where = document.querySelector('#locationFilter');
 const protection = document.querySelector('#protectionFilter');
-const views = document.querySelector('#views');
-const CLIENT = document.documentElement.classList.contains('client-library');
 
 let restoring = false;
 let searchEditing = false;
-
-function currentViewFromUrl(url = new URL(location.href)) {
-  const explicit = String(url.searchParams.get('view') || '');
-  if (['grid', 'list', 'folders'].includes(explicit)) return explicit;
-  if (url.searchParams.has('tree')) return 'folders';
-  return 'grid';
-}
 
 function historySignature(url = new URL(location.href)) {
   const copy = new URL(url);
@@ -37,13 +28,8 @@ function targetUrl() {
   const protectionMode = String(protection?.value || '');
 
   if (query) url.searchParams.set('q', query); else url.searchParams.delete('q');
-  if (url.searchParams.has('source')) url.searchParams.delete('origin');
-  else if (origin) url.searchParams.set('origin', origin);
-  else url.searchParams.delete('origin');
-
-  // Media is the Grid's implicit default. Keep the canonical home URL clean;
-  // only serialize type when the user has selected a non-default type.
-  if (kind && !(!CLIENT && kind === 'media' && currentViewFromUrl(url) === 'grid')) url.searchParams.set('type', kind);
+  if (origin) url.searchParams.set('origin', origin); else url.searchParams.delete('origin');
+  if (kind) url.searchParams.set('type', kind);
   else url.searchParams.delete('type');
 
   if (order && order !== 'date-desc') url.searchParams.set('sort', order); else url.searchParams.delete('sort');
@@ -90,7 +76,7 @@ function dispatchIfChanged(control, value, typeName = 'change') {
 }
 
 function restoreSource(url = new URL(location.href)) {
-  if (!source || url.searchParams.has('source')) return;
+  if (!source) return;
   const wantedOrigin = url.searchParams.get('origin') || '';
   if (wantedOrigin && !source.querySelector(`option[value="${CSS.escape(wantedOrigin)}"]`)) return;
   const wasRestoring = restoring;
@@ -119,8 +105,7 @@ function restoreFilters(preserveInitialOwnedSort = false) {
     dispatchIfChanged(search, url.searchParams.get('q') || '', 'input');
     restoreSource(url);
 
-    const explicitType = url.searchParams.get('type');
-    const wantedType = explicitType == null && !CLIENT && currentViewFromUrl(url) === 'grid' ? 'media' : (explicitType || '');
+    const wantedType = url.searchParams.get('type') || '';
     const safeType = type?.querySelector(`option[value="${CSS.escape(wantedType)}"]`) ? wantedType : '';
     dispatchIfChanged(type, safeType);
 
@@ -150,7 +135,6 @@ window.addEventListener('popstate', () => {
   lastHistorySignature = nextSignature;
   queueMicrotask(() => restoreFilters(false));
 });
-views?.addEventListener('click', () => queueMicrotask(() => restoreFilters(false)));
 // Import/source option lists are rebuilt when catalog data changes. That DOM
 // mutation only needs to restore the source selection; restoring every control
 // here can silently replace a user-selected sort such as Similar or Visual.

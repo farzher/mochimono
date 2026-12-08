@@ -1,6 +1,12 @@
 import { registerHooks } from 'node:module';
 import { availableParallelism } from 'node:os';
 
+// The Windows tray owns this process through its private stdin pipe.
+if (process.env.MOCHIMONO_TRAY === '1') {
+  process.stdin.once('end', () => process.exit(0));
+  process.stdin.resume();
+}
+
 const cpus = Math.max(1, availableParallelism());
 process.env.MOCHIMONO_THUMBNAIL_WORKERS ||= String(Math.max(2, Math.min(8, Math.ceil(cpus / 2))));
 process.env.MOCHIMONO_THUMBNAIL_VIDEO_WORKERS ||= String(Math.max(1, Math.min(2, Math.ceil(cpus / 4))));
@@ -38,12 +44,11 @@ registerHooks({
 const { startProtectionAgent } = await import('./lib/protection-agent.js');
 await startProtectionAgent().catch(error => console.error('Protection agent failed', error));
 
-// Bring up backup/protection first. Library media services stay unloaded until
-// the Library is actually opened; experimental media routes stay lazy even then.
+// Bring up backup/protection first. Sync can start the thumbnail worker on
+// its own; other library media services stay lazy until the Library is opened.
 await import('./agent.js');
 try {
   await import('./lib/friend-storage.js');
-  await import('./lib/friend-auto.js');
 } catch (error) {
   console.error('Friend Drive failed to start', error);
 }

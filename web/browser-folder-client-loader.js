@@ -25,7 +25,7 @@ if (document.documentElement.classList.contains('client-library')) {
   }
 
   async function ingestParentCatalog() {
-    if (ingesting) return ingesting;
+    if (ingesting) { retryIngest(); return ingesting; }
     ingesting = (async () => {
       let files;
       try { files = await readParentCatalog(); }
@@ -35,6 +35,18 @@ if (document.documentElement.classList.contains('client-library')) {
       const library = await libraryApi();
       if (!library) { retryIngest(100); return null; }
       if (files.length) library.upsertMany(files);
+      // The cache can restore temporary browser IDs after their manifest rows
+      // have been replaced, so there may be no replacement event to replay.
+      const live = new Set(files.map(file => file.hash));
+      const stale = library.allHashes().filter(hash => {
+        if (live.has(hash)) return false;
+        const file = library.file(hash);
+        return file?.browserSourceId && file.serverStored === false && !file.localManaged && !file.cloudBacked;
+      });
+      if (stale.length) {
+        library.remove(stale);
+        void library.saveCache();
+      }
       dispatchEvent(new CustomEvent('mochimono:browser-catalog-ready', { detail:{ count:files.length } }));
       return files;
     })().finally(() => { ingesting = null; });
@@ -70,9 +82,7 @@ if (document.documentElement.classList.contains('client-library')) {
     if (event.data?.type === 'mochimono-browser-catalog-changed') void ingestParentCatalog();
   });
 
-  // A normal Cloud refresh replaces the Library catalog wholesale. Browser
-  // folders live in browser IndexedDB, so merge them back immediately after
-  // every replacement instead of waiting for the next folder sync event.
+  addEventListener('mochimono:catalog-cache-restored', () => retryIngest(0));
   addEventListener('mochimono:catalog-updated', () => retryIngest(0));
   addEventListener('mochimono:browser-folders-changed', () => retryIngest(0));
   addEventListener('mochimono:browser-folder-sync', event => {

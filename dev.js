@@ -7,7 +7,6 @@ const token = process.env.MOCHIMONO_TOKEN || 'dev';
 const serverUrl = 'http://127.0.0.1:8642';
 const devData = join(root, 'dev-data');
 const devConfigDir = join(root, 'dev-agent-data');
-const simulateRemoteBackup = process.argv.includes('--simulate-remote-backup');
 const children = [];
 
 function exitDescription(code, signal) {
@@ -49,13 +48,12 @@ console.log(`Library: ${serverUrl}  (token: ${token})`);
 console.log('Agent:   http://127.0.0.1:8643');
 console.log(`Cloud data: ${devData}`);
 console.log(`Agent data: ${devConfigDir}`);
-if (simulateRemoteBackup) console.log('Backup status: simulating a remote drive (no extra redundancy)');
 console.log('');
 
 run('server-entry.js', {
   MOCHIMONO_TOKEN: token,
   MOCHIMONO_DATA: devData,
-  MOCHIMONO_DEV_SIMULATE_REMOTE: simulateRemoteBackup ? '1' : '0',
+  MOCHIMONO_DEV_PREVIEW: '1',
   HOST: '0.0.0.0',
   PORT: '8642'
 });

@@ -1,79 +1,141 @@
-const CLIENT = document.documentElement.classList.contains('client-library');
-const sourceFilter = document.querySelector('#source');
-const locationFilter = document.querySelector('#locationFilter');
+import { cachedFolderContents, folderContents, sourceTreePath } from './exact-folder.js';
+import { openLocalFolder } from './open-local-folder.js';
+import { focusFolderLocation } from './folder-browser.js';
+
+const pathKey = path => path.replaceAll('\\', '/').replace(/\/+$/, '').toLowerCase();
+const parts = path => path.split('/').filter(part => part && part !== '.' && part !== '..');
 let activePath = '';
+let relativePath = '';
+let browserId = '';
+let sources = [];
+let listing = null;
 
-const scopebar = document.createElement('div');
-scopebar.id = 'sourceFolderScopebar';
-scopebar.className = 'source-folder-scopebar';
-scopebar.hidden = true;
-document.querySelector('#folderbar')?.after(scopebar);
-const style = document.createElement('style');
-style.textContent = `
-.source-folder-scopebar{display:flex;align-items:center;min-width:0;padding:10px 2px 2px}
-.source-folder-scopebar[hidden]{display:none!important}
-.scope-breadcrumbs{display:flex;align-items:center;gap:5px;min-width:0;max-width:100%;white-space:nowrap}
-.scope-breadcrumbs button{flex:none;padding:5px 7px;border-radius:7px;background:transparent;color:#bbb1ae;font-size:12px}
-.scope-breadcrumbs button:hover{background:#211e22;color:#fff}
-.scope-separator{color:#676061;font-size:12px}
-.scope-breadcrumbs strong{min-width:0;overflow:hidden;text-overflow:ellipsis;color:#ddd4d0;font-size:12px;font-weight:650}
-.scope-breadcrumbs .scope-clear{width:27px;height:27px;padding:0;color:#817978;font-size:17px}
-`;
-document.head.append(style);
-const urlPath = () => new URL(location.href).searchParams.get('folder') || '';
-const escapeHtml = value => String(value || '').replace(/[&<>"']/g, char => ({ '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;' }[char]));
+const currentSource = () => sources.find(source => pathKey(source.root) === pathKey(activePath));
 
-function render() {
-  scopebar.hidden = !activePath;
-  scopebar.innerHTML = activePath ? `<div class="scope-breadcrumbs"><button data-source-folder-home>All files</button><span class="scope-separator">›</span><strong title="${escapeHtml(activePath)}">${escapeHtml(activePath)}</strong><button class="scope-clear" data-source-folder-clear aria-label="Clear folder filter">×</button></div>` : '';
+function ignore(relative) {
+  const source = currentSource();
+  return source ? () => ({ ...source, path:relative }) : null;
 }
 
-function writeUrl(path, mode = 'replace') {
+function trail() {
+  const segments = parts(relativePath);
+  const names = [activePath.split(/[\\/]/).filter(Boolean).at(-1) || activePath, ...segments];
+  const local = !browserId && currentSource();
+  return names.map((name, depth) => {
+    const relative = segments.slice(0, depth).join('/');
+    const target = relative ? `${activePath.replace(/[\\/]+$/, '')}${activePath.includes('\\') ? '\\' : '/'}${relative}` : activePath;
+    const earlier = depth < segments.length;
+    return { name, title:!earlier && local ? `Open in Explorer: ${target}` : target,
+      ignore:ignore(relative), open:earlier ? () => navigate(relative) : local ? () => void openLocalFolder(target) : null };
+  });
+}
+
+function commit(path = activePath, mode = 'push') {
   const url = new URL(location.href);
-  if (path) { url.searchParams.set('folder', path); url.searchParams.delete('origin'); }
-  else url.searchParams.delete('folder');
+  url.searchParams.set('folder', path);
+  url.searchParams.delete('source');
+  if (relativePath) url.searchParams.set('path', relativePath);
+  else url.searchParams.delete('path');
   if (url.href !== location.href) history[mode === 'push' ? 'pushState' : 'replaceState'](history.state, '', url);
+  dispatchEvent(new CustomEvent('mochimono:filters-changed'));
 }
 
-async function apply(path, { reset = false, scope, browserId } = {}) {
-  const library = window.mochimonoLibrary;
-  if (!library) throw new Error('Library is opening');
+function loadListing() {
+  if (!activePath || listing) return listing;
+  const kind = browserId ? 'browser' : 'local';
+  const root = sourceTreePath(activePath, kind);
+  const path = [root, relativePath].filter(Boolean).join('/');
+  listing = { kind, root, path, browserId };
+  listing.data = cachedFolderContents(listing);
+  if (!listing.data) fetchListing(listing);
+  return listing;
+}
+
+function fetchListing(entry) {
+  entry.controller?.abort();
+  const controller = entry.controller = new AbortController();
+  const isCurrent = () => entry === listing && entry.controller === controller;
+  if (entry.error && !entry.data && relativePath) window.mochimonoLibrary.setSourcePath(activePath, { folderStatus:'loading' });
+  entry.error = false;
+  void folderContents(entry, { signal:controller.signal }).then(data => {
+    if (!isCurrent()) return;
+    if (data.configured === false) throw new Error('Folder unavailable');
+    entry.data = data;
+    if (relativePath) window.mochimonoLibrary.setSourcePath(activePath, { folderHashes:new Set(data.files.map(file => file.hash)) });
+  }).catch(() => {
+    if (!isCurrent()) return;
+    entry.error = true;
+    if (relativePath && !entry.data) window.mochimonoLibrary.setSourcePath(activePath, { folderStatus:'error' });
+  }).finally(() => {
+    if (!isCurrent()) return;
+    entry.controller = null;
+    dispatchEvent(new CustomEvent('mochimono:source-folder-listing'));
+  });
+}
+
+function invalidateListing() {
+  listing?.controller?.abort();
+  listing = null;
+}
+
+function apply(path, { reset = false, scope, browserId:id, relative = '' } = {}) {
   if (reset) window.mochimonoHome?.('replace');
-  activePath = String(path || '').trim();
-  // Root-path metadata already accompanies every local/browser file. Switching
-  // sources must not enumerate hundreds of thousands of hashes over HTTP first.
-  library.setSourcePath(activePath, { scope, browserId });
-  render();
+  path = String(path || '').trim();
+  relative = path ? parts(relative).join('/') : '';
+  id ||= sources.find(source => pathKey(source.root) === pathKey(path))?.browserId || '';
+  if (activePath === path && relativePath === relative && browserId === id && !scope) return { path:activePath };
+  invalidateListing();
+  activePath = path;
+  relativePath = relative;
+  browserId = id;
+  const data = relative ? loadListing()?.data : null;
+  window.mochimonoLibrary.setSourcePath(path, { scope, browserId,
+    folderHashes:data ? new Set(data.files.map(file => file.hash)) : null,
+    folderStatus:relative && !data ? 'loading' : ''
+  });
   dispatchEvent(new CustomEvent('mochimono:filters-changed'));
   return { path:activePath };
 }
 
-function commit(path, mode = 'replace') {
-  writeUrl(path, mode);
-  dispatchEvent(new CustomEvent('mochimono:filters-changed'));
-}
-
-async function open(path, mode = 'push', options = {}) {
-  const result = await apply(path, { ...options, reset:true });
-  commit(result.path, mode);
+function open(path, options) {
+  apply(path, options);
+  commit();
   scrollTo({ top:0, left:0, behavior:'auto' });
-  return result;
 }
 
-function clear({ updateUrl = true } = {}) {
-  activePath = '';
-  if (updateUrl) writeUrl('', 'replace');
+function navigate(relative) {
+  open(activePath, { relative, browserId });
+  requestAnimationFrame(focusFolderLocation);
+}
+
+function clear() {
+  invalidateListing();
+  activePath = relativePath = browserId = '';
   window.mochimonoLibrary?.setSourcePath('');
-  render();
 }
 
-scopebar.onclick = event => {
-  if (event.target.closest('[data-source-folder-home],[data-source-folder-clear]')) window.mochimonoHome?.('push');
-};
-for (const control of [sourceFilter, locationFilter]) control?.addEventListener('change', event => {
-  if (event.isTrusted && activePath) clear();
+function restore() {
+  if (!window.mochimonoLibrary) return;
+  const query = new URL(location.href).searchParams;
+  const path = query.get('folder') || '';
+  apply(path, { relative:path ? query.get('path') || '' : '', browserId:path === activePath ? browserId : '' });
+}
+
+window.addEventListener('mochimono:browse-sources', event => {
+  sources = event.detail;
+  const source = currentSource();
+  const id = source?.browserId || '';
+  if (source && id !== browserId) apply(activePath, { browserId:id, relative:relativePath });
 });
-window.addEventListener('popstate', () => { if (window.mochimonoLibrary) void apply(urlPath()); });
-window.mochimonoSourceFolder = { apply, commit, open, clear, current:() => activePath || urlPath() };
-if (CLIENT && urlPath()) queueMicrotask(() => { if (window.mochimonoLibrary) void apply(urlPath()); });
-window.addEventListener('mochimono:library-ready', () => { if (urlPath()) void apply(urlPath()); }, { once:true });
+function reloadListing() {
+  if (!listing) return;
+  fetchListing(listing);
+  if (!listing.data) dispatchEvent(new CustomEvent('mochimono:source-folder-listing'));
+}
+window.addEventListener('mochimono:local-catalog-ready', () => { if (!browserId) reloadListing(); });
+window.addEventListener('mochimono:browser-folders-changed', () => { if (browserId) reloadListing(); });
+window.addEventListener('mochimono:sources-changed', reloadListing);
+window.addEventListener('popstate', () => queueMicrotask(restore));
+window.addEventListener('mochimono:library-ready', restore, { once:true });
+window.mochimonoSourceFolder = { apply, commit, open, clear, navigate, listing:loadListing, reloadListing, current:() => activePath, trail, ignore };
+restore();

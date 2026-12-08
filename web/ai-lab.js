@@ -6,7 +6,7 @@ const viewer = document.querySelector('#viewer');
 const viewerOpen = document.querySelector('#viewer-open');
 const viewerName = document.querySelector('#viewer-name');
 const viewerMenu = document.querySelector('#viewer-menu > div');
-const viewerInfoButton = viewerMenu?.querySelector('#viewer-info-button');
+const viewerTrashButton = viewerMenu?.querySelector('#delete');
 
 if (commandbar && files) {
   const style = document.createElement('style');
@@ -49,7 +49,7 @@ if (commandbar && files) {
   viewerAi.className = 'viewer-menu-action';
   viewerAi.textContent = 'AI tools';
   viewerAi.title = 'Open AI Lab for this file';
-  if (viewerMenu) viewerMenu.insertBefore(viewerAi, viewerInfoButton || viewerMenu.firstChild);
+  viewerTrashButton?.before(viewerAi);
 
   const dialog = document.createElement('dialog');
   dialog.className = 'ai-lab-dialog';

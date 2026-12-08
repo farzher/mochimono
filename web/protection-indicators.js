@@ -7,8 +7,8 @@ let fullPending = false;
 function decorateItem(item) {
   const hash = item.dataset.hash;
   if (!hash) return;
-  item.querySelector(':scope > .protection-badge')?.remove();
-  item.classList.remove('protection-decorated');
+  const status = item.querySelector(':scope > .file-row-status') || item;
+  status.querySelector(':scope > .protection-badge')?.remove();
   const needsRepair = damaged.has(hash);
   if (item.matches('.stable-grid-row > .media-card')) {
     item.setAttribute('aria-label', [item.dataset.filename, needsRepair && 'Mochimono copy damaged'].filter(Boolean).join(' · '));
@@ -21,8 +21,7 @@ function decorateItem(item) {
   badge.className = 'protection-badge danger';
   badge.textContent = 'Repair needed';
   badge.setAttribute('aria-hidden', 'true');
-  item.append(badge);
-  if (item.classList.contains('file-row')) item.classList.add('protection-decorated');
+  status.append(badge);
 }
 
 function decorate() {

@@ -24,7 +24,8 @@ if (files) {
   function decorate() {
     for (const item of files.querySelectorAll('[data-hash]')) {
       const exists = known.get(item.dataset.hash) === true;
-      let badge = item.querySelector(':scope > .compact-rendition-badge');
+      const status = item.querySelector(':scope > .file-row-status') || item;
+      let badge = status.querySelector(':scope > .compact-rendition-badge');
       if (!exists) {
         badge?.remove();
         continue;
@@ -34,7 +35,7 @@ if (files) {
         badge.className = 'compact-rendition-badge';
         badge.textContent = 'S';
         badge.title = 'Squished version available';
-        item.append(badge);
+        status.append(badge);
       }
     }
   }
@@ -60,6 +61,7 @@ if (files) {
   }
 
   window.addEventListener('mochimono:grid-model', () => schedule(false));
+  window.addEventListener('mochimono:browse-results', () => schedule(false));
   window.addEventListener('mochimono:catalog-updated', () => schedule(false));
   window.addEventListener('mochimono:work-changed', () => { known.clear(); schedule(true); });
   window.addEventListener('scroll', () => schedule(false), { passive:true });

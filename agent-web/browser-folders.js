@@ -1,4 +1,5 @@
 import './storage-source-controls.js';
+import { browserFolderProgress } from './folder-status.js';
 
 const folders = document.querySelector('#folders');
 const frame = document.querySelector('#filesFrame');
@@ -90,11 +91,11 @@ if (folders) {
     const live=liveSyncs.get(String(source.id));
     const busy=live?.state==='running';
     const queued=live?.state==='queued';
-    return `<article class="storage-item folder-item browser-folder-item${busy?' source-busy':''}${queued?' source-queued':''}" data-browser-folder="${esc(source.id)}" data-browser-path="${esc(source.rootPath||source.name)}" data-folder-import-id="${Number(source.importId)||0}" data-source-cloud="${source.cloud?'1':'0'}" data-source-scope="${esc(source.scope)}" data-source-health="${health}" data-source-checked="${source.lastSynced?'1':'0'}">
+    return `<article class="storage-item folder-item browser-folder-item${busy?' source-busy':''}${queued?' source-queued':''}" data-browser-folder="${esc(source.id)}" data-browser-path="${esc(source.rootPath||source.name)}" data-folder-import-id="${Number(source.importId)||0}" data-source-cloud="${source.cloud?'1':'0'}" data-protection-level="${esc(source.protectionLevel)}" data-source-scope="${esc(source.scope)}" data-source-health="${health}" data-source-error="${esc(source.lastError)}" data-preview-error="${esc(source.previewError)}" data-source-checked="${source.lastSynced?'1':'0'}" data-source-synced="${esc(source.lastSynced)}" data-source-files="${hasStats ? detail.files : ''}" data-source-bytes="${hasStats ? Number(detail.bytes)||0 : ''}" data-ignored-paths="${esc(JSON.stringify(source.ignored || []))}">
       <a class="storage-folder-samples storage-source-link" href="#" tabindex="-1" aria-label="View ${esc(source.name)} in Library">${previews}</a>
       <div class="storage-copy">
-        <a class="source-path storage-source-link" href="#"><span class="source-path-parent">Browser</span><span class="source-path-name" dir="auto">${esc(source.name)}</span></a>
-        <div class="source-meta"><span class="source-stats">${esc(meta)}</span><span class="source-scope">Media</span>${ignored ? `<button type="button" class="source-ignored" data-edit-ignored aria-haspopup="dialog" title="Edit ignored paths">${ignored.toLocaleString()} ignored</button>` : ''}</div>
+        <a class="source-path storage-source-link" href="#"><span class="source-path-parent">Browser /</span><span class="source-path-name" dir="auto">${esc(source.name)}</span></a>
+        <div class="source-meta"><span class="source-stats">${esc(meta)}</span><span class="source-scope">${source.scope === 'all' ? 'All files' : 'Media'}</span>${ignored ? `<button type="button" class="source-ignored" data-edit-ignored aria-haspopup="dialog" title="Edit ignored paths">${ignored.toLocaleString()} ignored</button>` : ''}</div>
       </div>
       <div class="source-controls">
         <div><span class="item-state" data-folder-status>Checking…</span><span class="source-coverage" data-folder-coverage hidden></span></div>
@@ -105,7 +106,7 @@ if (folders) {
 
   function sourceKey(source) {
     const detail=detailCache.get(String(source.id));
-    return [source.id,source.name,source.rootPath,source.importId,source.scope,Boolean(source.cloud),source.lastError||'',source.lastSynced||'',source.ignored?.length||0,detail?.permission||'',detail?.files??null,detail?.bytes??null,detail?.previews?.map(file=>file.hash),liveSyncs.has(String(source.id))];
+    return [source.id,source.name,source.rootPath,source.importId,source.scope,source.protectionLevel,Boolean(source.cloud),source.lastError||'',source.previewError||'',source.lastSynced||'',source.ignored?.length||0,detail?.permission||'',detail?.files??null,detail?.bytes??null,detail?.previews?.map(file=>file.hash),liveSyncs.has(String(source.id))];
   }
 
   function render(sources) {
@@ -118,6 +119,7 @@ if (folders) {
     if(sources.length){
       document.querySelector('#showFolderAdd').insertAdjacentHTML('beforebegin', sources.map(card).join(''));
     }
+    for (const [id, detail] of liveSyncs) updateLiveRow(id, detail);
     requestAnimationFrame(()=>{writingRows=false;});
     window.mochimonoSourceControls?.refresh?.();
   }
@@ -162,8 +164,8 @@ if (folders) {
     clearTimeout(refreshTimer);refreshTimer=setTimeout(()=>refresh(enrich),Math.max(0,delay));
   }
 
-  async function setCloud(id,enabled) {
-    const api=await ensureApi();await api.setCloud(id,enabled);schedule(0,false);if(enabled)api.sync(id,{userGesture:true,forceUpload:true}).catch(()=>{});
+  async function setCloud(id,enabled,level) {
+    const api=await ensureApi();await api.setCloud(id,enabled,level);schedule(0,false);
   }
   async function setScope(id,scope) {
     const api=await ensureApi();await api.setScope(id,scope);schedule(0,false);api.sync(id,{userGesture:true}).catch(()=>{});
@@ -177,6 +179,10 @@ if (folders) {
     const queued=detail.state==='queued';
     row.classList.toggle('source-busy',running);
     row.classList.toggle('source-queued',queued);
+    const progress = running || queued ? browserFolderProgress(detail) : null;
+    row.dataset.sourceProgress = progress?.label || '';
+    row.dataset.sourceProgressDetail = progress?.detail || '';
+    window.mochimonoSourceControls?.refresh?.(row);
   }
 
   function onSync(event) {

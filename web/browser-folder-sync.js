@@ -1,4 +1,5 @@
 import { localDisplayDate, timelineFields } from './local-date.js';
+import { folderFingerprint } from './folder-fingerprint.js';
 
 const DB_NAME = 'mochimono-browser-folders';
 const DB_VERSION = 1;
@@ -13,6 +14,7 @@ const MEDIA_EXTENSIONS = new Set([
 let activeSync = null;
 const pendingSyncs = new Set();
 const pendingOptions = new Map();
+const linkingSources = new Set();
 let activeController = null;
 let manualUpload = false;
 window.addEventListener('mochimono:backup-mode-changed',event=>{
@@ -237,7 +239,7 @@ function emitSync(detail) {
 
 function queueSourceSync(id,name='',options={}) {
   id=String(id||'');
-  if(!id)return;
+  if(!id || linkingSources.has(id))return;
   pendingOptions.set(id,{...pendingOptions.get(id),...options});
   if(pendingSyncs.has(id))return;
   pendingSyncs.add(id);
@@ -278,6 +280,56 @@ function queueSourcePreviews(rows) {
   previewQueuePromise.then(module=>{
     for(const record of records)module.queueBrowserThumbnail(record);
   }).catch(()=>{ previewQueuePromise=null; });
+}
+
+async function saveCloudPreviews(files, signal, progress) {
+  const byHash = new Map(files.filter(({ row }) => row.cloudSynced && mediaFile(null, row.path))
+    .map(entry => [entry.row.hash, entry]));
+  const hashes = [...byHash.keys()];
+  if (!hashes.length) return '';
+  const { uploadBrowserPreview } = await import('./browser-thumbnail-fallback.js');
+  let checked = 0;
+  let failed = 0;
+  let firstError = '';
+  const report = () => progress(checked, hashes.length);
+  report();
+  for (let offset = 0; offset < hashes.length; offset += 64) {
+    const batch = hashes.slice(offset, offset + 64);
+    const { thumbnails = [], missing = [] } = await request('/api/thumbs/check?cloud=1', {
+      method:'POST', headers:{ 'content-type':'application/json' }, signal,
+      body:JSON.stringify({ hashes:batch })
+    });
+    const notFound = batch.length - thumbnails.length - missing.length;
+    if (notFound > 0) {
+      failed += notFound;
+      firstError ||= 'Original not found on the server';
+    }
+    checked += batch.length - missing.length;
+    report();
+    let cursor = 0;
+    await Promise.all(Array.from({ length:Math.min(4, missing.length) }, async () => {
+      while (cursor < missing.length) {
+        signal.throwIfAborted();
+        const { hash } = missing[cursor++];
+        const entry = byHash.get(hash);
+        if (!entry) continue;
+        const { handle, row } = entry;
+        try {
+          const file = await handle.getFile();
+          if (file.size !== row.size || file.lastModified !== row.lastModified) throw new Error('Original changed');
+          const mime = mimeFor(file, row.path);
+          await uploadBrowserPreview({ hash, mime, filename:file.name, kind:mime.startsWith('video/') ? 'video' : 'image' }, file, signal);
+        } catch (error) {
+          signal.throwIfAborted();
+          failed++;
+          firstError ||= error.message;
+        }
+        checked++;
+        report();
+      }
+    }));
+  }
+  return failed ? `${failed.toLocaleString()} missing ${failed === 1 ? 'preview' : 'previews'}: ${firstError}` : '';
 }
 
 const isIgnoredPath = (path, rules = []) => rules.some(rule => !rule || path === rule || path.startsWith(`${rule}/`));
@@ -388,11 +440,13 @@ async function syncSource(id, { userGesture = false, forceUpload = false } = {})
   if (!source) throw new Error('Browser folder not found');
   if (activeSync) throw new Error(activeSync===source.id?'This folder is already indexing':'Another browser folder is indexing');
   if (await permission(source.handle, userGesture) !== 'granted') {
-    source.lastError = 'Permission required';
+    source.lastError = 'Folder permission required';
     await saveSource(source);
-    throw new Error('Folder permission required');
+    emitSync({ id:source.id, name:source.name, state:'error', error:source.lastError });
+    throw new Error(source.lastError);
   }
 
+  if (linkingSources.has(source.id)) throw new Error('This folder is being matched.');
   activeSync = source.id;
   activeController=new AbortController();
   const signal=activeController.signal;
@@ -407,8 +461,8 @@ async function syncSource(id, { userGesture = false, forceUpload = false } = {})
   };
   progress({},true);
   try {
-    const mode=source.cloud&&!forceUpload ? await request('/api/client/protection/settings').catch(()=>null) : null;
-    const upload=source.cloud&&(forceUpload||(mode&&mode.background!=='paused'));
+    const mode=source.cloud&&!forceUpload ? await request('/api/client/protection/settings') : null;
+    const upload=source.cloud&&(forceUpload||mode.background!=='paused');
     const previous = await manifestFor(source.id);
     const next = [];
     const uploads = [];
@@ -423,7 +477,7 @@ async function syncSource(id, { userGesture = false, forceUpload = false } = {})
       batch = [];
       await saveManifestBatch(source.id, rows);
       await publishSource(source, rows);
-      queueSourcePreviews(rows);
+      if (!upload) queueSourcePreviews(rows);
       await yieldUi();
     };
 
@@ -455,18 +509,26 @@ async function syncSource(id, { userGesture = false, forceUpload = false } = {})
     await flush();
     await replaceManifest(source.id, next);
     let finished = { removed:0 };
+    let previewError = source.previewError || '';
 
     if (upload) {
       signal.throwIfAborted();
+      progress({ phase:'checking-backup', scanned }, true);
       const started = await request('/api/client/import/start', {
         method:'POST', headers:{ 'content-type':'application/json' },
         body:JSON.stringify({ label:source.name, importId:source.importId || 0,
           rootPath:source.rootPath || source.name, scope:source.scope, browser:true, cloud:true })
       });
+      if (Number(started.importId) !== Number(source.importId)) {
+        const linked = next.filter(row => row.cloudSynced);
+        for (const row of linked) row.cloudSynced = false;
+        if (linked.length) await saveManifestBatch(source.id, linked);
+      }
       source.importId = Number(started.importId);
       const currentSource = await sourceById(source.id);
       if (!currentSource) throw new Error('Folder removed');
       currentSource.importId = source.importId;
+      if (currentSource.protectionLevel) await saveProtectionGoal(currentSource);
       await saveSource(currentSource);
       // Every path was discovered successfully before any remote pruning can run.
       for (let offset = 0; offset < next.length; offset += 1000) {
@@ -475,14 +537,43 @@ async function syncSource(id, { userGesture = false, forceUpload = false } = {})
           body:JSON.stringify({ paths:next.slice(offset, offset + 1000).map(row => row.path) })
         });
       }
-      const known = uploads.filter(item => item.row.cloudSynced);
-      const missing = new Set();
-      for (let offset = 0; offset < known.length; offset += 1000) {
+      const knownHashes = [...new Set(uploads.filter(({ row }) => (row.contentHashReady || row.cloudSynced) && /^[a-f0-9]{64}$/.test(row.hash)).map(({ row }) => row.hash))];
+      const present = new Set();
+      const ignored = new Set();
+      for (let offset = 0; offset < knownHashes.length; offset += 1000) {
         const checked = await request('/api/objects/check', { method:'POST', headers:{ 'content-type':'application/json' },
-          body:JSON.stringify({ hashes:known.slice(offset, offset + 1000).map(item => item.row.hash) }) });
-        for (const hash of checked.missing || []) missing.add(hash);
+          body:JSON.stringify({ hashes:knownHashes.slice(offset, offset + 1000) }) });
+        for (const hash of checked.known || []) present.add(hash);
+        for (const hash of checked.ignored || []) ignored.add(hash);
       }
-      const pendingUploads = uploads.filter(item => !item.row.cloudSynced || missing.has(item.row.hash));
+      const ignoredRows = [];
+      const linkRows = [];
+      const pendingUploads = uploads.filter(({ row }) => {
+        if (ignored.has(row.hash)) {
+          if (row.cloudSynced) {
+            row.cloudSynced = false;
+            ignoredRows.push(row);
+          }
+          return false;
+        }
+        if (!present.has(row.hash)) return true;
+        if (!row.cloudSynced) linkRows.push(row);
+        return false;
+      });
+      if (ignoredRows.length) await saveManifestBatch(source.id, ignoredRows);
+      if (linkRows.length) progress({ phase:'linking-backup', scanned }, true);
+      for (let offset = 0; offset < linkRows.length; offset += 1000) {
+        const rows = linkRows.slice(offset, offset + 1000);
+        await request('/api/sources', {
+          method:'POST', headers:{ 'content-type':'application/json' }, signal,
+          body:JSON.stringify({ importId:source.importId, sources:rows.map(row => ({
+            hash:row.hash, path:row.path, filename:row.path.split('/').at(-1),
+            mtime:new Date(row.lastModified).toISOString()
+          })) })
+        });
+        for (const row of rows) row.cloudSynced = true;
+        await saveManifestBatch(source.id, rows);
+      }
       let cursor = 0;
       let uploadError = null;
       await Promise.all(Array.from({ length:Math.min(1, pendingUploads.length) }, async () => {
@@ -497,25 +588,34 @@ async function syncSource(id, { userGesture = false, forceUpload = false } = {})
             if (!await sourceById(source.id)) throw new Error('Folder removed');
             const file = await handle.getFile();
             if (file.size !== row.size || file.lastModified !== row.lastModified) throw new Error(`File changed: ${row.path}`);
+            progress({ phase:'uploading', scanned, transferred, total:pendingUploads.length, current:row.path }, transferred === 0);
             const params = new URLSearchParams({ session:started.session, path:row.path,
               mtime:new Date(file.lastModified || Date.now()).toISOString() });
             const data = await request(`/api/client/import/file?${params}`, {
               method:'PUT', headers:{ 'x-mochimono-file-mime':row.mime }, body:file, signal
             });
-            row.replacesHash = row.hash;
+            if (row.hash !== data.hash) row.replacesHash = row.hash;
             row.hash = data.hash;
             row.contentHashReady = true;
             row.cloudSynced = data.ignored !== true;
             await saveManifestBatch(source.id, [row]);
             await publishSource(source, [row]);
-            queueSourcePreviews([row]);
             transferred++;
-            progress({ phase:'uploading', scanned, transferred, skipped, current:row.path });
+            progress({ phase:'uploading', scanned, transferred, total:pendingUploads.length, current:row.path });
           } catch (error) { uploadError ||= error; }
         }
       }));
       if (uploadError) throw uploadError;
+      progress({ phase:'saving-backup', scanned, transferred }, true);
       finished = await request(`/api/client/import/finish?session=${encodeURIComponent(started.session)}`, { method:'POST' });
+      try {
+        previewError = await saveCloudPreviews(uploads, signal, (checked, total) => {
+          progress({ phase:'saving-previews', scanned, transferred:checked, total }, checked === 0);
+        });
+      } catch (error) {
+        signal.throwIfAborted();
+        previewError = `Could not save previews: ${error.message}`;
+      }
     }
     const latest=await sourceById(source.id);
     if(!latest){
@@ -526,6 +626,7 @@ async function syncSource(id, { userGesture = false, forceUpload = false } = {})
     latest.importId=source.importId;
     latest.lastSynced=new Date().toISOString();
     latest.lastError='';
+    latest.previewError=latest.cloud ? previewError : '';
     await saveSource(latest);
     await publishSource(latest,next);
     if(source.cloud){
@@ -578,13 +679,21 @@ async function setScope(id, scope) {
   return source;
 }
 
-async function setCloud(id, enabled) {
+async function saveProtectionGoal(source) {
+  await request(`/api/protection/rules/import/${source.importId}`,{
+    method:'POST', headers:{'content-type':'application/json'}, body:JSON.stringify({level:source.protectionLevel})
+  });
+}
+
+async function setCloud(id, enabled, level) {
   const source = await sourceById(id);
   if (!source) throw new Error('Browser folder not found');
   source.cloud = enabled === true;
+  if (source.cloud && ['normal','important'].includes(level)) source.protectionLevel = level;
   await saveSource(source);
   await publishSource(source);
-  await publishProtectionIntents();
+  if (source.cloud) queueSourceSync(id, source.name, { userGesture:true, forceUpload:true });
+  else await publishProtectionIntents();
   return source;
 }
 
@@ -603,9 +712,48 @@ async function updateIgnored(id, path, exclude) {
   return source.ignored;
 }
 
+async function* browserFolderEntries(directory, prefix = '') {
+  for await (const [name, entry] of directory.entries()) {
+    const path = prefix ? `${prefix}/${name}` : name;
+    if (entry.kind === 'directory') {
+      yield { path };
+      yield* browserFolderEntries(entry, path);
+    } else {
+      yield { path, file:await entry.getFile() };
+    }
+  }
+}
+
+async function linkNativeFolder(id, path) {
+  const source = await sourceById(id);
+  if (!source) throw new Error('Browser folder not found.');
+  if (source.cloud) throw new Error('Folders with active backup can’t be switched.');
+  if (source.ignored?.length) throw new Error('This folder has browser-only ignored paths. Add the local folder separately to keep those settings.');
+  if (await permission(source.handle) !== 'granted') throw new Error('Allow folder access before switching.');
+  if (activeSync === id || pendingSyncs.has(id)) throw new Error('Wait for this folder to finish indexing.');
+  if (linkingSources.has(id)) throw new Error('This folder is already being matched.');
+  linkingSources.add(id);
+  try {
+    const fingerprint = await folderFingerprint(browserFolderEntries(source.handle));
+    await request('/api/browse-folders/link-browser', {
+      method:'POST', headers:{ 'content-type':'application/json' },
+      body:JSON.stringify({ path, fingerprint, scope:source.scope })
+    });
+    const latest = await sourceById(id);
+    if (!latest || latest.cloud || latest.ignored?.length || latest.scope !== source.scope) {
+      throw new Error('Browser folder settings changed. The local folder was added without replacing it.');
+    }
+    await removeSource(id);
+  } finally {
+    linkingSources.delete(id);
+  }
+}
+
 async function removeSource(id) {
   const source = await sourceById(id);
   if (!source) return false;
+  if (activeSync === id) throw new Error('Wait for this folder to finish indexing.');
+  if (source.cloud && source.importId) await request(`/api/protection/imports/${source.importId}/keep`,{method:'POST'});
   pendingSyncs.delete(String(id));
   for (const [hash, entries] of fileLocations) {
     const remaining = entries.filter(entry => entry.source.id !== id);
@@ -835,7 +983,20 @@ installViewerBridge();
 window.mochimonoBrowserFolders = {
   addBrowseHandles,
   list:describeSources,
-  names:async ()=> (await sourceList()).map(source=>({id:source.id,name:source.name,rootPath:source.rootPath,importId:source.importId,scope:source.scope === 'all' ? 'all' : 'media'})),
+  async names() {
+    const sources = await sourceList();
+    if (!sources.length) return [];
+    const db = await openDb();
+    try {
+      const store = db.transaction(FILES, 'readonly').objectStore(FILES);
+      return await Promise.all(sources.map(source => new Promise((resolve, reject) => {
+        const prefix = `${source.id}\u0000`;
+        const request = store.count(IDBKeyRange.bound(prefix, `${prefix}\uffff`));
+        request.onsuccess = () => resolve({ id:source.id, name:source.name, rootPath:source.rootPath, importId:source.importId, scope:source.scope, files:request.result });
+        request.onerror = () => reject(request.error);
+      })));
+    } finally { db.close(); }
+  },
   sync:async (id,options={})=>{
     if(activeSync){queueSourceSync(id,'',options);return {queued:true};}
     return syncSource(id,options);
@@ -853,6 +1014,7 @@ window.mochimonoBrowserFolders = {
     rootPath:source.rootPath || source.name, path:row.path, id:source.id
   })),
   remove:removeSource,
+  linkNativeFolder,
   fileForHash:browserFileForHash,
   permission:async id => {
     const source = await sourceById(id);

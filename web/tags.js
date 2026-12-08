@@ -151,7 +151,13 @@ function scheduleScope(delay = 0) {
 if (originalSetCollectionHashes) {
   window.mochimonoSetCollectionHashes = hashes => {
     baseCollectionHashes = hashes instanceof Set ? new Set(hashes) : hashes ? new Set(hashes) : null;
-    scheduleScope(0);
+    if (!baseCollectionHashes && !tagFilterId && !sensitiveShouldHide()) {
+      clearTimeout(scopeTimer);
+      scopeTimer = 0;
+      scopeGeneration++;
+      originalSetCollectionHashes(null);
+      updateSensitivePresentation();
+    } else scheduleScope(0);
   };
 }
 

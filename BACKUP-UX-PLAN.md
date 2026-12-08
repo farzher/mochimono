@@ -2,21 +2,15 @@
 
 Status: implementation started. This document describes the full target design; `BACKUP.md` describes shipped behavior.
 
-### First implementation slice
+### Current implementation
 
-Implemented:
+- Backup choices are **Don’t back up**, **Back up**, and **Back up off-site**, separate from file scope. Copies keeps the per-file override and Inherit.
+- Storage shows an expandable folder map using the existing inventory, with separate checked, remembered, reachable, and incomplete coverage. Drive-loss simulation groups known disk aliases without changing copies or settings.
+- Protection plans against available space for whole folders, then stronger nested paths and file exceptions. It keeps partial backups when a full copy cannot fit rather than redistributing healthy files.
+- Copies exposes OS Trash for a verified source original only if enough reachable, verified managed Originals remain. Deliberate source removal retains source-less stored files as Remote only and preserves their goals.
+- Friend Drive retains pairing, Pause/Resume, re-sharing, and offline folder recovery with an intact encrypted index and saved key. A damaged catalog can leave files recoverable by hash without names or paths; repair remains a separate operation from recovery.
 
-- Library/Backup navigation; native scan/review before upload; All files defaults for new native/browser folders; labeled goals and content selection.
-- Selected/unselected/One-copy/scan-unknown coverage, including browser permission/scan failures; one file Copies panel.
-- Original-only goals; physical disk/partition grouping on supported Windows/Linux storage; hardware machine identity; conservative independence by explicitly confirmed physical places; unknown source-drive handling.
-- Consolidated place/reliance/media controls; remembered disconnected local locations remain visible; location-impact checks fail closed.
-- New local/friend replica completion waits for recovery metadata; source inventory is unverified during incomplete publication; Friend uploads verify plaintext Original hashes and require acknowledgement of an externally saved recovery key.
-- Automatic pause applies to source and destination transfers; Normal source backup is independent of thumbnail-idle settings; Back up now includes browser folders and Friend destinations.
-- Source/selection removal retains bytes; permanent managed deletion does not schedule working-source deletion; explicit source freeing checks the current source hash.
-
-Focused disposable checks passed for same-disk rejection, separate-disk and off-site qualification, smaller-copy/key rejection, native pause/Normal resume, retained bytes after scope changes, and browse-only selection removal. A headless browser Backup screen was rendered and inspected. No test suite or CI was added.
-
-Still to implement: genuine local-only backups/direct transfers, inherited subfolder/destination rules, ordinary-folder and independent recovery, history/retention/pinning, Friend recovery kits, per-file source-drive inventory, richer priority/capacity planning, and the disaster-impact view. Scoped Friend-provider deletion and raw local-index suppression/status merging also need completion. These are not advertised as already available.
+Still proposed: genuinely local-only backups and direct transfers, destination restrictions, independent local-drive and smaller-copy recovery, history/retention/pinning, Friend recovery kits beyond the saved key, per-file physical source-drive inventory, and PC/site-loss simulation. Scoped Friend-provider deletion and raw local-index suppression/status merging also need completion. Automated recovery verification is deferred.
 
 ## 1. The central promise
 
@@ -69,7 +63,7 @@ Adding a folder initially **scans locally without uploading file contents**. The
 - Folder name and full path.
 - Contents: counts/bytes for photos, videos, documents, and other files.
 - Backup selection: **All files**, **Photos & videos**, or **Choose subfolders**.
-- Goal: **Browse only**, **Back up**, or **Important**.
+- Goal: **Don’t back up**, **Back up**, or **Back up off-site**.
 - Estimated new backup storage and upload, excluding exact duplicates where hashes are known.
 - One action: **Start backup**, or **Add for browsing**.
 
@@ -87,13 +81,13 @@ Expose only three everyday choices:
 
 | Goal | Promise | Ordinary UI |
 | --- | --- | --- |
-| Browse only | No automatic backup or upload | Not backed up |
+| Don’t back up | No automatic backup or upload | Not backed up |
 | Back up | Two verified Original copies on separate physical drives/storage failure domains; at least one is a managed backup | Backed up / Needs backup |
-| Important | Three verified Original copies on separate storage failure domains, including a managed off-site copy | Backed up / Needs off-site copy |
+| Back up off-site | Three verified Original copies on separate storage failure domains, including a managed off-site copy | Backed up / Needs off-site copy |
 
 A working source may count as one Original copy while it is still known to exist. Two source folders alone do not constitute an automatic backup. Different drives on one PC can survive a drive failure, but not necessarily loss of the PC; disclose that distinction.
 
-Advanced: custom target constraints and an explicit **One copy** archival/storage choice. Do not expose Standard/Important/Critical plus independent representation knobs as the first-run decision. Retire the existing preset ladder rather than layer new presets over it.
+One copy is storage, not a backup goal. Keep per-file overrides in Copies, outside ordinary setup.
 
 Goals specify originals. A smaller recovery copy is useful, but does not quietly weaken these promises.
 
@@ -160,10 +154,10 @@ Backup                                      Back up now
 Last complete scan today, 10:42
 
 Folders                                    Add folders
-Photos         Important   Backed up        3 Original copies
-Documents      Important   Needs backup     12 need off-site copies
-Game saves     Back up     Backed up        Local only
-Downloads      Browse only Not backed up
+Photos         Back up off-site   Backed up        USB: complete
+Documents      Back up off-site   Needs backup     12 need off-site copies
+Game saves     Back up            Backed up        USB: complete
+Downloads      Don’t back up      Not backed up
 
 Locations                                  Add location
 Photo drive    Connected   640 GB used / 1.4 TB available

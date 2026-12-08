@@ -262,7 +262,7 @@ if (viewer && compare && original && optimized) {
   }
 
   compare.addEventListener('pointerdown', event => {
-    if (!active()) return;
+    if (!active() || event.button !== 0) return;
     pointers.set(event.pointerId, { id:event.pointerId, x:event.clientX, y:event.clientY });
     try { compare.setPointerCapture(event.pointerId); } catch {}
 

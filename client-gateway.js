@@ -6,7 +6,7 @@ import { platform } from 'node:os';
 import { spawn } from 'node:child_process';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
-import { json, pathKey, readJson, serverState, settings } from './lib/agent-context.js';
+import { json, pathKey, readJson, settings } from './lib/agent-context.js';
 import { driveReadStream } from './lib/drive-read.js';
 import { backupThumbnailCandidates } from './lib/backup-thumb-candidates.js';
 import { handleClientProviderApi } from './lib/client-providers.js';
@@ -107,7 +107,7 @@ function streamLocalCatalogEvents(req, res) {
 
 async function serverThumbnails(hashes) {
   const empty = () => ({ ready: new Map(), missing: new Map() });
-  if (!settings.token || !hashes.length || !(await serverState()).online) return empty();
+  if (!settings.token || !hashes.length) return empty();
   try {
     const response = await fetch(`${settings.server}/api/thumbs/check`, {
       method: 'POST',
@@ -161,13 +161,15 @@ async function checkThumbnails(req, res) {
   }
 
   const remoteHashes = hashes.filter(hash => !ready.has(hash) && (!locals.has(hash) || providerThumbnailFailure(hash)));
-  // Do not hold ready, disconnected-drive previews behind a Cloud timeout.
-  const remote = ready.size ? { ready:new Map(), missing:new Map() } : await serverThumbnails(remoteHashes);
-  for (const [hash, thumb] of remote.ready) if (!ready.has(hash)) ready.set(hash, thumb);
+  // Return local hits immediately. Check the remaining hashes on the next
+  // batch, rather than reporting them unavailable without asking Cloud.
+  const deferred = new Set(ready.size ? remoteHashes : []);
+  const remote = await serverThumbnails(deferred.size ? [] : remoteHashes);
+  for (const [hash, thumb] of remote.ready) ready.set(hash, thumb);
 
   const unresolved = [];
   for (const hash of hashes) {
-    if (ready.has(hash)) continue;
+    if (ready.has(hash) || deferred.has(hash)) continue;
     const candidate = locals.get(hash);
     const serverFile = remote.missing.get(hash);
     const providerFailure = providerThumbnailFailure(hash);
@@ -198,7 +200,8 @@ async function checkThumbnails(req, res) {
       duration: item.duration == null ? null : Number(item.duration)
     })),
     failures: [...failures.values()],
-    pending:hashes.filter(hash => !ready.has(hash) && !failures.has(hash)).map(hash => ({ hash, retryAfterMs:1000 }))
+    pending:hashes.filter(hash => !ready.has(hash) && !failures.has(hash))
+      .map(hash => ({ hash, retryAfterMs:deferred.has(hash) ? 140 : 1000 }))
   });
 }
 
@@ -316,6 +319,9 @@ async function proxyApi(req, res, url) {
     return;
   }
 
+  if (response.ok && response.headers.get('x-mochimono-browser-intents') === 'complete') {
+    process.emit('mochimono:browser-intents-changed');
+  }
   const out = {};
   for (const name of ['content-type','content-length','content-range','accept-ranges','cache-control','content-disposition','etag','last-modified']) {
     const value = response.headers.get(name);
@@ -361,7 +367,9 @@ export async function handleClientGateway(req, res, url) {
   if (req.method === 'GET' && url.pathname === '/api/client/locations') {
     const hash = String(url.searchParams.get('hash') || '');
     if (hash && !/^[a-f0-9]{64}$/.test(hash)) json(res, 400, { error: 'Invalid SHA-256 hash' });
-    else json(res, 200, hash ? localLocations(hash) : await localLocationSnapshot());
+    else json(res, 200, hash
+      ? localLocations(hash, { includeOffline:url.searchParams.get('includeOffline') === '1' })
+      : await localLocationSnapshot());
     return true;
   }
   if (req.method === 'GET' && url.pathname === '/api/client/duplicate-stats') {
@@ -424,7 +432,8 @@ export async function handleClientGateway(req, res, url) {
     return true;
   }
   if (req.method === 'POST' && url.pathname === '/api/thumbs/check') {
-    await checkThumbnails(req, res);
+    if (url.searchParams.get('cloud') === '1') await proxyApi(req, res, url);
+    else await checkThumbnails(req, res);
     return true;
   }
 
@@ -440,6 +449,10 @@ export async function handleClientGateway(req, res, url) {
     // is queued by the batched /api/thumbs/check path; otherwise fall through to
     // the server thumbnail for the same content hash.
     if (await serveProviderThumbnail(req, res, thumb[1])) return true;
+    if (url.searchParams.get('local') === '1') {
+      json(res, 404, { error:'Thumbnail not cached locally' });
+      return true;
+    }
   }
   if (url.pathname === '/files' || url.pathname.startsWith('/files/')) {
     if (!await serveLibrary(res, url.pathname)) json(res, 404, { error: 'Not found' });

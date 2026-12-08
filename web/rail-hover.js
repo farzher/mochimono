@@ -1,3 +1,20 @@
+import { normalizeText } from './search-query.js';
+
+export const nameRailLabel = name => normalizeText(name).match(/^\p{L}/u)?.[0].toLocaleUpperCase() || '#';
+
+export function nameRailEntries(items, filename) {
+  const entries = [];
+  const seen = new Set();
+  for (let index = 0; index < items.length; index++) {
+    const label = nameRailLabel(filename(items[index]));
+    if (seen.has(label)) continue;
+    seen.add(label);
+    const position = index / Math.max(1, items.length - 1);
+    if (!entries.length || position - entries.at(-1).position >= .04) entries.push({ index, label, short:label, position, major:true });
+  }
+  return entries;
+}
+
 // Preview the same item-index mapping used by rail scrubbing, without scrolling.
 export function installRailHover(rail, count, labelAt) {
   const preview = document.createElement('div');
@@ -22,12 +39,15 @@ export function installRailHover(rail, count, labelAt) {
     // Rail contents can be rebuilt when the sort or filters change.
     if (preview.parentNode !== rail) rail.append(preview);
     if (text.textContent !== label) text.textContent = label;
-    preview.style.top = `${Math.max(12, Math.min(rect.height - 12, y))}px`;
+    preview.style.top = `${y}px`;
     preview.hidden = false;
   }
 
   rail.addEventListener('pointerenter', show);
   rail.addEventListener('pointerleave', hide);
+  rail.addEventListener('lostpointercapture', () => {
+    if (!rail.matches(':hover')) hide();
+  });
   rail.addEventListener('pointercancel', hide);
   // Capture before scrub handlers, which stop propagation during dragging.
   for (const type of ['pointermove', 'pointerdown']) {

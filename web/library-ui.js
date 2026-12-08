@@ -1,13 +1,10 @@
 import { quickMenu } from './quick-menu.js';
 
 const UI_KEY = 'mochimono-library-ui';
-const UI_VERSION = 2;
 const files = document.querySelector('#files');
-const folderbar = document.querySelector('#folderbar');
 const source = document.querySelector('#source');
 const collectionFilter = document.querySelector('#collectionFilter');
 const search = document.querySelector('#search');
-const typeFilter = document.querySelector('#typeFilter');
 const sort = document.querySelector('#sort');
 document.addEventListener('contextmenu', event => {
   if (!event.target.closest('.date-rail') || !sort) return;
@@ -61,27 +58,7 @@ const allServerStored = hashes => window.mochimonoLocations?.allServerStored?.(h
 const gridMoving = () => Boolean(window.mochimonoGridInteraction?.active?.());
 
 function saveUi() {
-  localStorage.setItem(UI_KEY, JSON.stringify({ version: UI_VERSION, view: currentView(), sort: sort.value, type: typeFilter.value }));
-}
-
-function restoreUi() {
-  let saved = {};
-  try { saved = JSON.parse(localStorage.getItem(UI_KEY) || '{}'); } catch {}
-  const savedVersion = Number(saved.version) || 0;
-  const savedView = ['grid','list','folders'].includes(saved.view) ? saved.view : currentView();
-  const validTypes = ['','media','image','video','audio','application','other'];
-  const savedType = validTypes.includes(saved.type) ? saved.type : null;
-  const oldGridDefault = savedVersion < UI_VERSION && savedView === 'grid' && savedType === '';
-  const nextType = oldGridDefault ? 'media' : savedType ?? (savedView === 'grid' ? 'media' : '');
-
-  if (['date-desc','date-added','date-asc','size-desc'].includes(saved.sort)) {
-    sort.value = saved.sort;
-    sort.dispatchEvent(new Event('change', { bubbles: true }));
-  }
-  typeFilter.value = nextType;
-  typeFilter.dispatchEvent(new Event('change', { bubbles: true }));
-  if (['grid','list','folders'].includes(saved.view)) document.querySelector(`#views [data-view="${saved.view}"]`)?.click();
-  if (savedVersion < UI_VERSION) saveUi();
+  localStorage.setItem(UI_KEY, JSON.stringify({ sort:sort.value }));
 }
 
 function syncSelectedClasses() {
@@ -303,19 +280,7 @@ function flushMutationUi() {
   scheduleTimeline();
 }
 
-function breadcrumbPath() {
-  return [...folderbar.querySelectorAll('[data-folder-depth]')]
-    .filter(button => Number(button.dataset.folderDepth) > 0)
-    .map(button => button.textContent.trim()).join('/');
-}
-
-async function selectionUniverse() {
-  const sourceId = Number(source.value) || 0;
-  if (currentView() === 'folders' && sourceId) {
-    const response = await fetch(`/api/folders?import=${encodeURIComponent(sourceId)}&path=${encodeURIComponent(breadcrumbPath())}`);
-    if (!response.ok) throw new Error('Could not read this folder.');
-    return (await response.json()).files.map(file => file.hash);
-  }
+function selectionUniverse() {
   return window.mochimonoLibrary?.filteredHashes?.() || renderedHashes();
 }
 
@@ -360,13 +325,11 @@ selectionOnly.addEventListener('click', () => {
   setSelectedOnly(!selectedOnlyMode);
   syncSelectionUi();
 });
-selectAll.addEventListener('click', async () => {
+selectAll.addEventListener('click', () => {
   selectionMode = true;
-  selectAll.disabled = true;
-  selectionCount.textContent = 'Selecting…';
-  try { selected = new Set(await selectionUniverse()); }
-  catch (error) { alert(error.message); }
-  finally { anchorHash = ''; selectAll.disabled = false; syncSelectionUi(); }
+  selected = new Set(selectionUniverse());
+  anchorHash = '';
+  syncSelectionUi();
 });
 selectionCollection.addEventListener('click', () => {
   if (selected.size && allServerStored(selected)) window.dispatchEvent(new CustomEvent('mochimono:add-to-collection', { detail: { hashes: [...selected] } }));
@@ -396,11 +359,11 @@ files.addEventListener('click', event => {
 document.addEventListener('keydown', event => {
   if (event.key === 'Escape' && document.querySelector('#viewer').hidden && (selectionMode || selected.size)) clearSelection(true);
 });
-for (const control of [sort, typeFilter]) control.addEventListener('change', () => { saveUi(); scheduleTimeline(); });
+sort.addEventListener('change', () => { saveUi(); scheduleTimeline(); });
 document.querySelector('#views').addEventListener('click', event => {
   if (!event.target.closest('[data-view]')) return;
   clearSelection(true);
-  setTimeout(() => { saveUi(); scheduleTimeline(); });
+  scheduleTimeline();
 });
 source.addEventListener('change', () => { invalidateTimelineMembership(); clearSelection(true, false); });
 collectionFilter.addEventListener('change', () => {
@@ -431,6 +394,5 @@ window.mochimonoSelection = {
 };
 
 import('./grid-drag-selection.js').catch(console.error);
-restoreUi();
 syncSelectionUi();
 scheduleTimeline();

@@ -3,7 +3,7 @@ import { SIGLIP_MODEL, DINO_MODEL } from './ai-models.js';
 
 const viewerMenu = document.querySelector('#viewer-menu > div');
 const viewerOpen = document.querySelector('#viewer-open');
-const viewerInfoButton = viewerMenu?.querySelector('#viewer-info-button');
+const viewerTrashButton = viewerMenu?.querySelector('#delete');
 const HASH_RE = /^[a-f0-9]{64}$/;
 const AI_DB = 'mochimono-ai';
 const AI_DB_VERSION = 2;
@@ -341,7 +341,7 @@ if (viewerMenu) {
   button.className = 'viewer-menu-action';
   button.textContent = 'Similarity inspector';
   button.title = 'Inspect AI and visual similarity signals for this file';
-  viewerMenu.insertBefore(button, viewerInfoButton || viewerMenu.firstChild);
+  viewerTrashButton?.before(button);
   button.addEventListener('click', () => openInspector());
 }
 

@@ -5,7 +5,6 @@ const viewer = document.querySelector('#viewer');
 const viewerOpen = document.querySelector('#viewer-open');
 const sort = document.querySelector('#sort');
 const views = document.querySelector('#views');
-const fileCount = document.querySelector('#fileCount');
 const commandbar = document.querySelector('.commandbar');
 const dateRail = document.querySelector('#dateRail');
 const mediaSize = document.querySelector('#mediaSize');
@@ -396,6 +395,8 @@ function install(result, media, resetScroll, key) {
   visualModel = {
     version:`visual-flow:${mode}:${generation}:${ordered.length}`,
     sort:`visual-flow:${mode}:${generation}`,
+    countLabel:'media',
+    countTitle:`Visual order: ${MODES[mode].description}`,
     items:orderedMedia.map(tuple)
   };
   window.mochimonoGridModel = visualModel;
@@ -407,11 +408,6 @@ function install(result, media, resetScroll, key) {
   const description = MODES[mode].description;
   const familyText = mode === 'color' ? '' : ` · ${(Number(result.families) || 0).toLocaleString()} visual neighborhoods`;
   updateProgress(media.length, media.length, `${description} · ${(Number(result.indexed) || 0).toLocaleString()} media${familyText}${unavailable ? ` · ${unavailable.toLocaleString()} without thumbnails` : ''}`);
-  if (fileCount) {
-    fileCount.hidden = false;
-    fileCount.textContent = `${ordered.length.toLocaleString()} media`;
-    fileCount.title = `Visual order: ${description}`;
-  }
 }
 
 function pause(reason = 'external') {
@@ -630,7 +626,7 @@ bar.querySelector('.visual-sort-close').addEventListener('click', () => {
 });
 
 visualRail.addEventListener('pointerdown', event => {
-  if (!active || visualRail.hidden) return;
+  if (!active || visualRail.hidden || event.button !== 0) return;
   railDragging = true;
   visualRail.classList.add('dragging');
   try { visualRail.setPointerCapture(event.pointerId); } catch {}
