@@ -130,6 +130,7 @@ db.exec(`
 `);
 
 let snapshot, summaryCache, summaryPending;
+let summaryReaders = 0;
 let protectionRevision = 0;
 const invalidate = () => { snapshot = summaryCache = null; protectionRevision++; };
 const bumpCatalog = () => db.prepare('UPDATE catalog_revision SET revision = revision + 1 WHERE singleton = 1').run();
@@ -567,7 +568,13 @@ function protectionSummary() {
 
 async function buildProtectionSummary() {
   const started = Date.now();
-  await yieldToRequests();
+  const noReaders = async () => {
+    await yieldToRequests();
+    if (summaryReaders) return false;
+    console.info(`Protection summary abandoned after ${Date.now() - started} ms (no readers)`);
+    return true;
+  };
+  if (await noReaders()) return null;
   const primary = primaryLocation();
   const revision = protectionRevision;
   const goals = folderGoals();
@@ -580,9 +587,14 @@ async function buildProtectionSummary() {
   const readMore = db.prepare(`${intentRows}
     AND (device_name,root_path,relative_path) > (?,?,?) ${intentOrder} LIMIT 1000`);
   let cursor;
+  let intentSqlMs = 0, slowestIntentPageMs = 0;
   for (;;) {
-    await yieldToRequests();
+    if (await noReaders()) return null;
+    const readAt = Date.now();
     const batch = cursor ? readMore.all(cursor.deviceName, cursor.rootPath, cursor.relativePath) : readFirst.all();
+    const readMs = Date.now() - readAt;
+    intentSqlMs += readMs;
+    slowestIntentPageMs = Math.max(slowestIntentPageMs, readMs);
     for (const intent of batch) {
       intents.push(intent);
       if (!validHash(intent.hash)) continue;
@@ -615,7 +627,7 @@ async function buildProtectionSummary() {
   let after = '';
   for (;;) {
     // Bound both the catalog scan and copy evaluation between yields.
-    await yieldToRequests();
+    if (await noReaders()) return null;
     const objects = readObjects.all(after);
     const wanted = [];
     for (const row of objects) {
@@ -657,7 +669,7 @@ async function buildProtectionSummary() {
     }
   };
   for (let index = 0; index < intents.length; index++) {
-    if (index % 1000 === 0) await yieldToRequests();
+    if (index % 1000 === 0 && await noReaders()) return null;
     const intent = intents[index];
     const hash = references.has(intent.hash) ? intent.hash : '';
     const sourceKey=`${intent.deviceName}\0${intent.rootPath}`;
@@ -685,7 +697,7 @@ async function buildProtectionSummary() {
   let protectedFiles=0,protectedBytes=0,needsProtection=0,needsBytes=0,pendingFiles=0,preparingFiles=0,storedFiles=0,totalBytes=0;
   let aggregated = 0;
   for(const [hash,item] of desired){
-    if (aggregated++ % 1000 === 0) await yieldToRequests();
+    if (aggregated++ % 1000 === 0 && await noReaders()) return null;
     const size=Math.max(0,Number(item.size)||0);
     const bucket=levels[levelFor(item)]||levels.normal;
     bucket.files++;bucket.bytes+=size;totalBytes+=size;
@@ -705,7 +717,7 @@ async function buildProtectionSummary() {
 
   let remoteOnlyNeedsProtection = 0;
   for(const object of remote){
-    if (aggregated++ % 1000 === 0) await yieldToRequests();
+    if (aggregated++ % 1000 === 0 && await noReaders()) return null;
     const size=Number(object.size)||0;
     const level=levelsByHash.get(object.hash)||'normal';
     const bucket=levels[level]||levels.normal;
@@ -730,7 +742,7 @@ async function buildProtectionSummary() {
     levels,imports:[...imports.values()].filter(item=>item.importId||item.files),sources:[...sources.values()].map(source => ({...source,publishing:publishing.has(source.deviceName)})),trash,generatedAt:now()
   };
   const finished = Date.now();
-  if (finished - started >= 1000) console.warn(`Protection summary (${intents.length} intents, ${states.size} evaluated objects): prepare ${preparedAt - started} ms, scan/evaluate ${evaluatedAt - preparedAt} ms, aggregate ${finished - evaluatedAt} ms`);
+  if (finished - started >= 1000) console.warn(`Protection summary (${intents.length} intents, ${states.size} evaluated objects): prepare ${preparedAt - started} ms (intent queries ${intentSqlMs} ms, slowest page ${slowestIntentPageMs} ms), scan/evaluate ${evaluatedAt - preparedAt} ms, aggregate ${finished - evaluatedAt} ms`);
   if (revision === protectionRevision) summaryCache = { value:summary, at:finished };
   return summary;
 }
@@ -1097,8 +1109,19 @@ export async function handleProtectionServer(req, res, url) {
   if (!url.pathname.startsWith('/api/protection/')) return false;
 
   if (req.method === 'GET' && url.pathname === '/api/protection/summary') {
-    const summary = await protectionSummary();
-    if (!res.destroyed) json(res, 200, summary);
+    if (res.destroyed) return true;
+    summaryReaders++;
+    let reading = true;
+    const detach = () => {
+      if (reading) summaryReaders--;
+      reading = false;
+      res.off('close', detach);
+    };
+    res.once('close', detach);
+    try {
+      const summary = await protectionSummary();
+      if (!res.destroyed) json(res, 200, summary);
+    } finally { detach(); }
     return true;
   }
 

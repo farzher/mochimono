@@ -380,7 +380,7 @@ function backupBadgeState(file) {
   return file.serverStored===false && !file.backupCount ? 'not-backed-up' : '';
 }
 
-function backupBadgeMarkup(file, showLabel = false) {
+function backupBadgeMarkup(file, viewer = false) {
   const state=backupBadgeState(file);
   if(!state)return '';
   const value={
@@ -392,7 +392,10 @@ function backupBadgeMarkup(file, showLabel = false) {
     'remote-only':['☁','Stored without a source'],
     unlinked:['?','Needs review']
   }[state];
-  const label = showLabel ? `<span class="backup-badge-label">${value[1]}</span>` : '';
+  if (viewer && !value[0]) {
+    return `<button type="button" class="file-backup-badge ${state} viewer-backup-link" aria-controls="viewerInfo" aria-label="${value[1]}: View backup locations" title="${value[1]} · View backup locations"></button>`;
+  }
+  const label = viewer ? `<span class="backup-badge-label">${value[1]}</span>` : '';
   return `<span class="file-backup-badge ${state}" role="img" title="${value[1]}" aria-label="${value[1]}">${value[0]}${label}</span>`;
 }
 
@@ -995,9 +998,7 @@ function updateViewerNav() {
   $('#viewer-next').disabled = index < 0 || index >= items.length - 1;
   const backup = $('#viewer-backup');
   const state = selected && backupBadgeState(selected);
-  const badge = state === 'protected'
-    ? '<button type="button" class="file-backup-badge protected viewer-backup-link" aria-controls="viewerInfo" aria-label="Backed up: View backup locations" title="Backed up · View backup locations"></button>'
-    : state && (backupCatalogReady || state !== 'not-backed-up') ? backupBadgeMarkup(selected, true) : '';
+  const badge = state && (backupCatalogReady || state !== 'not-backed-up') ? backupBadgeMarkup(selected, true) : '';
   if (backup.innerHTML !== badge) backup.innerHTML = badge;
 }
 
