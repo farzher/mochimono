@@ -116,11 +116,6 @@ async function handleCoreApi(req, res, url) {
 
   if (req.method === 'GET' && url.pathname === '/api/stats') {
     const objects = db.prepare("SELECT COUNT(*) AS count, COALESCE(SUM(size), 0) AS bytes FROM objects WHERE state = 'active'").get();
-    const sources = db.prepare("SELECT COUNT(*) AS count FROM sources s JOIN objects o ON o.hash = s.object_hash WHERE o.state = 'active'").get();
-    const ignored = db.prepare('SELECT COUNT(*) AS count FROM ignored_hashes').get();
-    const unreviewed = db.prepare("SELECT COUNT(*) AS count FROM objects o WHERE o.state = 'active' AND NOT EXISTS (SELECT 1 FROM reviewed_hashes rh WHERE rh.hash = o.hash)").get();
-    const unbacked = db.prepare("SELECT COUNT(*) AS count FROM objects o WHERE o.state = 'active' AND NOT EXISTS (SELECT 1 FROM replicas r WHERE r.object_hash = o.hash)").get();
-    const drives = db.prepare('SELECT COUNT(*) AS count FROM drives').get();
     const storage = await statfs(DATA_DIR);
     const quota = quotaStats();
     return json(res, 200, {
@@ -128,12 +123,7 @@ async function handleCoreApi(req, res, url) {
       bytes: Number(objects.bytes) || 0,
       ...quota,
       capacityBytes: quota.quotaBytes ?? Number(storage.blocks) * Number(storage.bsize),
-      freeBytes: Math.min(quota.quotaFreeBytes ?? Infinity, Number(storage.bavail) * Number(storage.bsize)),
-      sources: Number(sources.count) || 0,
-      ignored: Number(ignored.count) || 0,
-      unreviewed: Number(unreviewed.count) || 0,
-      unbacked: Number(unbacked.count) || 0,
-      drives: Number(drives.count) || 0
+      freeBytes: Math.min(quota.quotaFreeBytes ?? Infinity, Number(storage.bavail) * Number(storage.bsize))
     });
   }
 
@@ -277,6 +267,7 @@ async function handleCoreApi(req, res, url) {
       INSERT INTO sources(object_hash, import_id, original_path, filename, mtime, created_at)
       VALUES(?, ?, ?, ?, ?, ?)
       ON CONFLICT(import_id, original_path) DO UPDATE SET object_hash = excluded.object_hash, filename = excluded.filename, mtime = excluded.mtime
+      WHERE sources.object_hash IS NOT excluded.object_hash OR sources.filename IS NOT excluded.filename OR sources.mtime IS NOT excluded.mtime
     `);
     try {
       db.exec('BEGIN IMMEDIATE');

@@ -801,14 +801,20 @@ async function loadStats() {
   header.hidden = false;
   if (!header.textContent) header.innerHTML = '<span>Loading storage…</span>';
   try {
-    const stats = await request('/api/stats', { signal:AbortSignal.timeout(10_000) });
+    const stats = await request('/api/stats', { signal:AbortSignal.timeout(35_000) });
     const used = stats.storedMediaBytes ?? stats.bytes;
     const percent = stats.capacityBytes ? Math.min(100, used / stats.capacityBytes * 100) : 0;
     const capacity = formatBytes(stats.capacityBytes);
     const count = Number(stats.objects);
     const usage = stats.quotaBytes ? `${formatBytes(used)} / ${capacity} used` : `${formatBytes(used)} used`;
     header.title = `${formatBytes(stats.freeBytes)} available · ${capacity} ${stats.quotaBytes ? 'limit' : 'total disk capacity'}`;
-    header.innerHTML = `<span>${count.toLocaleString()} ${count === 1 ? 'file' : 'files'}</span><span>${usage}</span><i aria-hidden="true"><b style="width:${used ? `max(2px, ${percent}%)` : '0'}"></b></i>`;
+    const breakdown = stats.originalBytes != null ? `<details class="storage-breakdown"><summary>${usage}</summary><dl>
+      <dt>Stored originals</dt><dd>${formatBytes(stats.originalBytes)}</dd>
+      <dt>Previews</dt><dd>${formatBytes(stats.previewBytes)}</dd>
+      <dt>Optimized copies</dt><dd>${formatBytes(stats.renditionBytes)}</dd>
+      <dt>Available</dt><dd>${formatBytes(stats.freeBytes)}</dd>
+    </dl></details>` : `<span>${usage}</span>`;
+    header.innerHTML = `<span>${count.toLocaleString()} ${count === 1 ? 'file' : 'files'}</span>${breakdown}<i aria-hidden="true"><b style="width:${used ? `max(2px, ${percent}%)` : '0'}"></b></i>`;
   } catch (error) {
     header.removeAttribute('title');
     header.innerHTML = '<span>Usage unavailable</span>';
@@ -1452,7 +1458,7 @@ async function boot() {
   catalogError?.remove();
   catalogError = null;
   try {
-    await catalogRequest('/api/health', 8_000);
+    await catalogRequest('/api/health', 35_000);
     if (generation !== bootGeneration) return;
     login.hidden = true;
     app.hidden = false;

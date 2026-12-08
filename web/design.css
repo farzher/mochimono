@@ -104,6 +104,11 @@ body .storage-head { color: var(--text); }
 body .storage-head span { font-size: 12px; font-weight: 500; }
 body .storage-head i { height: 2px; background: var(--surface3); }
 body .storage-head b { background: var(--accent); }
+.storage-breakdown { position: relative; font-size: 12px; }
+.storage-breakdown summary { cursor: pointer; white-space: nowrap; }
+.storage-breakdown dl { position: absolute; z-index: 30; right: 0; display: grid; grid-template-columns: 1fr auto; gap: 8px 16px; min-width: max-content; margin: 8px 0 0; padding: 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); text-align: left; }
+.storage-breakdown dt { color: var(--muted); }
+.storage-breakdown dd { margin: 0; text-align: right; font-variant-numeric: tabular-nums; }
 body :is(.commandbar, .library-meta, .browse-folders, #files.list) { width: 100%; margin-inline: auto; }
 body .commandbar {
   position: sticky; top: 6px; gap: 4px;

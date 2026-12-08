@@ -24,8 +24,17 @@ export function folderScanDetail(progress, duration) {
     progress.backupBlock || (progress.backupBlock === '' ? 'Cloud uploads start after indexing' : '')].filter(Boolean).join(' · ');
 }
 
+export function cloudBatchDetail(progress) {
+  const waiting = ['Connecting to Cloud', 'Preparing Cloud backup', 'Checking cloud copies', 'Saving backup records'].includes(progress.phase) &&
+    Date.now() - progress.updatedAt >= 8000;
+  const linked = progress.linkedFiles;
+  return [linked > 0 ? `${linked.toLocaleString()} ${linked === 1 ? 'file' : 'files'} recorded in Cloud` : '',
+    waiting ? 'Waiting for Cloud response' : ''].filter(Boolean).join(' · ');
+}
+
 export function folderUploadProgress(progress, bytes, duration) {
   const upload = progress?.upload;
+  if (!upload?.active && progress?.phase !== 'Uploading to Cloud') return null;
   if (!upload) return null;
   const { active, doneBytes, totalBytes, speedBps, etaSeconds, lastByteAt, confirming } = upload;
   const age = lastByteAt ? (Date.now() - lastByteAt) / 1000 : 0;

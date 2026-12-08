@@ -1,5 +1,5 @@
 import './navigation-ux.js';
-import { browserFolderProgress, folderScanDetail, folderThumbnailProgress, folderUploadProgress } from './folder-status.js';
+import { browserFolderProgress, cloudBatchDetail, folderScanDetail, folderThumbnailProgress, folderUploadProgress } from './folder-status.js';
 import { showThumbnailFailures } from './thumbnail-failures.js';
 
 const host = document.querySelector('.client-head-actions');
@@ -149,7 +149,8 @@ if (host) {
   function progress(job){
     const p=job?.progress||{};
     const upload=folderUploadProgress(p,bytes,duration);
-    if(p.phase==='Uploading to Cloud'&&upload)return {percent:upload.fraction==null?null:upload.fraction*100,detail:'',indeterminate:upload.fraction==null,upload};
+    const batch=cloudBatchDetail(p);
+    if(p.phase==='Uploading to Cloud'&&upload)return {percent:upload.fraction==null?null:upload.fraction*100,detail:batch,indeterminate:upload.fraction==null,upload};
     if(p.phase==='Scanning'&&p.scanned!=null)return {percent:null,detail:folderScanDetail(p,duration),indeterminate:true};
     const totalBytes=Number(p.totalBytes)||0;
     const doneBytes=Math.min(totalBytes,Number(p.doneBytes)||Number(p.copiedBytes)||0);
@@ -173,6 +174,7 @@ if (host) {
     if(p.elapsedSeconds>0)detail.push(duration(p.elapsedSeconds));
     if(p.etaSeconds>0)detail.push(`${duration(p.etaSeconds)} left`);
     if(p.backupBlock)detail.push(p.backupBlock);
+    if(batch)detail.push(batch);
     return {percent,detail:detail.join(' · '),indeterminate:Boolean(p.indeterminate)||percent==null,upload};
   }
 

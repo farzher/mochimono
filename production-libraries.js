@@ -25,7 +25,8 @@ export async function libraryWorkers(dataDir, limit) {
       MOCHIMONO_SCRUB_DAYS:process.env.MOCHIMONO_SCRUB_DAYS ?? '0',
       MOCHIMONO_THUMB_FFMPEG:process.env.MOCHIMONO_THUMB_FFMPEG || ''
     } });
-    worker.done = new Promise(resolve => child.once('close', async () => {
+    worker.done = new Promise(resolve => child.once('close', async (code, signal) => {
+      if (!worker.stopping) console.error(`Library ${account.id} worker exited unexpectedly (${signal || `exit ${code}`})`);
       await rm(socket, { force:true }).catch(error => console.error(error));
       if (workers.get(account.id) === worker) workers.delete(account.id);
       resolve();
@@ -40,7 +41,11 @@ export async function libraryWorkers(dataDir, limit) {
       return worker.done;
     };
     worker.ready = new Promise((resolve, reject) => {
-      const timer = setTimeout(() => { void worker.stop(); reject(unavailable()); }, 30_000);
+      const timer = setTimeout(() => {
+        console.error(`Library ${account.id} worker did not start within 30 seconds`);
+        void worker.stop();
+        reject(unavailable());
+      }, 30_000);
       child.once('message', message => { if (message === 'ready') { clearTimeout(timer); resolve(); } });
       child.once('error', error => { clearTimeout(timer); console.error(error); reject(unavailable()); });
       worker.done.then(() => { clearTimeout(timer); reject(unavailable()); });
