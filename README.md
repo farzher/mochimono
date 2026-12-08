@@ -51,7 +51,9 @@ npm start
 npm run agent
 ```
 
-Server settings:
+For the Linux release, see [RELEASE.md](RELEASE.md). The release uses admin-managed accounts and private per-user libraries. The settings below are for the local development server.
+
+Development server settings:
 
 ```text
 MOCHIMONO_TOKEN
@@ -96,17 +98,9 @@ Port 8644 is only a loopback management API used by the local Agent UI. Friend o
 
 ## Previews
 
-Preview processing belongs on clients, not the storage server.
+Cloud backups upload WebP previews alongside supported photos and videos. A local or Friend backup doesn't upload previews to Cloud. A failed preview does not invalidate the original backup.
 
-- Images are auto-oriented, resized, and encoded to WebP in-process with Sharp/libvips.
-- Videos use a bundled FFmpeg binary with bounded, single-threaded workers.
-- Browser-visible missing previews jump ahead of background work.
-- Background discovery is throttled so large libraries stay cheap to coordinate.
-- The browser batch-checks preview availability and only downloads previews that exist.
-- IndexedDB is an optional local cache; cache failure never blocks display.
-- Browser generation is a last-resort fallback and uploads its result for reuse.
-
-The server does no image or video decoding. It stores small derived WebP files, metadata, and preview requests.
+The library loads stored previews directly from the catalog and checks missing previews in batches. Visible misses are prioritized, and the server notifies open libraries when previews arrive. The Agent listens for visible misses instead of polling for them, and checks for older gaps separately. For its linked folders the Agent can backfill missing previews; for backfill without an Agent, install FFmpeg with WebP support and set `MOCHIMONO_THUMB_FFMPEG` on the server. Generation runs outside browse requests.
 
 ## Storage
 

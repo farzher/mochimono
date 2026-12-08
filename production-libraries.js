@@ -1,0 +1,91 @@
+import { fork } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const entry = fileURLToPath(new URL('./server-entry.js', import.meta.url));
+const unavailable = () => Object.assign(new Error('Library temporarily unavailable'), { status:503 });
+
+export async function libraryWorkers(dataDir, limit) {
+  const sockets = await mkdtemp(join(tmpdir(), 'mochimono-'));
+  const workers = new Map();
+  let closing = false;
+
+  function start(account) {
+    const socket = join(sockets, `${account.id}.sock`);
+    const token = randomBytes(32).toString('hex');
+    const worker = { socket, token, quota:account.quotaBytes, active:0, streams:0, stopping:false, lastUsed:Date.now() };
+    const child = fork(entry, [], { execArgv:['--max-old-space-size=128'], env:{
+      PATH:process.env.PATH || '/usr/bin:/bin',
+      MOCHIMONO_DATA:join(dataDir, 'libraries', account.id),
+      MOCHIMONO_LIBRARY_SOCKET:socket, MOCHIMONO_LIBRARY_ID:account.id,
+      MOCHIMONO_LIBRARY_QUOTA:String(account.quotaBytes), MOCHIMONO_TOKEN:token,
+      MOCHIMONO_SCRUB_DAYS:process.env.MOCHIMONO_SCRUB_DAYS ?? '0',
+      MOCHIMONO_THUMB_FFMPEG:process.env.MOCHIMONO_THUMB_FFMPEG || ''
+    } });
+    worker.done = new Promise(resolve => child.once('close', async () => {
+      await rm(socket, { force:true }).catch(error => console.error(error));
+      if (workers.get(account.id) === worker) workers.delete(account.id);
+      resolve();
+    }));
+    worker.stop = () => {
+      if (!worker.stopping) {
+        worker.stopping = true;
+        child.kill();
+        const timer = setTimeout(() => child.kill('SIGKILL'), 5000);
+        worker.done.then(() => clearTimeout(timer));
+      }
+      return worker.done;
+    };
+    worker.ready = new Promise((resolve, reject) => {
+      const timer = setTimeout(() => { void worker.stop(); reject(unavailable()); }, 30_000);
+      child.once('message', message => { if (message === 'ready') { clearTimeout(timer); resolve(); } });
+      child.once('error', error => { clearTimeout(timer); console.error(error); reject(unavailable()); });
+      worker.done.then(() => { clearTimeout(timer); reject(unavailable()); });
+    });
+    workers.set(account.id, worker);
+    return worker;
+  }
+
+  const sweep = setInterval(() => {
+    for (const worker of workers.values()) if (!worker.active && Date.now() - worker.lastUsed > 120_000) void worker.stop();
+  }, 30_000);
+  sweep.unref();
+
+  return {
+    async acquire(currentAccount, background = false) {
+      while (!closing) {
+        const account = currentAccount();
+        const existing = workers.get(account.id);
+        if (existing?.stopping) { await existing.done; continue; }
+        if (existing && existing.quota !== account.quotaBytes) { await existing.stop(); continue; }
+        if (!existing && workers.size >= limit) {
+          const evict = [...workers.values()].filter(worker => worker.stopping || !worker.active).sort((a, b) => a.lastUsed - b.lastUsed)[0];
+          if (!evict) throw unavailable();
+          await evict.stop();
+          continue;
+        }
+        const worker = existing || start(account);
+        if (worker.active + worker.streams >= 32) throw unavailable();
+        const counter = background ? 'streams' : 'active';
+        worker[counter]++;
+        const release = () => { worker[counter]--; worker.lastUsed = Date.now(); };
+        try {
+          await worker.ready;
+          if (worker.stopping || currentAccount().quotaBytes !== worker.quota) throw unavailable();
+          return { socket:worker.socket, token:worker.token, release };
+        } catch (error) { release(); throw error; }
+      }
+      throw unavailable();
+    },
+    retire: accountId => workers.get(accountId)?.stop(),
+    async close() {
+      closing = true;
+      clearInterval(sweep);
+      await Promise.all([...workers.values()].map(worker => worker.stop()));
+      await rm(sockets, { recursive:true, force:true });
+    }
+  };
+}

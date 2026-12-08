@@ -15,9 +15,9 @@ import { handleCloudImageOptimizeApi } from './lib/image-optimize-cloud.js';
 import { handleImageOptimizeApi } from './lib/image-optimize.js';
 import { handleVideoOptimizeApi } from './lib/video-optimize.js';
 import { localDuplicateStats } from './lib/local-duplicate-stats.js';
-import { subscribeLocalCatalogChanges } from './lib/local-catalog-events.js';
+import { subscribeLocalCatalogStream } from './lib/local-catalog-events.js';
 import { localCandidate, localCandidates, localCatalog, localCatalogState, localLocations, localLocationSnapshot } from './lib/local-locations.js';
-import { providerThumbnail, providerThumbnailFailure, queueProviderThumbnail, serveProviderThumbnail } from './lib/provider-thumbs.js';
+import { providerThumbnail, providerThumbnailFailure, queueProviderThumbnail } from './lib/provider-thumbs.js';
 import { queueRemoteThumbnail, thumbnailFailure } from './lib/thumbnail-agent.js';
 
 const ROOT = fileURLToPath(new URL('.', import.meta.url));
@@ -37,7 +37,7 @@ async function serveLibrary(res, pathname) {
     let html = await readFile(join(WEB_DIR, 'index.html'), 'utf8');
     html = html
       .replace(/(href|src)="\/(?!api\/)/g, '$1="/files/')
-      .replace('</head>', `<script>document.documentElement.classList.add('client-library')</script><link rel="stylesheet" href="/files/agent-library.css"><style>
+      .replace('</head>', `<script>document.documentElement.classList.add('client-library')</script><script type="module" src="/files/catalog-cache.js"></script><link rel="stylesheet" href="/files/agent-library.css"><style>
         html.client-library .topbar,html.client-library .protection,html.client-library #login{display:none!important}
         html.client-library body{min-height:100vh}
       </style></head>`)
@@ -82,7 +82,7 @@ async function login(req, res) {
   return json(res, 200, { token: data.token, username: data.username });
 }
 
-function streamLocalCatalogEvents(req, res) {
+function streamLocalCatalogEvents(res) {
   res.writeHead(200, {
     'content-type':'text/event-stream; charset=utf-8',
     'cache-control':'no-cache, no-store',
@@ -91,17 +91,19 @@ function streamLocalCatalogEvents(req, res) {
   });
   res.write('retry: 5000\n\n');
   let closed = false;
-  const unsubscribe = subscribeLocalCatalogChanges(({ files, reset, previews }) => {
+  const heartbeat = setInterval(() => { if (!res.destroyed) res.write(': heartbeat\n\n'); }, 25_000);
+  heartbeat.unref();
+  const unsubscribe = subscribeLocalCatalogStream(event => {
     if (closed || res.destroyed || res.writableEnded) return;
-    if (files.length || reset) res.write(`event: catalog\ndata: ${JSON.stringify({ files, reset })}\n\n`);
-    if (previews.length) res.write(`event: previews\ndata: ${JSON.stringify(previews)}\n\n`);
+    if (res.writableLength > 512 * 1024) res.destroy();
+    else res.write(event);
   });
   const close = () => {
     if (closed) return;
     closed = true;
+    clearInterval(heartbeat);
     unsubscribe();
   };
-  req.once('close', close);
   res.once('close', close);
 }
 
@@ -160,7 +162,8 @@ async function checkThumbnails(req, res) {
     queuedLocal.add(hash);
   }
 
-  const remoteHashes = hashes.filter(hash => !ready.has(hash) && (!locals.has(hash) || providerThumbnailFailure(hash)));
+  const remoteHashes = body.localOnly === true ? []
+    : hashes.filter(hash => !ready.has(hash) && (!locals.has(hash) || providerThumbnailFailure(hash)));
   // Return local hits immediately. Check the remaining hashes on the next
   // batch, rather than reporting them unavailable without asking Cloud.
   const deferred = new Set(ready.size ? remoteHashes : []);
@@ -197,7 +200,8 @@ async function checkThumbnails(req, res) {
   json(res, 200, {
     thumbnails: [...ready.values()].map(item => ({
       hash: item.hash, width: Number(item.width) || 0, height: Number(item.height) || 0,
-      duration: item.duration == null ? null : Number(item.duration)
+      duration: item.duration == null ? null : Number(item.duration),
+      local: Boolean(item.path), previewRevision:item.previewRevision
     })),
     failures: [...failures.values()],
     pending:hashes.filter(hash => !ready.has(hash) && !failures.has(hash))
@@ -296,7 +300,7 @@ function openNativePath(path, selectFile = false) {
   });
 }
 
-async function proxyApi(req, res, url) {
+export async function proxyApi(req, res, url) {
   if (!settings.token) return json(res, 503, { error: 'Mochimono server is not connected', code:'server-not-connected' });
   const headers = { authorization: `Bearer ${settings.token}` };
   for (const name of ['content-type','content-length','range','if-none-match','if-modified-since','x-mochimono-mime','x-mochimono-thumb-version','x-mochimono-width','x-mochimono-height','x-mochimono-duration','x-mochimono-source-mime','x-mochimono-delete-password']) {
@@ -304,6 +308,8 @@ async function proxyApi(req, res, url) {
   }
   const body = ['GET', 'HEAD'].includes(req.method) ? undefined : req;
   const controller = new AbortController();
+  const close = () => { if (!res.writableFinished) controller.abort(); };
+  res.once('close', close);
   let response;
   try {
     response = await fetch(`${settings.server}${url.pathname}${url.search}`, {
@@ -315,7 +321,7 @@ async function proxyApi(req, res, url) {
       signal: controller.signal
     });
   } catch {
-    if (!res.headersSent) json(res, 503, { error: 'Mochimono Server is offline' });
+    if (!res.destroyed && !res.headersSent) json(res, 503, { error: 'Mochimono Server is offline' });
     return;
   }
 
@@ -332,28 +338,20 @@ async function proxyApi(req, res, url) {
 
   const source = Readable.fromWeb(response.body);
   source.on('error', () => {});
-  const abort = () => {
-    if (!controller.signal.aborted) controller.abort();
-    if (!source.destroyed) source.destroy();
-  };
-  const close = () => { if (!res.writableFinished) abort(); };
-  req.once('aborted', abort);
-  res.once('close', close);
   try {
-    await pipeline(source, res);
+    await pipeline(source, res, { signal:controller.signal });
   } catch (error) {
     const expected = controller.signal.aborted || res.destroyed || req.destroyed ||
       error?.code === 'ERR_STREAM_PREMATURE_CLOSE' || /terminated|aborted|premature close/i.test(String(error?.message || ''));
     if (!expected) throw error;
   } finally {
-    req.off('aborted', abort);
     res.off('close', close);
   }
 }
 
 export async function handleClientGateway(req, res, url) {
   if (req.method === 'GET' && url.pathname === '/api/client/catalog-events') {
-    streamLocalCatalogEvents(req, res);
+    streamLocalCatalogEvents(res);
     return true;
   }
   if (req.method === 'GET' && url.pathname === '/api/health') {
@@ -384,16 +382,6 @@ export async function handleClientGateway(req, res, url) {
     const path = String(url.searchParams.get('path') || '');
     const after = url.searchParams.get('after');
     const catalog = localCatalog(url.searchParams.get('limit'), path, after, url.searchParams.get('media') === '1');
-    const media = catalog.files.filter(file => /^(image|video)\//.test(file.mime));
-    let cursor = 0;
-    await Promise.all(Array.from({ length:Math.min(16, media.length) }, async () => {
-      while (cursor < media.length) {
-        const file = media[cursor++];
-        const thumb = await providerThumbnail(file.hash);
-        file.previewReady = Boolean(thumb);
-        if (thumb) { file.width = thumb.width; file.height = thumb.height; }
-      }
-    }));
     json(res, 200, catalog);
     return true;
   }
@@ -443,17 +431,6 @@ export async function handleClientGateway(req, res, url) {
     if (candidate && await serveLocalObject(req, res, candidate, url.searchParams.get('background') !== '1')) return true;
   }
 
-  const thumb = /^\/api\/thumbs\/([a-f0-9]{64})$/.exec(url.pathname);
-  if (thumb && (req.method === 'GET' || req.method === 'HEAD')) {
-    // Serve an existing provider preview immediately. Missing provider generation
-    // is queued by the batched /api/thumbs/check path; otherwise fall through to
-    // the server thumbnail for the same content hash.
-    if (await serveProviderThumbnail(req, res, thumb[1])) return true;
-    if (url.searchParams.get('local') === '1') {
-      json(res, 404, { error:'Thumbnail not cached locally' });
-      return true;
-    }
-  }
   if (url.pathname === '/files' || url.pathname.startsWith('/files/')) {
     if (!await serveLibrary(res, url.pathname)) json(res, 404, { error: 'Not found' });
     return true;

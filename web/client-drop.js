@@ -86,11 +86,12 @@ if (location.pathname.startsWith('/files')) {
       addedAt,
       exactImportIds: String(importId)
     };
+    if (data.previewReady === true) base.previewReady = true;
     if (data.existing) return base;
     return {
       ...base,
       size: data.size,
-      mime: item.file.type || 'application/octet-stream',
+      mime: data.mime,
       ...data.date,
       createdAt: addedAt,
       importIds: [importId],
@@ -157,6 +158,7 @@ if (location.pathname.startsWith('/files')) {
     let added = 0;
     let existing = 0;
     let ignored = 0;
+    let missingPreviews = 0;
     const duplicates = [];
 
     for (let index = 0; index < files.length; index++) {
@@ -168,6 +170,7 @@ if (location.pathname.startsWith('/files')) {
       });
       if (data.ignored) ignored++;
       else {
+        if (data.previewReady === false) missingPreviews++;
         const addedAt = new Date(liveStartedAt - index).toISOString();
         queueLive(liveFile(data, item, importId, addedAt));
         if (data.existing) { existing++; duplicates.push(data); }
@@ -183,7 +186,7 @@ if (location.pathname.startsWith('/files')) {
     const parts = [`${handled.toLocaleString()} / ${files.length.toLocaleString()}`, `${added.toLocaleString()} new`];
     if (ignored) parts.push(`${ignored.toLocaleString()} ignored`);
     result.querySelector('[data-import-meta]').textContent = parts.join(' · ');
-    result.querySelector('[data-import-note]').textContent = 'Added once · not watched.';
+    result.querySelector('[data-import-note]').textContent = missingPreviews ? `${missingPreviews.toLocaleString()} thumbnails unavailable` : 'Added once · not watched.';
 
     const duplicateBox = result.querySelector('[data-import-dupes]');
     duplicateBox.innerHTML = duplicates.length ? `

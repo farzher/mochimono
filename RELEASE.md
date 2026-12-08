@@ -40,43 +40,53 @@ Build the server release from a Git checkout on Linux for the target architectur
 
 ```sh
 npm run release:server
+tar -C dist/server -czf mochimono-server.tar.gz .
+scp mochimono-server.tar.gz youruser@yourserver:~/
 ```
 
-The finished directory is `dist/server`. It contains its own Node runtime and **no npm runtime dependencies**: no `sharp`, `heic-decode`, `ffmpeg-static`, or `node-datachannel`. Building the server therefore does not install native media packages at all.
+Build on a compatible Linux distribution as well as the matching architecture. Extract the archive on the target host into a fresh directory before running the install commands below. The finished build directory is `dist/server`. It contains its own Node runtime and **no npm runtime dependencies**: no `sharp`, `heic-decode`, `ffmpeg-static`, or `node-datachannel`. Building the server therefore does not install native media packages at all.
 
 No Node/npm installation is required on the VPS after the release directory has been built. A typical Debian/Ubuntu deployment from inside the extracted server release is:
 
 ```sh
 sudo useradd --system --home /var/lib/mochimono --shell /usr/sbin/nologin mochimono
-sudo mkdir -p /opt/mochimono /var/lib/mochimono
+sudo install -d -m 0755 /opt/mochimono
 sudo cp -a . /opt/mochimono/
 sudo chown -R root:root /opt/mochimono
-sudo chown -R mochimono:mochimono /var/lib/mochimono
+sudo install -d -m 0700 -o mochimono -g mochimono /var/lib/mochimono
 
-sudo cp deploy/mochimono.env.example /etc/mochimono.env
-sudo chmod 600 /etc/mochimono.env
-sudo editor /etc/mochimono.env
+sudo install -m 0600 deploy/mochimono.env.example /etc/mochimono.env
+sudoedit /etc/mochimono.env
 
 sudo cp deploy/mochimono.service /etc/systemd/system/mochimono.service
 sudo systemctl daemon-reload
 sudo systemctl enable --now mochimono
 ```
 
-Generate a long random `MOCHIMONO_TOKEN`; do not use the example value. Keep `MOCHIMONO_DATA=/var/lib/mochimono`. The service binds to `127.0.0.1:8642` by default so it is not directly exposed to the Internet.
+Set `MOCHIMONO_ORIGIN` to the exact HTTPS URL (no trailing slash) and set a strong `MOCHIMONO_ADMIN_PASSWORD` before the first start. Keep `MOCHIMONO_DATA=/var/lib/mochimono`. The gateway listens only on loopback. The production release does not use the development `MOCHIMONO_TOKEN` or `MOCHIMONO_PASSWORD`.
+
+Sign in at the HTTPS hostname with the bootstrap admin credentials. The login opens `/admin`; create library accounts there, set storage limits, reset passwords, disable accounts, or revoke sessions. Admin has no media library or Agent login. After the first login remove `MOCHIMONO_ADMIN_USERNAME` and `MOCHIMONO_ADMIN_PASSWORD` from `/etc/mochimono.env` and restart; the account is already stored. Editing bootstrap variables does not reset an existing admin. Each user should use a separate OS login or Agent profile; the Agent is a local app with its own persistent library and settings.
+
+### Data and limits
+
+- `accounts.sqlite` holds accounts, scrypt password hashes, and hashed session tokens. Back it up along with `libraries/`. Stop Mochimono or use a coordinated snapshot that includes the SQLite sidecar files. Keep backups outside the host's shared data volume.
+- `libraries/<account-id>/` holds a private SQLite catalog, object files, renditions, and thumbnails. Library processes are accessed over private local sockets, not public ports. They run under the Mochimono service account, not separate Linux users. Do not point a development or second server process at these directories.
+- Account limits cover the bytes kept in media files, plus space reserved for in-flight media writes. They do not include catalog metadata, database journals, catalog exports, logs, or filesystem overhead. A lower limit does not delete existing files. Put `/var/lib/mochimono` on a separate filesystem or give it an OS-enforced quota so it cannot fill Nextcloud's disk. Leave room for metadata and maintenance.
+- Library accounts start empty. A single-account development catalog is not opened or migrated by the production gateway. Start with a fresh data directory and re-import from the original files or a backup.
 
 The low-resource example also sets `MOCHIMONO_SCRUB_DAYS=0`. That disables scheduled full-object integrity scans, which can otherwise consume substantial disk bandwidth and CPU on a tiny VPS. Manual integrity verification remains available, and scheduled scrubbing can be enabled later if the server has enough headroom.
 
 ### Nginx
 
-Install Nginx, copy/adapt `deploy/nginx.conf` inside the Nginx `http` context (the normal Debian/Ubuntu `sites-enabled` location is fine), set your real `server_name`, then add TLS with your normal certificate tooling.
+Use the reverse proxy already serving Nextcloud. Add Mochimono as a separate HTTPS hostname, not a path under Nextcloud. For Nginx, adapt `deploy/nginx.conf` as a new site with your hostname and certificate paths; keep the Nextcloud site unchanged. HTTP should redirect to HTTPS, not proxy credentials. Do not expose port `8642` directly. For a first deployment, restrict the new site to a VPN or trusted addresses.
 
-The example deliberately disables request/response buffering for the Mochimono upstream. Large object uploads and downloads therefore stream through Nginx instead of being duplicated into proxy temp files or buffered in RAM. The upgrade headers also allow protocols that use HTTP connection upgrades.
+The example disables request/response buffering for this site only. Large object uploads and downloads stream through Nginx. Friend Drive rendezvous is disabled by default; opt in with `MOCHIMONO_FRIEND_SIGNALING=1` only if you plan to expose that separate service on the same origin.
 
 ### Small VPS resource profile
 
 The supplied systemd unit is aimed at a small 1 GB-class VPS:
 
-- Node old-space capped at 256 MB
+- Node old-space capped at 128 MB for the gateway and each library worker; the example runs one active library worker at a time
 - soft service pressure at 256 MB
 - hard service memory ceiling at 384 MB
 - no image/video processing on the VPS unless the optional thumbnail worker is enabled
@@ -85,7 +95,7 @@ The supplied systemd unit is aimed at a small 1 GB-class VPS:
 - automatic restart on failure
 - persistent writes restricted to `/var/lib/mochimono`
 
-SQLite uses WAL + `synchronous=NORMAL`, and object/thumbnail bytes are streamed from disk. Normal server work should therefore mostly be SQLite queries plus file/network I/O rather than CPU-heavy media work.
+SQLite library catalogs use WAL + `synchronous=NORMAL`, and object/thumbnail bytes stream from disk. The worker limit controls simultaneous active libraries, not the number of accounts. Higher concurrency needs more RAM and I/O capacity; long-running streams can keep a worker busy. Size the service for the memory left after Nextcloud, not the host's total RAM. Before opening the site to the Internet, validate login and session revocation, cross-account isolation, concurrent quota enforcement, backup and restore, and resource usage alongside Nextcloud on the target host.
 
 ## Pre-release data contract
 

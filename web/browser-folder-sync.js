@@ -6,6 +6,8 @@ const DB_VERSION = 1;
 const SOURCES = 'sources';
 const FILES = 'files';
 const AUTO_SYNC_MS = 5 * 60 * 1000;
+const CLOUD_RECHECK_MS = 24 * 60 * 60 * 1000;
+const AUTO_RETRY_MS = 15 * 60 * 1000;
 const MEDIA_EXTENSIONS = new Set([
   'jpg','jpeg','png','gif','webp','heic','heif','avif','bmp','tif','tiff',
   'mp4','m4v','mov','mkv','webm','avi','mpg','mpeg','m2v','mts','m2ts','3gp'
@@ -112,10 +114,22 @@ function normalizeSource(source) {
 }
 
 async function request(path, options = {}) {
-  const response = await fetch(path, options);
-  const data = await response.json().catch(() => ({}));
-  if (!response.ok) throw new Error(data.error || response.statusText);
-  return data;
+  try {
+    let signal = options.signal;
+    if (options.method !== 'PUT') {
+      const timeout = AbortSignal.timeout(25_000);
+      signal = signal ? AbortSignal.any([signal, timeout]) : timeout;
+    }
+    const response = await fetch(path, { ...options, signal });
+    if (!response.ok) {
+      const data = await response.json().catch(() => ({}));
+      throw new Error(data.error || response.statusText);
+    }
+    return await response.json();
+  } catch (error) {
+    if (error.name === 'TimeoutError') throw new Error(`Backup request timed out (${path.split('?')[0]})`);
+    throw error;
+  }
 }
 
 const BROWSER_PROTECTION_ID = 'mochimono:browser-protection-id';
@@ -461,7 +475,7 @@ async function syncSource(id, { userGesture = false, forceUpload = false } = {})
   };
   progress({},true);
   try {
-    const mode=source.cloud&&!forceUpload ? await request('/api/client/protection/settings') : null;
+    const mode=source.cloud&&!forceUpload ? await request('/api/client/protection/settings', { signal }) : null;
     const upload=source.cloud&&(forceUpload||mode.background!=='paused');
     const previous = await manifestFor(source.id);
     const next = [];
@@ -470,6 +484,7 @@ async function syncSource(id, { userGesture = false, forceUpload = false } = {})
     let scanned = 0;
     let transferred = 0;
     let skipped = 0;
+    let changed = false;
     const flush = async () => {
       if (!batch.length) return;
       if (!await sourceById(source.id)) throw new Error('Folder removed');
@@ -496,7 +511,10 @@ async function syncSource(id, { userGesture = false, forceUpload = false } = {})
         mime:mimeFor(file, path), cloudSynced:false
       };
       next.push(row);
-      if (!same) batch.push(row);
+      if (!same) {
+        changed = true;
+        batch.push(row);
+      }
       if (upload) uploads.push({ handle:item.handle, row });
       else skipped++;
       scanned++;
@@ -507,15 +525,19 @@ async function syncSource(id, { userGesture = false, forceUpload = false } = {})
       progress({ scanned, transferred, skipped, current:path });
     }
     await flush();
-    await replaceManifest(source.id, next);
+    changed ||= next.length !== previous.size;
+    if (changed) await replaceManifest(source.id, next);
     let finished = { removed:0 };
     let previewError = source.previewError || '';
+    const cloudDirty = source.cloud && (changed || source.cloudDirty);
+    const cloudDue = Date.now() - (Date.parse(source.lastCloudChecked) || 0) >= CLOUD_RECHECK_MS;
+    const checkCloud = upload && (forceUpload || userGesture || cloudDirty || cloudDue || !source.importId || source.lastError);
 
-    if (upload) {
+    if (checkCloud) {
       signal.throwIfAborted();
       progress({ phase:'checking-backup', scanned }, true);
       const started = await request('/api/client/import/start', {
-        method:'POST', headers:{ 'content-type':'application/json' },
+        method:'POST', headers:{ 'content-type':'application/json' }, signal,
         body:JSON.stringify({ label:source.name, importId:source.importId || 0,
           rootPath:source.rootPath || source.name, scope:source.scope, browser:true, cloud:true })
       });
@@ -534,7 +556,7 @@ async function syncSource(id, { userGesture = false, forceUpload = false } = {})
       for (let offset = 0; offset < next.length; offset += 1000) {
         await request(`/api/client/import/seen?session=${encodeURIComponent(started.session)}`, {
           method:'POST', headers:{ 'content-type':'application/json' },
-          body:JSON.stringify({ paths:next.slice(offset, offset + 1000).map(row => row.path) })
+          body:JSON.stringify({ paths:next.slice(offset, offset + 1000).map(row => row.path) }), signal
         });
       }
       const knownHashes = [...new Set(uploads.filter(({ row }) => (row.contentHashReady || row.cloudSynced) && /^[a-f0-9]{64}$/.test(row.hash)).map(({ row }) => row.hash))];
@@ -542,7 +564,7 @@ async function syncSource(id, { userGesture = false, forceUpload = false } = {})
       const ignored = new Set();
       for (let offset = 0; offset < knownHashes.length; offset += 1000) {
         const checked = await request('/api/objects/check', { method:'POST', headers:{ 'content-type':'application/json' },
-          body:JSON.stringify({ hashes:knownHashes.slice(offset, offset + 1000) }) });
+          body:JSON.stringify({ hashes:knownHashes.slice(offset, offset + 1000) }), signal });
         for (const hash of checked.known || []) present.add(hash);
         for (const hash of checked.ignored || []) ignored.add(hash);
       }
@@ -607,7 +629,7 @@ async function syncSource(id, { userGesture = false, forceUpload = false } = {})
       }));
       if (uploadError) throw uploadError;
       progress({ phase:'saving-backup', scanned, transferred }, true);
-      finished = await request(`/api/client/import/finish?session=${encodeURIComponent(started.session)}`, { method:'POST' });
+      finished = await request(`/api/client/import/finish?session=${encodeURIComponent(started.session)}`, { method:'POST', signal });
       try {
         previewError = await saveCloudPreviews(uploads, signal, (checked, total) => {
           progress({ phase:'saving-previews', scanned, transferred:checked, total }, checked === 0);
@@ -626,10 +648,13 @@ async function syncSource(id, { userGesture = false, forceUpload = false } = {})
     latest.importId=source.importId;
     latest.lastSynced=new Date().toISOString();
     latest.lastError='';
+    latest.retryAt = 0;
+    latest.cloudDirty = Boolean(cloudDirty && !checkCloud);
+    if (checkCloud) latest.lastCloudChecked = latest.lastSynced;
     latest.previewError=latest.cloud ? previewError : '';
     await saveSource(latest);
-    await publishSource(latest,next);
-    if(source.cloud){
+    if (changed || checkCloud) await publishSource(latest,next);
+    if (source.cloud && (changed || checkCloud)) {
       await publishProtectionIntents();
       window.mochimonoLibrary?.refresh?.().catch?.(()=>{});
     }
@@ -639,6 +664,8 @@ async function syncSource(id, { userGesture = false, forceUpload = false } = {})
     const latest=await sourceById(source.id).catch(()=>null);
     if(latest){
       latest.lastError=error.message||String(error);
+      latest.retryAt = signal.aborted ? 0 : Date.now() + AUTO_RETRY_MS;
+      if (source.cloud) latest.cloudDirty = true;
       await saveSource(latest).catch(()=>{});
     } else await replaceManifest(source.id, []).catch(() => {});
     emitSync({ id:source.id, name:latest?.name||source.name, state:'error', error:error.message||String(error) });
@@ -956,7 +983,7 @@ async function autoSync() {
   const now = Date.now();
   for (const source of sources) {
     const last = source.lastSynced ? new Date(source.lastSynced).getTime() : 0;
-    if (last && now - last < AUTO_SYNC_MS) continue;
+    if ((last && now - last < AUTO_SYNC_MS) || now < (source.retryAt || 0)) continue;
     if (await permission(source.handle, false) !== 'granted') continue;
     queueSourceSync(source.id,source.name);
   }
@@ -976,7 +1003,7 @@ document.addEventListener('visibilitychange', () => {
 window.addEventListener('mochimono:catalog-updated', () => restoreBrowserFiles().catch(() => {}));
 
 scheduleAuto();
-setTimeout(() => autoSync().catch(() => {}), 1500);
+setTimeout(() => autoSync().catch(() => {}), 45_000);
 setTimeout(() => restoreBrowserFiles().catch(() => {}), 100);
 installViewerBridge();
 

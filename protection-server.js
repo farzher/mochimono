@@ -1,7 +1,7 @@
 import { db, json, now, readJson, DATA_DIR, devPreview } from './lib/server-context.js';
 import { objectPath, removeObject } from './lib/store.js';
 import { stat } from 'node:fs/promises';
-import { cleanupThumbnail } from './thumbnail-server.js';
+import { cleanupThumbnail, THUMB_VERSION } from './thumbnail-server.js';
 import { BACKUP_TARGETS, evaluateBackup } from './lib/backup-health.js';
 import { storageIdentity } from './lib/storage-identity.js';
 
@@ -906,6 +906,8 @@ export async function handleProtectionServer(req, res, url) {
     const suppressed = new Set();
     const active = new Set();
     const candidates = [];
+    const includePreviews = body.includePreviews === true;
+    const previewReady = [];
     for (let offset = 0; offset < unique.length; offset += 400) {
       const chunk = unique.slice(offset, offset + 400);
       if (!chunk.length) continue;
@@ -919,10 +921,16 @@ export async function handleProtectionServer(req, res, url) {
         )
       `).all(...chunk)) suppressed.add(row.hash);
       for (const row of db.prepare(`
-        SELECT o.hash,o.size FROM objects o
+        SELECT o.hash,o.size${includePreviews ? ', t.object_hash IS NOT NULL AS previewReady' : ''}
+        FROM objects o
+        ${includePreviews ? `LEFT JOIN thumbnails t ON t.object_hash=o.hash AND t.version=${THUMB_VERSION}` : ''}
         WHERE o.state='active' AND o.hash IN (${marks})
           AND NOT EXISTS(SELECT 1 FROM object_integrity oi WHERE oi.hash=o.hash AND oi.status!='healthy')
-      `).all(...chunk)) candidates.push(row);
+      `).all(...chunk)) {
+        if (suppressed.has(row.hash)) continue;
+        candidates.push(row);
+        if (row.previewReady) previewReady.push(row.hash);
+      }
     }
     let at = 0;
     await Promise.all(Array.from({ length:Math.min(8,candidates.length) }, async () => {
@@ -932,7 +940,7 @@ export async function handleProtectionServer(req, res, url) {
         if (info?.isFile() && info.size === row.size) active.add(row.hash);
       }
     }));
-    const result = { known: [], missing: [], ignored: [] };
+    const result = { known: [], missing: [], ignored: [], ...(includePreviews ? { previewReady } : {}) };
     for (const hash of hashes) {
       if (suppressed.has(hash)) result.ignored.push(hash);
       else if (active.has(hash)) result.known.push(hash);

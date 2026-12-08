@@ -6,12 +6,14 @@ import { Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { DATA_DIR, db, json, now, readJson } from './lib/server-context.js';
 import { validHash } from './lib/store.js';
+import { forgetMedia, reserveMedia } from './lib/server-quota.js';
 
 export const THUMB_VERSION = 1;
 const MAX_THUMB_BYTES = 5 * 1024 * 1024;
 export const PRIORITY_WINDOW_MS = 120_000;
 const uploadLocks = new Map();
 const previewListeners = new Set();
+const demandListeners = new Set();
 let onThumbnailDemand;
 export function subscribeThumbnailDemand(callback) { onThumbnailDemand = callback; }
 const thumbPath = hash => join(DATA_DIR, 'thumbs', hash.slice(0, 2), `${hash}.webp`);
@@ -33,24 +35,32 @@ function durationHeader(req) {
 async function writeThumbnail(input, destination) {
   await mkdir(dirname(destination), { recursive:true });
   const temp = `${destination}.tmp-${randomUUID()}`;
+  const reservation = reserveMedia(input);
   let size = 0;
   const limiter = new Transform({
     transform(chunk, encoding, callback) {
+      try { reservation.add(chunk.length); }
+      catch (error) { return callback(error); }
       size += chunk.length;
       callback(size > MAX_THUMB_BYTES ? Object.assign(new Error('Thumbnail too large'), { status:413 }) : null, chunk);
     }
   });
   try {
-    await pipeline(input, limiter, createWriteStream(temp, { flags:'wx' }));
+    const source = input.headers ? input.iterator({ destroyOnReturn:false }) : input;
+    await pipeline(source, limiter, createWriteStream(temp, { flags:'wx' }));
     await rename(temp, destination);
+    reservation.install(destination);
     return size;
   } catch (error) {
     await rm(temp, { force:true }).catch(() => {});
     throw error;
+  } finally {
+    reservation.release();
   }
 }
 
 const thumbnailRow = db.prepare('SELECT * FROM thumbnails WHERE object_hash=? AND version=?');
+const forgetThumbnail = db.prepare('DELETE FROM thumbnails WHERE object_hash=?');
 
 async function serveThumbnail(req, res, hash, url) {
   // Open a stable byte stream before letting another upload replace the file.
@@ -59,30 +69,35 @@ async function serveThumbnail(req, res, hash, url) {
     if (res.destroyed) return null;
     const row = thumbnailRow.get(hash, THUMB_VERSION);
     if (!row) return null;
+    const revision = url.searchParams.get('rev');
+    if (revision && revision !== row.created_at) return null;
+    const etag = `"${hash}-thumb-${THUMB_VERSION}-${row.created_at}"`;
+    const cacheControl = revision ? 'private, max-age=31536000, immutable' : 'private, no-cache';
+    if (req.headers['if-none-match'] === etag) return { etag, cacheControl };
     const file = await open(thumbPath(hash), 'r').catch(error => {
       if (error.code !== 'ENOENT') throw error;
-      db.prepare('DELETE FROM thumbnails WHERE object_hash=?').run(hash);
+      forgetThumbnail.run(hash);
+      onThumbnailDemand?.();
       return null;
     });
-    return file ? { row, file } : null;
+    return file ? { row, file, etag, cacheControl } : null;
   });
   uploadLocks.set(hash, pending);
   let entry;
   try { entry = await pending; }
   finally { if (uploadLocks.get(hash) === pending) uploadLocks.delete(hash); }
   if (!entry) {
-    if (!res.destroyed) json(res, 404, { error:'Thumbnail not found' });
+    if (!res.destroyed) {
+      res.setHeader('cache-control', 'no-store');
+      json(res, 404, { error:'Thumbnail not found' });
+    }
     return;
   }
 
-  const { row, file } = entry;
+  const { row, file, etag, cacheControl } = entry;
   try {
     if (res.destroyed) return;
-    const revision = url.searchParams.get('rev');
-    if (revision && revision !== row.created_at) return json(res, 404, { error:'Thumbnail revision changed' });
-    const etag = `"${hash}-thumb-${THUMB_VERSION}-${row.created_at}"`;
-    const cacheControl = revision ? 'private, max-age=31536000, immutable' : 'private, no-cache';
-    if (req.headers['if-none-match'] === etag) {
+    if (!file) {
       res.writeHead(304, { etag, 'cache-control':cacheControl });
       return res.end();
     }
@@ -97,7 +112,7 @@ async function serveThumbnail(req, res, hash, url) {
     });
     if (req.method === 'HEAD') return res.end();
     await pipeline(file.createReadStream(), res);
-  } finally { await file.close(); }
+  } finally { await file?.close(); }
 }
 
 const mediaExtensions = () => [
@@ -138,6 +153,7 @@ function missingThumbnails(res, url) {
   if (imports.length > 100) return json(res, 400, { error:'Too many imports' });
   const limit = Math.max(1, Math.min(500, Number(url.searchParams.get('limit') || 100)));
   const priorityOnly = url.searchParams.get('priority') === '1';
+  const after = String(url.searchParams.get('after') || '');
   const importMarks = imports.map(() => '?').join(',');
   const extensions = mediaExtensions();
   const declarationSql = `(lower(s.filename) NOT LIKE '%.d.mts' AND lower(s.filename) NOT LIKE '%.d.cts' AND lower(s.filename) NOT LIKE '%.d.ts')`;
@@ -145,33 +161,34 @@ function missingThumbnails(res, url) {
   if (priorityOnly) {
     const priorityCutoff = new Date(Date.now() - PRIORITY_WINDOW_MS).toISOString();
     objects = db.prepare(`
-      SELECT o.hash, o.size, o.mime, MAX(r.requested_at) AS requestedAt
+      SELECT o.hash, o.size, o.mime, r.requested_at AS requestedAt
       FROM thumbnail_requests r
       JOIN objects o ON o.hash = r.object_hash
-      JOIN sources s ON s.object_hash = o.hash
       LEFT JOIN thumbnails t ON t.object_hash = o.hash AND t.version = ?
-      WHERE s.import_id IN (${importMarks}) AND r.requested_at >= ? AND o.state = 'active' AND t.object_hash IS NULL
-        AND ${declarationSql}
-      GROUP BY o.hash, o.size, o.mime
-      ORDER BY requestedAt DESC, o.size ASC, o.hash
+      WHERE r.requested_at >= ? AND o.state = 'active' AND t.object_hash IS NULL
+        AND EXISTS (SELECT 1 FROM sources s WHERE s.object_hash = o.hash AND s.import_id IN (${importMarks}) AND ${declarationSql})
+      ORDER BY r.requested_at DESC, r.object_hash DESC
       LIMIT ?
-    `).all(THUMB_VERSION, ...imports, priorityCutoff, limit);
+    `).all(THUMB_VERSION, priorityCutoff, ...imports, limit);
   } else {
     const extensionSql = extensions.map(extension => `lower(s.filename) LIKE '%${extension}'`).join(' OR ');
     objects = db.prepare(`
       SELECT o.hash, o.size, o.mime, NULL AS requestedAt
       FROM sources s
-      JOIN objects o ON o.hash = s.object_hash
-      LEFT JOIN thumbnails t ON t.object_hash = o.hash AND t.version = ?
-      WHERE s.import_id IN (${importMarks}) AND o.state = 'active' AND t.object_hash IS NULL
+      CROSS JOIN objects o ON o.hash = s.object_hash
+      LEFT JOIN thumbnails t ON t.object_hash = s.object_hash AND t.version = ?
+      WHERE s.import_id IN (${importMarks}) AND s.object_hash > ? AND o.state = 'active' AND t.object_hash IS NULL
         AND ${declarationSql}
         AND (o.mime LIKE 'image/%' OR o.mime LIKE 'video/%' OR ${extensionSql})
-      GROUP BY o.hash, o.size, o.mime
-      ORDER BY o.size ASC, o.hash
+      GROUP BY s.object_hash
+      ORDER BY s.object_hash
       LIMIT ?
-    `).all(THUMB_VERSION, ...imports, limit);
+    `).all(THUMB_VERSION, ...imports, after, limit);
   }
-  json(res, 200, { version:THUMB_VERSION, files:hydrateMissing(objects, imports, extensions) });
+  json(res, 200, {
+    version:THUMB_VERSION, files:hydrateMissing(objects, imports, extensions),
+    nextAfter:!priorityOnly && objects.length === limit ? objects.at(-1).hash : null
+  });
 }
 
 function cleanHashes(body) {
@@ -181,12 +198,13 @@ function cleanHashes(body) {
   return [...new Set(body.hashes.map(String).filter(validHash))];
 }
 
-function thumbnailStatuses(hashes) {
+function thumbnailStatuses(hashes, includeSource) {
   if (!hashes.length) return [];
   const marks = hashes.map(() => '?').join(',');
   return db.prepare(`
-    SELECT o.hash, o.size, o.mime,
-           COALESCE((SELECT MIN(s.filename) FROM sources s WHERE s.object_hash = o.hash), o.hash) AS filename,
+    SELECT o.hash,
+           ${includeSource ? `o.size, o.mime,
+           CASE WHEN t.object_hash IS NULL THEN COALESCE((SELECT MIN(s.filename) FROM sources s WHERE s.object_hash = o.hash), o.hash) END AS filename,` : ''}
            CASE WHEN t.object_hash IS NULL THEN 0 ELSE 1 END AS ready,
            COALESCE(t.width, 0) AS width,
            COALESCE(t.height, 0) AS height,
@@ -200,19 +218,31 @@ function thumbnailStatuses(hashes) {
 
 async function checkThumbnails(req, res) {
   const body = await readJson(req, 128 * 1024);
-  const statuses = thumbnailStatuses(cleanHashes(body));
-  const thumbnails = statuses.filter(row => row.ready).map(({ ready, size, mime, filename, retryAt, ...row }) => row);
-  const missing = statuses.filter(row => !row.ready && !isDeclarationName(row.filename)).map(({ ready, width, height, duration, previewRevision, retryAt, ...row }) => row);
-  const failures = statuses.filter(row => !row.ready && row.retryAt > Date.now())
-    .map(row => ({ hash:row.hash, unavailable:true, retryAfterMs:30_000 }));
-  if (body.request === true && missing.length) requestThumbnails(missing);
-  json(res, 200, {
-    version:THUMB_VERSION, thumbnails, failures,
-    ...(body.statusOnly === true ? {} : { missing })
-  });
+  const hashes = cleanHashes(body);
+  const statusOnly = body.statusOnly === true;
+  const request = body.request === true;
+  const statuses = thumbnailStatuses(hashes, request || !statusOnly);
+  const thumbnails = [];
+  const missing = [];
+  const failures = [];
+  const demand = [];
+  const timestamp = Date.now();
+  for (const { hash, ready, width, height, duration, previewRevision, retryAt, size, mime, filename } of statuses) {
+    if (ready) {
+      thumbnails.push({ hash, width, height, duration, previewRevision });
+    } else if (!isDeclarationName(filename)) {
+      if (!statusOnly) missing.push({ hash, size, mime, filename });
+      // A server decode failure doesn't mean an Agent can't supply the preview.
+      if (request) demand.push(hash);
+      if (retryAt > timestamp) failures.push({ hash, unavailable:true, retryAfterMs:30_000 });
+    }
+  }
+  if (demand.length) requestThumbnails(demand);
+  json(res, 200, { version:THUMB_VERSION, thumbnails, failures, ...(statusOnly ? {} : { missing }) });
 }
 
-function streamPreviewEvents(res) {
+function streamPreviewEvents(res, demandOnly) {
+  const listeners = demandOnly ? demandListeners : previewListeners;
   res.writeHead(200, {
     'content-type':'text/event-stream',
     'cache-control':'no-store',
@@ -221,32 +251,35 @@ function streamPreviewEvents(res) {
   const send = message => { if (!res.destroyed && !res.write(message)) res.destroy(); };
   const heartbeat = setInterval(() => send(': heartbeat\n\n'), 25_000);
   heartbeat.unref();
-  previewListeners.add(send);
+  listeners.add(send);
   res.once('close', () => {
-    previewListeners.delete(send);
+    listeners.delete(send);
     clearInterval(heartbeat);
   });
   send(': connected\n\n');
 }
 
-function requestThumbnails(missing) {
+function requestThumbnails(hashes) {
   const insert = db.prepare(`
     INSERT INTO thumbnail_requests(object_hash, requested_at) VALUES(?, ?)
     ON CONFLICT(object_hash) DO UPDATE SET requested_at = excluded.requested_at
     WHERE thumbnail_requests.requested_at < ?
   `);
   const timestamp = now();
-  const refreshBefore = new Date(Date.now() - 5000).toISOString();
+  const refreshBefore = new Date(Date.now() - PRIORITY_WINDOW_MS / 2).toISOString();
   let changed = 0;
   try {
     db.exec('BEGIN IMMEDIATE');
-    for (const { hash } of missing) changed += Number(insert.run(hash, timestamp, refreshBefore).changes);
+    for (const hash of hashes) changed += Number(insert.run(hash, timestamp, refreshBefore).changes);
     db.exec('COMMIT');
   } catch (error) {
     try { db.exec('ROLLBACK'); } catch {}
     throw error;
   }
-  if (changed) onThumbnailDemand?.();
+  if (changed) {
+    onThumbnailDemand?.();
+    for (const send of demandListeners) send('event: demand\ndata: {}\n\n');
+  }
 }
 
 async function uploadThumbnail(req, res, hash) {
@@ -302,7 +335,9 @@ export async function cleanupThumbnail(hash) {
     db.prepare('DELETE FROM thumbnails WHERE object_hash=?').run(hash);
     db.prepare('DELETE FROM thumbnail_requests WHERE object_hash=?').run(hash);
     db.prepare('DELETE FROM thumbnail_backfill_failures WHERE object_hash=?').run(hash);
-    await rm(thumbPath(hash), { force:true });
+    const path = thumbPath(hash);
+    await rm(path, { force:true });
+    forgetMedia(path);
   });
   uploadLocks.set(hash, pending);
   try { await pending; }
@@ -312,7 +347,7 @@ export async function cleanupThumbnail(hash) {
 export async function handleThumbnails(req, res, url) {
   if (!url.pathname.startsWith('/api/thumbs')) return false;
   if (req.method === 'GET' && url.pathname === '/api/thumbs/events') {
-    streamPreviewEvents(res);
+    streamPreviewEvents(res, url.searchParams.get('demand') === '1');
     return true;
   }
   if (req.method === 'GET' && url.pathname === '/api/thumbs/missing') {

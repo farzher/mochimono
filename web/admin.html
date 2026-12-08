@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Mochimono Admin</title>
+  <link rel="stylesheet" href="/admin.css">
+  <script type="module" src="/admin.js"></script>
+</head>
+<body>
+  <main>
+    <header><h1>Accounts</h1><button id="logout" type="button">Log out</button></header>
+    <p id="status" role="status"></p>
+    <form id="create">
+      <h2>New account</h2>
+      <label>Username <input name="username" required minlength="2" maxlength="64" autocomplete="off"></label>
+      <label>Password <input name="password" type="password" required minlength="12" maxlength="256" autocomplete="new-password"></label>
+      <label>Storage limit (GiB) <input name="quota" type="number" required min="0.01" step="any"></label>
+      <button>Create account</button>
+    </form>
+    <div id="accounts"></div>
+    <form id="password">
+      <h2>Admin password</h2>
+      <label>Current password <input name="currentPassword" type="password" required autocomplete="current-password"></label>
+      <label>New password <input name="password" type="password" required minlength="12" maxlength="256" autocomplete="new-password"></label>
+      <button>Change password</button>
+    </form>
+  </main>
+  <template id="account">
+    <form>
+      <h2></h2>
+      <label>Storage limit (GiB) <input name="quota" type="number" required min="0.01" step="any"></label>
+      <label>New password <input name="password" type="password" minlength="12" maxlength="256" autocomplete="new-password"></label>
+      <label class="check"><input name="enabled" type="checkbox"> Enabled</label>
+      <div class="actions"><button>Save</button> <button name="revoke" type="button">Revoke sessions</button></div>
+    </form>
+  </template>
+</body>
+</html>

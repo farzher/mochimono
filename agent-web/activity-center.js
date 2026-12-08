@@ -16,6 +16,8 @@ if (host) {
   let lastModel = null;
   let work = {jobs:[]};
   let workPending = null;
+  let workTimer = 0;
+  let lastSnapshot = null;
   let lastRefreshAt = 0;
   let interactionUntil = 0;
   let recentOpen = sessionStorage.getItem(RECENT_OPEN_KEY) === '1';
@@ -193,7 +195,7 @@ if (host) {
       } else if(!globalHere&&(folder.protected===false
         ? diagnostics.fullCheckQueued||diagnostics.incrementalQueued||diagnostics.pendingChanges
         : folder.pending)){
-        queued.push({id:`folder:${key}`,source:'folder',kind:folder.protected===false?'Index':'Sync',title:name,path,status:folder.available===false?'blocked':'queued',detail:folder.available===false?'Drive offline':folder.waitingForIdle?'Waiting until your PC is idle':'Waiting to start'});
+        queued.push({id:`folder:${key}`,source:'folder',kind:folder.protected===false?'Index':'Sync',title:name,path,status:folder.available===false?'blocked':'queued',detail:folder.available===false?'Drive offline':folder.retryAt?'Waiting to retry':folder.waitingForIdle?'Waiting until your PC is idle':'Waiting to start'});
       }
       if(folder.hashPending>0&&!folder.hashing)queued.push({id:`hash:${key}`,source:'folder',kind:'Hash',title:name,path,phase:folder.hashWaitReason||(folder.available===false?'Drive offline':folder.hashWaiting?'Waiting for idle':'Waiting to start'),remaining:Number(folder.hashPending),status:folder.available===false?'blocked':'queued',detail:`${Number(folder.hashPending).toLocaleString()} files · ${folder.hashWaitReason||(folder.available===false?'Drive offline':folder.hashWaiting?'Waiting until your PC is idle':'Waiting to start')}`});
       if(folder.lastIndexed)recent.push({id:`recent-index:${key}:${folder.lastIndexed}`,source:'folder',kind:'Index',title:name,status:'done',finishedAt:folder.lastIndexed,detail:`${Number(folder.files||0).toLocaleString()} files indexed`});
@@ -477,7 +479,7 @@ if (host) {
     if(detail.state==='running'||detail.state==='queued')browserSyncs.set(id,{...detail,id});
     else browserSyncs.delete(id);
     if(!name&&!browserNames.has(id))loadBrowserNames(sourceWindow);
-    schedule(60);
+    renderSnapshot();
   }
 
   function attachBrowserFolderEvents(){
@@ -490,37 +492,56 @@ if (host) {
   }
 
   window.addEventListener('mochimono:browser-folder-sync',event=>ingestBrowserSync(event.detail,window));
-  frame?.addEventListener('load',()=>{frameGeneration++;attachedGeneration=-1;setTimeout(attachBrowserFolderEvents,50);});
+  frame?.addEventListener('load',()=>{
+    frameGeneration++;
+    attachedGeneration=-1;
+    setTimeout(attachBrowserFolderEvents,50);
+    if (lastSnapshot) sendFolderProgress(lastSnapshot.stats);
+  });
   attachBrowserFolderEvents();
 
-  async function refresh(){
-    clearTimeout(timer);timer=0;
-    if(busy||document.hidden)return schedule(2500);
-    const minGap=dialog?.open?500:1000;
-    const since=Date.now()-lastRefreshAt;
-    if(since<minGap)return schedule(minGap-since);
-    busy=true;
-    lastRefreshAt=Date.now();
-    try{
+  function sendFolderProgress(stats) {
+    frame?.contentWindow?.postMessage({ type:'mochimono-folder-progress', folders:stats.folders || [] }, location.origin);
+  }
+
+  function renderSnapshot() {
+    if (lastSnapshot) render(buildModel(lastSnapshot.state, lastSnapshot.stats, work));
+  }
+
+  function refreshWork() {
+    clearTimeout(workTimer);
+    if (workPending || document.hidden) return;
+    workPending = request('/api/work', { signal:AbortSignal.timeout(8000) }).then(result => {
+      work = result;
+      renderSnapshot();
+      if (work.active || work.queued) workTimer = setTimeout(refreshWork, 3000);
+    }, () => {}).finally(() => { workPending = null; });
+  }
+
+  async function refresh() {
+    timer = 0;
+    if (document.hidden) return;
+    const wait = 800 - (Date.now() - lastRefreshAt);
+    if (busy || wait > 0) return schedule(busy ? 800 : wait);
+    busy = true;
+    lastRefreshAt = Date.now();
+    try {
       attachBrowserFolderEvents();
-      if(frame?.getAttribute('src')&&!workPending){
-        workPending=request('/api/work',{signal:AbortSignal.timeout(8000)})
-          .then(result=>{work=result;},()=>{}).finally(()=>{workPending=null;});
-      }
-      const [state,stats]=await Promise.all([request('/api/state'),request('/api/folder-stats')]);
-      render(buildModel(state,stats,work));
-    }catch(error){button.title=error.message;}
-    finally{
-      busy=false;
-      const delay=lastModel?.active?.length?1000:dialog?.open?2200:4000;
-      schedule(delay);
-    }
+      const [state, stats] = await Promise.all([request('/api/state?local=1'), request('/api/folder-stats')]);
+      lastSnapshot = { state, stats };
+      renderSnapshot();
+      sendFolderProgress(stats);
+    } catch (error) { button.title = error.message; }
+    finally { busy = false; }
   }
 
   function schedule(delay=0){clearTimeout(timer);timer=setTimeout(refresh,Math.max(0,delay));}
-  button.onclick=()=>{const box=ensureDialog();button.classList.add('active');if(!box.open)box.showModal();button.setAttribute('aria-expanded','true');render(lastModel||{state:{background:{mode:'idle'}},active:[],queued:[],recent:savedRecent()});schedule(0);};
-  document.addEventListener('visibilitychange',()=>{if(!document.hidden)schedule(100);});
-  window.addEventListener('focus',()=>schedule(100));
+  button.onclick=()=>{const box=ensureDialog();button.classList.add('active');if(!box.open)box.showModal();button.setAttribute('aria-expanded','true');render(lastModel||{state:{background:{mode:'idle'}},active:[],queued:[],recent:savedRecent()});schedule(0);refreshWork();};
+  document.addEventListener('visibilitychange',()=>{
+    if (document.hidden) clearTimeout(workTimer);
+    else if (dialog?.open || work.active || work.queued) refreshWork();
+  });
+  window.addEventListener('mochimono:activity-refresh',()=>schedule(0));
   window.addEventListener('mochimono:storage-changed',()=>schedule(0));
   schedule(100);
 }

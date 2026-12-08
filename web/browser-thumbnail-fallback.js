@@ -174,6 +174,7 @@ async function decodeImage(blob) {
 async function mediaSource(record) {
   const local = await localBrowserFile(record.hash);
   if (local) return { blob:local, local:true };
+  if (record.localOnly) throw new Error('Media source is unavailable');
   const response = await fetch(`/api/objects/${encodeURIComponent(record.hash)}`, { cache:'force-cache' });
   if (!response.ok) throw new Error('Media source is unavailable');
   return { blob:await response.blob(), local:false };
@@ -298,7 +299,9 @@ async function savePreview(record, result, local, signal) {
 }
 
 async function generate(record) {
-  const existing = await fetch(`/api/thumbs/${record.hash}?v=${VERSION}`, { method:'HEAD' }).catch(() => null);
+  const existing = await fetch(`/api/thumbs/${record.hash}?v=${VERSION}${record.localOnly ? '&local=1' : ''}`, {
+    method:'HEAD', signal:AbortSignal.timeout(3000)
+  }).catch(() => null);
   if (existing?.ok) return null;
   if (isHeicRecord(record)) return heicResult(record);
   const result = record.kind === 'video' ? await videoResult(record) : await imageResult(record);
@@ -308,7 +311,7 @@ async function generate(record) {
 export async function uploadBrowserPreview(record, file, signal) {
   await inflight.get(record.hash)?.catch(() => {});
   const endpoint = `/api/thumbs/${record.hash}?v=${VERSION}&local=1`;
-  let preview = await fetch(endpoint, { signal });
+  let preview = await fetch(endpoint, { cache:'reload', signal });
   if (!preview.ok && isHeicRecord(record)) {
     await heicResult(record, file, signal);
     preview = await fetch(endpoint, { cache:'reload', signal });
@@ -316,11 +319,10 @@ export async function uploadBrowserPreview(record, file, signal) {
   }
   if (preview.ok) {
     const blob = await preview.blob();
-    const image = await decodeImage(blob);
-    const width = image.width || image.naturalWidth;
-    const height = image.height || image.naturalHeight;
-    image.close?.();
-    return savePreview(record, { blob, width, height }, false, signal);
+    const width = Number(preview.headers.get('x-mochimono-width'));
+    const height = Number(preview.headers.get('x-mochimono-height'));
+    const duration = preview.headers.get('x-mochimono-duration');
+    return savePreview(record, { blob, width, height, duration }, false, signal);
   }
   const source = { blob:file, local:true };
   const result = record.kind === 'video' ? await videoResult(record, source) : await imageResult(record, source);

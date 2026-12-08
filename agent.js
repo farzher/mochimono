@@ -7,7 +7,8 @@ import { spawn } from 'node:child_process';
 import http from 'node:http';
 import { api, cancelJob, currentJob, DEFAULT_SERVER_URL, DEVICE, json, pathKey, persistSettings, preemptBackgroundJob, readJson, serverState, settings, startJob } from './lib/agent-context.js';
 import { backgroundWorkStatus, noteBackgroundActivity } from './lib/background-work.js';
-import { setWorkFocus, noteWorkRequested } from './lib/work-demand.js';
+import { holdWorkFocus, noteWorkRequested } from './lib/work-demand.js';
+import { subscribeLocalCatalogStream } from './lib/local-catalog-events.js';
 import { addFolder, folderFor, folderStats, queueFolderSync, removeFolder, startSyncService } from './lib/agent-sync.js';
 import { backupContents, backupDisconnect, backupInit, backupLocations, backupRestore, backupStatus, backupVerify } from './lib/agent-backups.js';
 import { invalidateClientProviders } from './lib/client-provider-cache.js';
@@ -81,8 +82,7 @@ function clientImportRoute(pathname) {
   return pathname === '/api/client/folder-tree' ||
     pathname.startsWith('/api/client/import/') ||
     pathname.startsWith('/api/client/browser-') ||
-    pathname.startsWith('/api/video-optimize/cloud-') ||
-    /^\/api\/thumbs\/[a-f0-9]{64}$/.test(pathname);
+    pathname.startsWith('/api/video-optimize/cloud-');
 }
 
 async function handleLazyClientImport(req, res, url) {
@@ -91,6 +91,24 @@ async function handleLazyClientImport(req, res, url) {
 }
 
 async function handleLazyClientGateway(req, res, url) {
+  if (req.method === 'GET' || req.method === 'HEAD') {
+    const thumb = /^\/api\/thumbs\/([a-f0-9]{64})$/.exec(url.pathname);
+    if (thumb) {
+      const local = url.searchParams.get('local') === '1';
+      // A revision identifies a Cloud preview. Don't inspect the local cache or
+      // initialize background workers for a browser-cacheable read.
+      if (!local && url.searchParams.has('rev')) {
+        await (await clientGateway()).proxyApi(req, res, url);
+        return true;
+      }
+      if (await (await providerThumbs()).serveProviderThumbnail(req, res, thumb[1])) return true;
+      if (local) {
+        res.setHeader('cache-control', 'no-store');
+        json(res, 404, { error:'Thumbnail not cached locally' });
+        return true;
+      }
+    }
+  }
   await compressionDefaults();
   const [gateway, background] = await Promise.all([clientGateway(), libraryBackground()]);
   background.startLibraryBackground().catch(error => console.error('Library background failed', error));
@@ -230,6 +248,66 @@ async function lightweightDrives() {
   };
 }
 
+const activityListeners = new Set();
+let activityTimer = null;
+let activitySampling = false;
+let lastActivityStamp = '';
+let lastActivityPing = 0;
+
+async function sampleActivity() {
+  if (activitySampling || !activityListeners.size) return;
+  activitySampling = true;
+  try {
+    const job = currentJob();
+    const remote = thumbnailAgentStatus();
+    const local = (await providerThumbs()).providerThumbnailQueueStatus();
+    const browse = settings.browseFolders.length ? (await browseFolders()).browseActivityStamp() : [];
+    const background = backgroundWorkStatus();
+    const stamp = JSON.stringify([job?.id, job?.status, job?.progress?.updatedAt, job?.queue?.map(item => item.id),
+      remote.active, remote.pendingUploads, remote.urgent, remote.queued, remote.cloudWaiting,
+      local.active, local.urgent, local.background,
+      background.mode, background.allowed, browse, settings.server, Boolean(settings.token),
+      settings.folders.map(folder => [folder.path, folder.lastError, folder.lastSynced]), settings.browseFolders]);
+    if (stamp !== lastActivityStamp) {
+      lastActivityStamp = stamp;
+      for (const send of activityListeners) send('event: change\ndata: {}\n\n');
+    }
+    if (Date.now() - lastActivityPing >= 25_000) {
+      lastActivityPing = Date.now();
+      for (const send of activityListeners) send(': heartbeat\n\n');
+    }
+  } catch (error) {
+    console.warn('Activity status:', error.message);
+  } finally { activitySampling = false; }
+}
+
+function streamActivity(res, focused) {
+  const release = focused ? holdWorkFocus() : null;
+  res.writeHead(200, { 'content-type':'text/event-stream', 'cache-control':'no-store', 'x-accel-buffering':'no' });
+  const send = event => {
+    if (res.destroyed) return;
+    if (res.writableLength > 512 * 1024) res.destroy();
+    else res.write(event);
+  };
+  const unsubscribe = subscribeLocalCatalogStream(send);
+  activityListeners.add(send);
+  activityTimer ||= setInterval(sampleActivity, 1500);
+  activityTimer.unref();
+  res.once('close', () => {
+    activityListeners.delete(send);
+    unsubscribe();
+    if (release) {
+      release();
+      noteBackgroundActivity();
+    }
+    if (!activityListeners.size) {
+      clearInterval(activityTimer);
+      activityTimer = null;
+    }
+  });
+  send('event: change\ndata: {}\n\n');
+}
+
 async function handleLocalApi(req, res, url) {
   if (await handleSourceExclusions(req, res, url)) return true;
 
@@ -239,14 +317,9 @@ async function handleLocalApi(req, res, url) {
     return true;
   }
 
-  if(req.method==='POST'&&url.pathname==='/api/work/focus'){
-    const body=await readJson(req);
-    const id=String(body.id || '');
-    if(!/^[a-z0-9-]{8,80}$/i.test(id)){json(res,400,{error:'Window identity required'});return true;}
-    if(!Number.isSafeInteger(body.sequence)||body.sequence<0){json(res,400,{error:'Focus sequence required'});return true;}
-    setWorkFocus(id,body.focused===true,body.sequence);
-    if(body.focused!==true)noteBackgroundActivity();
-    json(res,200,{ok:true});return true;
+  if (req.method === 'GET' && url.pathname === '/api/activity/events') {
+    streamActivity(res, url.searchParams.get('focused') === '1');
+    return true;
   }
   if (req.method === 'GET' && url.pathname === '/api/state') {
     if (!deviceIdentityWork && !deviceIdentityReconciled) {
@@ -262,7 +335,7 @@ async function handleLocalApi(req, res, url) {
         lanAccessLocked:Boolean(HOST_OVERRIDE),
         lanUrls:lanUrls()
       },
-      server:await serverState(),
+      ...(url.searchParams.get('local') === '1' ? {} : { server:await serverState({ stats:true }) }),
       background:backgroundWorkStatus(),
       previews:{ ...remotePreviews,
         active:remotePreviews.active + localPreviews.active,
@@ -592,7 +665,8 @@ const server = http.createServer(async (req, res) => {
     }
     json(res, 404, { error:'Not found' });
   } catch (error) {
-    console.error(error);
+    if (error.status === 503 || error.status === 504) console.warn(error.message);
+    else console.error(error);
     if (!res.headersSent) json(res, error.status || 500, { error:error.message || 'Internal error' });
     else if (!res.destroyed) res.destroy();
   }

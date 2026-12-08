@@ -172,7 +172,7 @@ function unavailable(message = '') {
 
 async function refresh() {
   clearTimeout(timer);
-  if (busy || document.hidden || pane.hidden) { timer = setTimeout(refresh, 5000); return; }
+  if (busy || document.hidden || pane.hidden) return;
   busy = true;
   try {
     const [state, localState, stats] = await Promise.all([control('state'), backupRequest('/api/state'), backupRequest('/api/folder-stats')]);
@@ -183,7 +183,7 @@ async function refresh() {
     window.dispatchEvent(new CustomEvent('mochimono:backup-state', {detail:null}));
   } finally {
     busy = false;
-    timer = setTimeout(refresh, 10000);
+    if (!document.hidden && !pane.hidden) timer = setTimeout(refresh, 60_000);
   }
 }
 

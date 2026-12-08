@@ -1,0 +1,11 @@
+:root { color-scheme: light dark; font: 1rem system-ui, sans-serif; }
+main { max-width: 44rem; margin: 2rem auto; padding: 0 1rem; }
+header, .actions { display: flex; gap: .75rem; align-items: center; }
+header { justify-content: space-between; }
+form { display: grid; gap: .75rem; border: 1px solid GrayText; border-radius: .5rem; padding: 1rem; margin: 0 0 1rem; }
+h2 { font-size: 1.1rem; margin: 0; }
+label { display: grid; gap: .3rem; }
+label.check { display: flex; align-items: center; }
+input, button { font: inherit; padding: .4rem .6rem; }
+button { justify-self: start; }
+#status { position: sticky; top: 0; background: Canvas; padding: .5rem 0; }

@@ -14,7 +14,7 @@ function equal(a, b) {
   return left.length === right.length && timingSafeEqual(left, right);
 }
 
-export const verifyServerPassword = value => equal(value, PASSWORD);
+export const verifyServerPassword = value => equal(value, process.env.MOCHIMONO_LIBRARY_SOCKET ? TOKEN : PASSWORD);
 
 function deviceToken(req) {
   const auth = String(req.headers.authorization || '');

@@ -14,8 +14,8 @@ const KEEP_BEHIND = 4;
 const THUMB_AHEAD_SCREENS = 2.65;
 const THUMB_BEHIND_SCREENS = .75;
 const THUMB_PRIORITY_STEP = .18;
-const RAPID_AHEAD = 1.15;
-const RAPID_BEHIND = .55;
+const RAPID_AHEAD = .65;
+const RAPID_BEHIND = .30;
 const dayFormat = new Intl.DateTimeFormat(undefined, { weekday:'short', month:'short', day:'numeric' });
 const monthFormat = new Intl.DateTimeFormat(undefined, { year:'numeric', month:'long' });
 
@@ -167,10 +167,10 @@ function rowsForScroll(targetLayout, scrollTop, aheadScreens, behindScreens, dir
   return { range, rows:rowRange(targetLayout, range.start, range.end) };
 }
 
-function thumbnailPriorityRange(scrollTop = scrollY) {
-  const top = scrollTop + viewportTop - filesDocumentTop;
-  const ahead = viewportHeight * THUMB_AHEAD_SCREENS;
-  const behind = viewportHeight * THUMB_BEHIND_SCREENS;
+function thumbnailPriorityRange(visibleOnly) {
+  const top = scrollY + viewportTop - filesDocumentTop;
+  const ahead = visibleOnly ? 0 : viewportHeight * THUMB_AHEAD_SCREENS;
+  const behind = visibleOnly ? 0 : viewportHeight * THUMB_BEHIND_SCREENS;
   if (scrollDirection < 0) {
     return {
       top,
@@ -189,9 +189,9 @@ function thumbnailPriorityMoved() {
   return scrollDirection !== lastThumbDirection || Math.abs(scrollY + viewportTop - filesDocumentTop - lastThumbPriorityY) >= viewportHeight * THUMB_PRIORITY_STEP;
 }
 
-function syncThumbnailPriority(refresh = false) {
+function syncThumbnailPriority(refresh, visibleOnly) {
   if (!rowLayer?.isConnected) return;
-  const range = thumbnailPriorityRange();
+  const range = thumbnailPriorityRange(visibleOnly);
 
   const visible = [], ahead = [], behind = [];
   const priorityRows = rowRange(layout, range.start, range.end);
@@ -213,10 +213,14 @@ function syncThumbnailPriority(refresh = false) {
   metrics.thumbPriorityUpdates++;
 }
 
+function loadsDuringMotion(mode) {
+  return !mode || mode === 'scroll' || mode === 'rail';
+}
+
 function scheduleThumbnailPriority(force = false) {
   if (!owned || !layout?.count) return;
   priorityDirty ||= force;
-  if (!rapidMode() && !renderFrame && (priorityDirty || thumbnailPriorityMoved())) renderFrame = requestAnimationFrame(renderCurrent);
+  if (loadsDuringMotion(rapidMode()) && !renderFrame && (priorityDirty || thumbnailPriorityMoved())) renderFrame = requestAnimationFrame(renderCurrent);
 }
 
 function itemType(item) {
@@ -248,13 +252,10 @@ function backupBadge(item) {
   return value?`<span class="file-backup-badge ${state}" role="img" title="${value[1]}" aria-label="${value[1]}">${value[0]}</span>`:'';
 }
 
-function dayInfo(ms) {
-  if (!Number(ms)) return { key:'unknown', label:'Unknown date' };
-  const date = new Date(Number(ms) || 0);
-  return {
-    key:`${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2,'0')}-${String(date.getDate()).padStart(2,'0')}`,
-    label:Number.isNaN(date.getTime()) ? '' : dayFormat.format(date)
-  };
+function dayKey(ms) {
+  if (!ms) return 'unknown';
+  const date = new Date(Number(ms));
+  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2,'0')}-${String(date.getDate()).padStart(2,'0')}`;
 }
 
 function cardMarkup(index, rowHeight) {
@@ -268,8 +269,7 @@ function cardMarkup(index, rowHeight) {
   const dataWidth = Number(sourceWidth) || Math.max(1, width);
   const dataHeight = Number(sourceHeight) || Math.max(1, rowHeight);
   const ratio = Math.max(.65, Math.min(2.1, dataWidth / dataHeight));
-  const day = dayInfo(dateMs);
-  const common = `data-hash="${escapeHtml(hash)}" data-local-id="${escapeHtml(item[9] || hash)}" data-filename="${escapeHtml(filename)}" data-day="${day.key}" data-day-label="${escapeHtml(day.label)}" style="left:${x.toFixed(2)}px;width:${width.toFixed(2)}px;height:${Number(rowHeight).toFixed(2)}px;flex-basis:${width.toFixed(2)}px;--ratio:${ratio}" ${media ? 'aria-label' : 'title'}="${escapeHtml(filename)}"`;
+  const common = `data-hash="${escapeHtml(hash)}" data-local-id="${escapeHtml(item[9] || hash)}" data-filename="${escapeHtml(filename)}" data-day="${dayKey(dateMs)}" style="left:${x.toFixed(2)}px;width:${width.toFixed(2)}px;height:${Number(rowHeight).toFixed(2)}px;flex-basis:${width.toFixed(2)}px;--ratio:${ratio}" ${media ? 'aria-label' : 'title'}="${escapeHtml(filename)}"`;
 
   if (media) {
     return `<button class="file-card media-card ${video ? 'video-card' : ''}" ${common} data-width="${dataWidth}" data-height="${dataHeight}" data-preview-ready="${item[8] ? '1' : '0'}" data-preview-revision="${escapeHtml(item[10] || '')}"><div class="thumb media-thumb"><span class="video-thumb-pending" data-video-thumb="${escapeHtml(hash)}"></span>${video ? '<span class="play-badge">▶</span>' : ''}</div>${backupBadge(item)}</button>`;
@@ -298,6 +298,7 @@ function createRow(rowId) {
       reusableCards.delete(card.dataset.hash);
       reusableCards.delete(card.dataset.localId);
       const revision = card.dataset.previewRevision;
+      const becameReady = placeholder.dataset.previewReady === '1' && card.dataset.previewReady !== '1';
       window.mochimonoThumbnails?.retarget?.(card, placeholder.dataset.hash);
       for (const attribute of placeholder.attributes) {
         if (attribute.name !== 'class') card.setAttribute(attribute.name, attribute.value);
@@ -309,7 +310,7 @@ function createRow(rowId) {
         if (nextBadge) card.append(nextBadge);
       }
       placeholder.replaceWith(card);
-      if (revision !== card.dataset.previewRevision) window.mochimonoThumbnails?.previewChanged?.(card);
+      if (becameReady || revision !== card.dataset.previewRevision) window.mochimonoThumbnails?.previewChanged?.(card);
     }
   }
   return row;
@@ -575,14 +576,14 @@ function renderCurrent() {
   const needsRows = rowsDirty || rowWindowMoved(rapid);
   if (needsRows) {
     const windowRows = rowsForScroll(layout, scrollY, rapid ? RAPID_AHEAD : MOUNT_AHEAD, rapid ? RAPID_BEHIND : MOUNT_BEHIND);
-    materializeRows(windowRows.rows, Boolean(rapid) && !railScrub);
+    materializeRows(windowRows.rows, true);
     mountedStart = windowRows.range.start;
     mountedEnd = windowRows.range.end;
     trimRows();
     if (!rapid) syncDayButtons(windowRows.range);
   }
-  if (!rapid && (needsRows || priorityDirty || thumbnailPriorityMoved())) {
-    syncThumbnailPriority(priorityDirty);
+  if (loadsDuringMotion(rapid) && (needsRows || priorityDirty || thumbnailPriorityMoved())) {
+    syncThumbnailPriority(priorityDirty, Boolean(rapid));
     priorityDirty = false;
   }
   rowsDirty = false;
@@ -785,12 +786,19 @@ function build() {
   building = true;
   metrics.modelBuilds++;
   performance.mark?.(`mochimono-grid-build-${nextGeneration}-start`);
+  // Only geometry crosses the thread boundary, not filenames, hashes or badges.
+  const geometry = new Float64Array(snapshot.items.length * 2);
+  const groups = String(snapshot.sort || '').startsWith('similarity-groups') ? new Int32Array(snapshot.items.length) : null;
+  for (let index = 0; index < snapshot.items.length; index++) {
+    const item = snapshot.items[index];
+    geometry[index * 2] = item[2] === 'image' || item[2] === 'video' ? geometryRatio(item) : 4 / 3;
+    geometry[index * 2 + 1] = Number(item[5]) || 0;
+    if (groups) groups[index] = Number.isInteger(Number(item[8])) ? Number(item[8]) : -1;
+  }
   worker.postMessage({
-    type:'build',
-    generation:nextGeneration,
-    config:{ width, target, sort:snapshot.sort, gap:ROW_GAP },
-    items:snapshot.items
-  });
+    type:'build', generation:nextGeneration, geometry, groups,
+    config:{ width, target, sort:snapshot.sort, gap:ROW_GAP }
+  }, groups ? [geometry.buffer, groups.buffer] : [geometry.buffer]);
 }
 
 function geometryRatio(item) {
@@ -831,9 +839,10 @@ function syncRenderedMetadata() {
       if(!item||!card)continue;
       window.mochimonoThumbnails?.retarget?.(card, item[0]);
       card.dataset.localId = item[9] || item[0];
+      const becameReady = item[8] && card.dataset.previewReady !== '1';
       card.dataset.previewReady = item[8] ? '1' : '0';
       const revision = item[10] || '';
-      if (revision !== (card.dataset.previewRevision || '')) {
+      if (becameReady || revision !== (card.dataset.previewRevision || '')) {
         card.dataset.previewRevision = revision;
         window.mochimonoThumbnails?.previewChanged?.(card);
       }
@@ -944,9 +953,8 @@ function scrollToIndex(index, block = 'center') {
   } else if (block === 'center' || block === 'rail') target -= Math.max(0, (viewportHeight - height) / 2);
   else if (block === 'end') target -= Math.max(0, viewportHeight - height);
   target = Math.max(0, target);
-  const margin = railScrub ? RAPID_BEHIND : 2.5;
-  const nearby = rowsForScroll(layout, target, margin, margin, false);
-  materializeRows(nearby.rows);
+  // Mount only the landing viewport synchronously. The frame fills overscan.
+  materializeRows(rowsForScroll(layout, target, 0, 0, false).rows, true);
   window.scrollTo({ top:target, left:0, behavior:'auto' });
   scheduleRows(true);
   return true;
@@ -990,14 +998,22 @@ function installRail() {
     railScrub = false;
     rail.classList.remove('dragging');
     move(event, true);
+    priorityDirty = true;
+    window.mochimonoThumbnails?.resume?.();
     event.preventDefault();
     event.stopImmediatePropagation();
   }, true);
-  rail.addEventListener('pointercancel', () => {
+  const cancelScrub = () => {
+    if (!railScrub) return;
     railScrub = false;
     rail.classList.remove('dragging');
+    priorityDirty = true;
     scheduleRows(true);
-  }, true);
+    window.mochimonoThumbnails?.resume?.();
+  };
+  rail.addEventListener('pointercancel', cancelScrub, true);
+  rail.addEventListener('lostpointercapture', cancelScrub, true);
+  window.addEventListener('blur', cancelScrub);
 }
 
 worker?.addEventListener('message', event => {
@@ -1113,6 +1129,7 @@ window.mochimonoStableGrid = {
   visibleIndex,
   railLabel,
   syncThumbnails:() => scheduleThumbnailPriority(true),
+  scrubbing:() => railScrub,
   state:() => ({
     active:owned,
     building,

@@ -1,14 +1,15 @@
+import { randomUUID } from 'node:crypto';
 import { createReadStream } from 'node:fs';
 import { mkdir, rm, stat, statfs } from 'node:fs/promises';
-import { join, resolve, sep } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { join } from 'node:path';
 import http from 'node:http';
 import { pipeline } from 'node:stream/promises';
 import { backupCatalog } from './lib/db.js';
 import { objectPath, readObject, removeObject, validHash, writeVerifiedObject } from './lib/store.js';
 import { DATA_DIR, TOKEN, db, json, now, readJson, requireAuth } from './lib/server-context.js';
 import { handleServerAuth } from './server-auth.js';
-import { handleFriendSignaling } from './friend-signaling-server.js';
+import { initializeQuota, quotaStats } from './lib/server-quota.js';
+import { serveWeb } from './lib/server-web.js';
 import { handleThumbnails, cleanupThumbnail } from './thumbnail-server.js';
 import { handleCollections } from './collections-server.js';
 import { handleBackupPolicy, getDrive } from './backup-policy-server.js';
@@ -21,11 +22,13 @@ import { handleSourceScopeServer } from './source-scope-server.js';
 import { startServerThumbnailWorker } from './lib/server-thumbnail-worker.js';
 import { warmStorageIdentity } from './lib/storage-identity.js';
 
-const ROOT = fileURLToPath(new URL('.', import.meta.url));
-const WEB_DIR = join(ROOT, 'web');
+const socketPath = process.env.MOCHIMONO_LIBRARY_SOCKET;
+const handleFriendSignaling = socketPath ? null : (await import('./friend-signaling-server.js')).handleFriendSignaling;
+await initializeQuota(DATA_DIR);
 const PORT = Number(process.env.PORT || 8642);
 const HOST = process.env.HOST || '127.0.0.1';
 const featureRoutes = [handleThumbnails, handleCollections, handleBackupPolicy, handleSourceScopeServer, handleCompressionServer, handleRepresentationPolicyServer, handleMetadata, handleIntegrity];
+let exportingCatalog = false;
 
 if (!TOKEN) {
   console.error('MOCHIMONO_TOKEN is required.');
@@ -67,33 +70,6 @@ function cleanRelativePath(value) {
   const parts = String(value || '').replaceAll('\\', '/').split('/').filter(Boolean);
   if (parts.some(part => part === '.' || part === '..')) throw Object.assign(new Error('Invalid folder path'), { status: 400 });
   return parts.join('/');
-}
-
-function staticType(path) {
-  if (path.endsWith('.html')) return 'text/html; charset=utf-8';
-  if (path.endsWith('.js')) return 'text/javascript; charset=utf-8';
-  if (path.endsWith('.css')) return 'text/css; charset=utf-8';
-  if (path.endsWith('.svg')) return 'image/svg+xml';
-  return 'application/octet-stream';
-}
-
-async function serveStatic(req, res, pathname) {
-  const relative = pathname === '/' ? '/index.html' : pathname;
-  const path = resolve(WEB_DIR, `.${relative}`);
-  if (path !== WEB_DIR && !path.startsWith(`${WEB_DIR}${sep}`)) return false;
-  const info = await stat(path).catch(() => null);
-  if (!info?.isFile()) return false;
-  const etag = `W/"${info.size}-${info.mtimeMs}"`;
-  const headers = { etag, 'cache-control':'no-cache' };
-  if (req.headers['if-none-match'] === etag) {
-    res.writeHead(304, headers);
-    res.end();
-  } else {
-    res.writeHead(200, { ...headers, 'content-type':staticType(path), 'content-length':info.size });
-    if (req.method === 'HEAD') res.end();
-    else await pipeline(createReadStream(path), res);
-  }
-  return true;
 }
 
 async function serveObject(req, res, hash) {
@@ -146,11 +122,13 @@ async function handleCoreApi(req, res, url) {
     const unbacked = db.prepare("SELECT COUNT(*) AS count FROM objects o WHERE o.state = 'active' AND NOT EXISTS (SELECT 1 FROM replicas r WHERE r.object_hash = o.hash)").get();
     const drives = db.prepare('SELECT COUNT(*) AS count FROM drives').get();
     const storage = await statfs(DATA_DIR);
+    const quota = quotaStats();
     return json(res, 200, {
       objects: Number(objects.count) || 0,
       bytes: Number(objects.bytes) || 0,
-      capacityBytes: Number(storage.blocks) * Number(storage.bsize),
-      freeBytes: Number(storage.bavail) * Number(storage.bsize),
+      ...quota,
+      capacityBytes: quota.quotaBytes ?? Number(storage.blocks) * Number(storage.bsize),
+      freeBytes: Math.min(quota.quotaFreeBytes ?? Infinity, Number(storage.bavail) * Number(storage.bsize)),
       sources: Number(sources.count) || 0,
       ignored: Number(ignored.count) || 0,
       unreviewed: Number(unreviewed.count) || 0,
@@ -257,7 +235,8 @@ async function handleCoreApi(req, res, url) {
       }
       return json(res, 201, { hash, size: stored.size });
     } catch (error) {
-      return json(res, 400, { error: error.message });
+      if (!res.destroyed) return json(res, error.status || 400, { error: error.code ? 'Could not store object' : error.message });
+      return;
     }
   }
   if (objectMatch && (req.method === 'GET' || req.method === 'HEAD')) return serveObject(req, res, objectMatch[1]);
@@ -406,30 +385,37 @@ async function handleCoreApi(req, res, url) {
 
   if (req.method === 'GET' && url.pathname === '/api/catalog/export') {
     const tempDir = join(DATA_DIR, 'tmp');
-    const temp = join(tempDir, `catalog-export-${Date.now()}-${process.pid}.sqlite`);
-    await mkdir(tempDir, { recursive: true });
-    await backupCatalog(db, temp);
-    const info = await stat(temp);
-    res.writeHead(200, { 'content-type': 'application/vnd.sqlite3', 'content-length': info.size, 'content-disposition': 'attachment; filename="catalog.sqlite"' });
-    const stream = createReadStream(temp);
-    stream.on('close', () => rm(temp, { force: true }).catch(() => {}));
-    return stream.pipe(res);
+    if (exportingCatalog) return json(res, 429, { error:'A catalog export is already running' });
+    exportingCatalog = true;
+    const temp = join(tempDir, `catalog-export-${randomUUID()}.sqlite`);
+    try {
+      await mkdir(tempDir, { recursive:true });
+      await backupCatalog(db, temp);
+      if (res.destroyed) return;
+      const info = await stat(temp);
+      res.writeHead(200, { 'content-type':'application/vnd.sqlite3', 'content-length':info.size, 'content-disposition':'attachment; filename="catalog.sqlite"' });
+      await pipeline(createReadStream(temp), res);
+    } finally {
+      await rm(temp, { force:true }).catch(error => console.error(error));
+      exportingCatalog = false;
+    }
+    return;
   }
 
   json(res, 404, { error: 'Not found' });
 }
 
-const server = http.createServer(async (req, res) => {
+const server = http.createServer({ requestTimeout:30 * 60_000 }, async (req, res) => {
   try {
     const url = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
-    if (await handleFriendSignaling(req, res, url)) return;
-    if (await handleServerAuth(req, res, url)) return;
+    if (!socketPath && await handleFriendSignaling(req, res, url)) return;
+    if (!socketPath && await handleServerAuth(req, res, url)) return;
     if (url.pathname.startsWith('/api/')) {
       if (!requireAuth(req, res)) return;
       for (const route of featureRoutes) if (await route(req, res, url) || res.headersSent) return;
       return await handleCoreApi(req, res, url);
     }
-    if (await serveStatic(req, res, decodeURIComponent(url.pathname))) return;
+    if (!socketPath && await serveWeb(req, res, decodeURIComponent(url.pathname))) return;
     json(res, 404, { error: 'Not found' });
   } catch (error) {
     if (error.code === 'ERR_STREAM_PREMATURE_CLOSE' ||
@@ -441,9 +427,16 @@ const server = http.createServer(async (req, res) => {
   }
 });
 
-await warmStorageIdentity();
-server.listen(PORT, HOST, () => {
-  console.log(`Mochimono listening on http://${HOST}:${PORT}`);
-  console.log(`Data directory: ${DATA_DIR}`);
+function listening() {
+  if (socketPath) process.send('ready');
+  else console.log(`Mochimono listening on http://${HOST}:${PORT}`);
+  void warmStorageIdentity();
   startServerThumbnailWorker();
-});
+}
+if (socketPath) {
+  process.on('disconnect', () => {
+    server.close(() => process.exit());
+    server.closeAllConnections();
+  });
+  server.listen(socketPath, listening);
+} else server.listen(PORT, HOST, listening);

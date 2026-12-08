@@ -101,9 +101,8 @@ brand?.addEventListener('keydown', event => {
   showTab('files');
 });
 
-// The header lives outside the Library iframe. Clicking non-control header chrome
-// would otherwise leave keyboard focus in the shell, so native PageUp/PageDown,
-// Home/End, and other browser scrolling keys never reach the Library.
+// Give native scrolling keys like Home and End a target in the Library iframe
+// after clicking non-control header chrome.
 header?.addEventListener('click', event => {
   if (filesPane.hidden || connection?.open) return;
   if (event.target?.closest?.('button,a,input,select,textarea,summary,details,[contenteditable="true"]')) return;

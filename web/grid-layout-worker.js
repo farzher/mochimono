@@ -2,55 +2,31 @@ const ROW_GAP = 4;
 
 let latestGeneration = 0;
 
-function mediaRatio(item, diagnostics) {
-  const type = String(item?.[2] || '');
-  if (type !== 'image' && type !== 'video') return 4 / 3;
-  const width = Number(item?.[3]) || 0;
-  const height = Number(item?.[4]) || 0;
-  if (width <= 0 || height <= 0) {
-    diagnostics.missingMediaDimensions++;
-    return 4 / 3;
-  }
-  const ratio = width / height;
-  if (!Number.isFinite(ratio) || ratio <= 0) {
-    diagnostics.missingMediaDimensions++;
-    return 4 / 3;
-  }
-  return ratio;
-}
-
-function buildItemData(items) {
-  const count = items.length;
-  const ratios = new Float32Array(count);
-  const years = new Int32Array(count);
-  const months = new Uint8Array(count);
-  const days = new Uint8Array(count);
-  const groupIds = new Int32Array(count);
-  groupIds.fill(-1);
-  const diagnostics = { missingMediaDimensions:0 };
-
-  for (let index = 0; index < count; index++) {
-    ratios[index] = mediaRatio(items[index], diagnostics);
-    const ms = Number(items[index]?.[5]) || 0;
-    const date = new Date(ms);
-    years[index] = ms ? date.getFullYear() : 0;
-    months[index] = ms ? date.getMonth() : 0;
-    days[index] = ms ? date.getDate() : 0;
-    groupIds[index] = Number.isInteger(Number(items[index]?.[8])) ? Number(items[index][8]) : -1;
-  }
-  return { ratios, years, months, days, groupIds, diagnostics };
-}
-
-function layoutItems(items, config) {
+function layoutItems(geometry, groupIds, config) {
   const started = performance.now();
-  const { ratios, years, months, days, groupIds, diagnostics } = buildItemData(items);
-  const count = items.length;
+  const count = geometry.length / 2;
   const width = Math.max(200, Number(config.width) || 1000);
   const target = Math.max(72, Number(config.target) || 170);
   const gap = Math.max(0, Number(config.gap ?? ROW_GAP));
   const sort = String(config.sort || '');
   const dateGrouped = sort.startsWith('date-');
   const similarityGrouped = sort.startsWith('similarity-groups');
+  const ratios = new Float32Array(count);
+  const years = dateGrouped ? new Int32Array(count) : null;
+  const months = dateGrouped ? new Uint8Array(count) : null;
+  const days = dateGrouped ? new Uint8Array(count) : null;
+  let missingMediaDimensions = 0;
+  for (let index = 0; index < count; index++) {
+    const ratio = geometry[index * 2];
+    if (ratio === 0) missingMediaDimensions++;
+    ratios[index] = Number.isFinite(ratio) && ratio > 0 ? ratio : 4 / 3;
+    const ms = geometry[index * 2 + 1];
+    if (!dateGrouped || !ms) continue;
+    const date = new Date(ms);
+    years[index] = date.getFullYear();
+    months[index] = date.getMonth();
+    days[index] = date.getDate();
+  }
   const MAX_ROW_HEIGHT = target * 1.28;
   const LAST_ROW_FILL_MAX = target * 1.16;
   const GROUP_GAP = 24;
@@ -198,7 +174,7 @@ function layoutItems(items, config) {
     itemW,
     headers,
     dayStarts,
-    missingMediaDimensions:diagnostics.missingMediaDimensions,
+    missingMediaDimensions,
     buildMs:performance.now() - started
   };
 }
@@ -208,10 +184,8 @@ self.onmessage = event => {
   if (message.type !== 'build') return;
   const generation = Number(message.generation) || 0;
   latestGeneration = generation;
-  const items = Array.isArray(message.items) ? message.items : [];
-
   try {
-    const geometry = layoutItems(items, message.config || {});
+    const geometry = layoutItems(message.geometry, message.groups, message.config);
     if (generation !== latestGeneration) return;
     const transfer = [
       geometry.rowStarts.buffer,
@@ -223,7 +197,7 @@ self.onmessage = event => {
       geometry.itemW.buffer
     ];
     postMessage({
-      type:'ready', generation, count:items.length,
+      type:'ready', generation, count:message.geometry.length / 2,
       totalHeight:geometry.totalHeight,
       rowStarts:geometry.rowStarts,
       rowCounts:geometry.rowCounts,

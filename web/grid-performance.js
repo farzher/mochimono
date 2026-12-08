@@ -1,4 +1,5 @@
 const viewer = document.querySelector('#viewer');
+const app = document.querySelector('#app');
 const CLIENT = document.documentElement.classList.contains('client-library');
 
 // The grid owns its geometry. Browser anchoring and independent scroll repairs
@@ -153,7 +154,33 @@ function release() {
   syncRapid();
 }
 
+function holdPageKey(event) {
+  heldPageKeys.add(event.key);
+  if (event.repeat) pageRepeated = true;
+  armKeyWatchdog();
+  pulse(180);
+  syncRapid();
+}
+
+function handlePageScrollKey(event) {
+  if (!PAGE_KEYS.has(event.key)) return;
+  if (event.type === 'keyup') return releaseNavigationKey(event);
+  if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey ||
+      app.hidden || !viewer.hidden || document.querySelector('dialog[open]') ||
+      event.target?.isContentEditable || event.target?.closest?.('input,select,textarea')) return;
+
+  event.preventDefault();
+  holdPageKey(event);
+  // Always scroll the library document, not the focused control or timeline.
+  if (event.key === 'Home' || event.key === 'End') {
+    window.scrollTo({ top: event.key === 'Home' ? 0 : document.scrollingElement.scrollHeight, behavior: 'instant' });
+  } else {
+    window.scrollBy({ top: innerHeight * 0.875 * (event.key === 'PageUp' ? -1 : 1), behavior: 'instant' });
+  }
+}
+
 window.mochimonoGridInteraction = {
+  pageKey: handlePageScrollKey,
   active:() => layoutBlockingInteraction(),
   rapid:() => rapid,
   rapidSource:() => rapid ? rapidSource : '',
@@ -188,18 +215,12 @@ window.addEventListener('scroll', () => {
 
 window.addEventListener('wheel', () => pulse(170), { passive:true, capture:true });
 
+document.addEventListener('keydown', handlePageScrollKey);
+
 document.addEventListener('keydown', event => {
   if (viewer && !viewer.hidden) return;
   if (event.target?.closest?.('input,select,textarea,[contenteditable="true"]')) return;
 
-  if (PAGE_KEYS.has(event.key)) {
-    heldPageKeys.add(event.key);
-    if (event.repeat) pageRepeated = true;
-    armKeyWatchdog();
-    pulse(180);
-    syncRapid();
-    return;
-  }
   if (VERTICAL_ARROWS.has(event.key)) {
     heldArrowKeys.add(event.key);
     if (event.repeat) arrowRepeated = true;
@@ -209,7 +230,7 @@ document.addEventListener('keydown', event => {
   }
 }, true);
 
-document.addEventListener('keyup', event => {
+function releaseNavigationKey(event) {
   const now = performance.now();
   if (PAGE_KEYS.has(event.key)) {
     heldPageKeys.delete(event.key);
@@ -227,7 +248,8 @@ document.addEventListener('keyup', event => {
     if (rapid) velocityUntil = Math.max(velocityUntil, now + 55);
     syncRapid();
   }
-}, true);
+}
 
+document.addEventListener('keyup', releaseNavigationKey, true);
 window.addEventListener('blur', release);
 noteThumbnailActivity();

@@ -119,6 +119,14 @@ function libraryWindow() {
   return frame.contentWindow;
 }
 
+function forwardLibraryPageKey(event) {
+  if (!['PageUp', 'PageDown', 'Home', 'End'].includes(event.key)) return;
+  libraryWindow()?.mochimonoGridInteraction?.pageKey(event);
+}
+
+addEventListener('keydown', forwardLibraryPageKey);
+addEventListener('keyup', forwardLibraryPageKey, true);
+
 header?.addEventListener('wheel', event => {
   if (event.ctrlKey || !event.deltaY || Math.abs(event.deltaY) < Math.abs(event.deltaX)) return;
   const child = libraryWindow();

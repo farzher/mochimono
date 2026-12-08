@@ -5,9 +5,13 @@ import {
   timingSafeEqual,
   verify as verifyBytes
 } from 'node:crypto';
-import { join } from 'node:path';
+import { mkdirSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
-import { DATA_DIR } from './lib/server-context.js';
+
+const dataDir = resolve(process.env.MOCHIMONO_DATA || fileURLToPath(new URL('./data', import.meta.url)));
+mkdirSync(dataDir, { recursive:true });
 
 const PREFIX = '/friend-signal';
 const MAX_BODY = 256 * 1024;
@@ -21,7 +25,7 @@ let nextCleanup = 0;
 const challenges = new Map();
 const sessionsByToken = new Map();
 const sessionsByDevice = new Map();
-const pairs = new DatabaseSync(join(DATA_DIR, 'friend-signaling.sqlite'));
+const pairs = new DatabaseSync(join(dataDir, 'friend-signaling.sqlite'));
 pairs.exec(`
   CREATE TABLE IF NOT EXISTS invites (
     id TEXT PRIMARY KEY,

@@ -20,9 +20,11 @@ function catalogPage(url) {
   const after = String(url.searchParams.get('after') || '');
   const limit = Math.max(1, Math.min(5000, Number(url.searchParams.get('limit') || 5000)));
   const firstScreen = url.searchParams.get('first') === '1';
+  const firstMedia = firstScreen && url.searchParams.get('media') === '1';
   const rows = db.prepare(`
     WITH page AS MATERIALIZED (
       SELECT hash, size, mime, created_at FROM objects WHERE state='active' AND hash > ?
+      ${firstMedia ? "AND (mime LIKE 'image/%' OR mime LIKE 'video/%')" : ''}
       ORDER BY ${firstScreen ? 'created_at DESC, hash' : 'hash'} LIMIT ?
     )
     SELECT o.hash, o.size, o.mime, o.created_at AS createdAt,
@@ -35,7 +37,7 @@ function catalogPage(url) {
            COALESCE(NULLIF(mm.height, 0), th.height, 0) AS height,
            th.created_at AS previewRevision, th.duration AS duration,
            rd.rendition_hash AS compactHash,
-           GROUP_CONCAT(DISTINCT (SELECT MIN(i2.id) FROM imports i2 WHERE i2.source_name = i.source_name)) AS importIds,
+           GROUP_CONCAT(DISTINCT (SELECT MIN(grouped.id) FROM imports grouped WHERE grouped.source_name = i.source_name)) AS importIds,
            GROUP_CONCAT(DISTINCT s.import_id) AS exactImportIds,
            COALESCE(GROUP_CONCAT(DISTINCT s.filename || ' ' || s.original_path || ' ' || COALESCE(ir.root_path, '')), '') AS searchText,
            COALESCE((

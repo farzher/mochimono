@@ -299,6 +299,11 @@ body .viewer-bar {
 }
 .viewer-identity { display: flex; align-items: center; gap: 9px; min-width: 0; }
 .viewer-actions { flex: 0 0 auto; gap: 3px; }
+#viewer-copy-status {
+  position: absolute; bottom: 20px; inset-inline: 0; margin-inline: auto; width: max-content;
+  padding: 6px 12px; border-radius: 8px; background: #17151a; color: #fff; font-size: 12px; pointer-events: none;
+}
+#viewer-copy-status:empty { opacity: 0; }
 body .viewer-bar :is(.viewer-icon, .viewer-action, .viewer-menu > summary) {
   flex: none; min-width: 34px; height: 34px; padding: 0 7px; border-radius: 7px; color: var(--viewer-control-text);
 }

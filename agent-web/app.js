@@ -7,8 +7,6 @@ const activityCard = $('#activityCard');
 const backupDialog = $('#backupDialog');
 const restoreDialog = $('#restoreDialog');
 const VERIFY_STALE_MS = 180 * 24 * 60 * 60 * 1000;
-const ACTIVE_STATE_POLL_MS = 1_000;
-const IDLE_STATE_POLL_MS = 30_000;
 
 let backupPath = '';
 let backupEditing = false;
@@ -23,8 +21,6 @@ let lastBackupRefresh = 0;
 let currentJob = null;
 let protectionSummary = null;
 const folderStatsByPath = new Map();
-let stateTimer = null;
-let statePolling = false;
 
 async function req(path, options = {}) {
   const response = await fetch(path, { headers:{ 'content-type':'application/json' }, ...options });
@@ -420,28 +416,22 @@ function finishedToast(job) {
   return 'Done';
 }
 
-async function state() {
-  try {
-    const current = await req('/api/state');
-    currentJob = current.job;
-    defaultDevice = current.settings.device || defaultDevice;
-    renderFolders(current.settings.folders || []);
-    renderBackupProgress(current.job);
-    backgroundActivity(current.job, current.previews);
+function applyState(current) {
+  if (!current?.settings) return;
+  currentJob = current.job;
+  defaultDevice = current.settings.device || defaultDevice;
+  renderFolders(current.settings.folders || []);
+  renderBackupProgress(current.job);
+  backgroundActivity(current.job, current.previews);
 
-    if (current.job && current.job.status !== 'running' && lastFinished !== current.job.id) {
-      lastFinished = current.job.id;
-      const success = current.job.status === 'done';
-      toast(finishedToast(current.job));
-      if (success && ['sync', 'verify', 'restore'].includes(current.job.type)) refreshLibrary();
-      if (!$('#storagePane')?.hidden) {
-        backups(true);
-        refreshFolderStats();
-      }
-    }
-    if (!$('#storagePane')?.hidden && Date.now() - lastBackupRefresh > 60_000) backups();
-    return current;
-  } catch (error) { toast(error.message); return null; }
+  if (current.job && current.job.status !== 'running' && lastFinished !== current.job.id) {
+    lastFinished = current.job.id;
+    const success = current.job.status === 'done';
+    toast(finishedToast(current.job));
+    if (success && ['sync', 'verify', 'restore'].includes(current.job.type)) refreshLibrary();
+    if (!$('#storagePane')?.hidden) backups(true);
+  }
+  if (!$('#storagePane')?.hidden && Date.now() - lastBackupRefresh > 60_000) backups();
 }
 
 function backupVerification(location) {
@@ -679,34 +669,8 @@ $('#startRestore').onclick = async () => {
   }
 };
 
-function scheduleState(delay) {
-  clearTimeout(stateTimer);
-  stateTimer = null;
-  if (document.hidden) return;
-  stateTimer = setTimeout(() => void pollState(), Math.max(0, delay));
-}
-
-async function pollState() {
-  if (statePolling || document.hidden) return;
-  statePolling = true;
-  const current = await state();
-  statePolling = false;
-  scheduleState(current?.job?.status === 'running' ? ACTIVE_STATE_POLL_MS : IDLE_STATE_POLL_MS);
-}
-
-async function wakeState() {
-  clearTimeout(stateTimer);
-  stateTimer = null;
-  if (document.hidden) return null;
-  if (statePolling) {
-    scheduleState(ACTIVE_STATE_POLL_MS);
-    return null;
-  }
-  statePolling = true;
-  const current = await state();
-  statePolling = false;
-  scheduleState(current?.job?.status === 'running' ? ACTIVE_STATE_POLL_MS : IDLE_STATE_POLL_MS);
-  return current;
+function wakeState() {
+  window.dispatchEvent(new Event('mochimono:activity-refresh'));
 }
 
 const storagePane = $('#storagePane');
@@ -722,6 +686,7 @@ window.addEventListener('mochimono:protection-summary',event=>renderFolderProtec
 window.addEventListener('mochimono:sources-changed',()=>{ wakeState(); refreshFolderStats(); });
 
 window.addEventListener('mochimono:activity-model', event => {
+  applyState(event.detail?.state);
   for (const folder of event.detail?.folders || []) folderStatsByPath.set(String(folder.path || '').replace(/[\\/]+$/, '').toLowerCase(), folder);
   for (const row of $('#folders').querySelectorAll('[data-folder-path]')) {
     const path = String(row.dataset.folderPath || '').replace(/[\\/]+$/, '').toLowerCase();
@@ -735,12 +700,7 @@ window.addEventListener('mochimono:activity-model', event => {
 });
 
 document.addEventListener('visibilitychange', () => {
-  if (document.hidden) {
-    clearTimeout(stateTimer);
-    stateTimer = null;
-    return;
-  }
-  wakeState();
+  if (document.hidden) return;
   if (!storagePane?.hidden) {
     refreshFolderStats();
     backups();
@@ -748,14 +708,10 @@ document.addEventListener('visibilitychange', () => {
   refreshRelativeTimes();
 });
 
-wakeState();
 if (!storagePane?.hidden) {
   refreshFolderStats();
   backups(true);
 }
 refreshRelativeTimes();
 const relativeTimer = setInterval(refreshRelativeTimes, 60_000);
-addEventListener('beforeunload', () => {
-  clearTimeout(stateTimer);
-  clearInterval(relativeTimer);
-}, { once:true });
+addEventListener('beforeunload', () => clearInterval(relativeTimer), { once:true });

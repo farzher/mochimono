@@ -212,7 +212,10 @@ export async function handleCompressionServer(req, res, url) {
     try {
       const stored = await writeVerifiedObject({ root:RENDITION_ROOT, hash:renditionHash, input:req });
       return json(res, 201, { hash:renditionHash, size:stored.size });
-    } catch (error) { return json(res, 400, { error:error.message }); }
+    } catch (error) {
+      if (!res.destroyed) return json(res, error.status || 400, { error:error.code ? 'Could not store rendition' : error.message });
+      return;
+    }
   }
 
   const renditionMatch = /^\/api\/renditions\/([a-f0-9]{64})$/.exec(url.pathname);

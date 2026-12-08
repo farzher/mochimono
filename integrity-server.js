@@ -213,7 +213,7 @@ export async function handleIntegrity(req, res, url) {
       recordResult(hash, 'healthy');
       json(res, 200, { ok: true, hash, size: stored.size, repairedAt: now() });
     } catch (error) {
-      json(res, 400, { error: error.message });
+      if (!res.destroyed) json(res, error.status || 400, { error:error.code ? 'Could not store repair' : error.message });
     }
     return true;
   }

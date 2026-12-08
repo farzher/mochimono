@@ -1,16 +1,27 @@
-const id=crypto.randomUUID();
-let timer=0,sequence=0;
-function report(){
-  clearTimeout(timer);
-  const focused=document.visibilityState==='visible'&&document.hasFocus();
-  fetch('/api/work/focus',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({id,focused,sequence:++sequence}),keepalive:!focused}).catch(()=>{});
-  if(focused)timer=setTimeout(report,1500);
+let stream;
+let focused;
+
+function close() {
+  stream?.close();
+  stream = null;
 }
-window.addEventListener('focus',report);
-window.addEventListener('blur',report);
-document.addEventListener('visibilitychange',report);
-window.addEventListener('pagehide',()=>{
-  clearTimeout(timer);
-  fetch('/api/work/focus',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({id,focused:false,sequence:++sequence}),keepalive:true}).catch(()=>{});
-});
-report();
+
+function connect() {
+  if (document.hidden) return close();
+  const nextFocus = document.hasFocus();
+  if (stream && nextFocus === focused) return;
+  close();
+  focused = nextFocus;
+  stream = new EventSource(`/api/activity/events${focused ? '?focused=1' : ''}`);
+  stream.addEventListener('change', () => window.dispatchEvent(new Event('mochimono:activity-refresh')));
+  for (const type of ['catalog', 'previews']) stream.addEventListener(type, event => {
+    document.querySelector('#filesFrame')?.contentWindow?.postMessage({ type:`mochimono-local-${type}`, data:event.data }, location.origin);
+  });
+}
+
+window.addEventListener('focus', connect);
+window.addEventListener('blur', connect);
+document.addEventListener('visibilitychange', connect);
+window.addEventListener('pageshow', connect);
+window.addEventListener('pagehide', close);
+connect();

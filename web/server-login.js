@@ -4,6 +4,9 @@ if (!document.documentElement.classList.contains('client-library')) {
   const loginError = document.querySelector('#login-error');
   const logout = document.querySelector('#logout');
   const logoutError = document.querySelector('#logout-error');
+  const session = new BroadcastChannel('mochimono-server-session');
+  session.onmessage = () => location.reload();
+  addEventListener('pageshow', event => { if (event.persisted) location.reload(); });
 
   form.addEventListener('submit', async event => {
     event.preventDefault();
@@ -22,14 +25,18 @@ if (!document.documentElement.classList.contains('client-library')) {
     try {
       const response = await fetch('/api/auth/session', {
         method: 'POST',
+        signal:AbortSignal.timeout(10_000),
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ username, password })
       });
       if (!response.ok) {
-        loginError.textContent = response.status === 401 ? 'Invalid username or password.' : 'Couldn’t log in. Try again.';
+        loginError.textContent = response.status === 401 ? 'Invalid username or password.' : response.status === 429 ? 'Too many attempts. Try again shortly.' : 'Couldn’t log in. Try again.';
       } else {
+        const account = await response.json();
         form.elements.password.value = '';
-        location.reload();
+        session.postMessage('changed');
+        if (account.role === 'admin') location.replace('/admin');
+        else location.reload();
         return;
       }
     } catch {
@@ -48,6 +55,7 @@ if (!document.documentElement.classList.contains('client-library')) {
     try {
       const response = await fetch('/api/auth/logout', { method: 'POST' });
       if (!response.ok) throw new Error();
+      session.postMessage('changed');
       location.reload();
     } catch {
       logoutError.textContent = 'Couldn’t log out. Try again.';

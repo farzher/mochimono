@@ -79,11 +79,15 @@ let viewerScrollY = 0;
 let viewerDirty = false;
 let viewerPreloads = [];
 let viewerImageLoad = null;
+let viewerCopyStatusTimer = 0;
+let viewerCopyPending = false;
 let scrubbing = false;
 let lastScrubAt = 0;
 let lastScrubTarget = -1;
 let lastRailKey = '';
 let bootGeneration = 0;
+let catalogSync = null;
+let catalogError = null;
 
 const fileDates = new Map();
 window.mochimonoFileDates = fileDates;
@@ -169,7 +173,7 @@ window.mochimonoSearch = {
 };
 
 const objectUrl = file => `/api/objects/${file.hash}`;
-const thumbUrl = file => escapeHtml(previewUrl(file.hash, file.previewRevision));
+const thumbUrl = file => escapeHtml(previewUrl(file.hash, file.localPreviewReady ? '' : file.previewRevision));
 const compactUrl = file => `/api/representations/${file.hash}/compact?v=${encodeURIComponent(file.compactHash)}`;
 
 function preview(file) {
@@ -305,7 +309,7 @@ function gridModel() {
       backupBadgeState(file),
       file.previewReady === true,
       String(file.localId || file.hash || ''),
-      !CLIENT ? file.previewRevision || '' : ''
+      file.previewRevision || ''
     ])
   };
 }
@@ -386,7 +390,7 @@ function gridCard(file) {
 }
 
 function listRow(file) {
-  return `<button class="file-row" data-hash="${file.hash}" data-filename="${escapeHtml(file.filename)}" data-day="${dayKey(file)}" data-day-label="${escapeHtml(dayLabel(file))}"><span class="type">${escapeHtml(typeLabel(file))}</span><div class="file-main"><strong>${escapeHtml(file.filename)}</strong><span>${escapeHtml(file.originalPath || '')}</span></div><span class="file-row-status">${backupBadgeMarkup(file)}</span><span class="refs">${escapeHtml(shortDate(file))}</span><span class="size">${formatBytes(file.size)}</span></button>`;
+  return `<button class="file-row" data-preview-ready="${file.previewReady === true ? '1' : '0'}" data-preview-revision="${escapeHtml(!CLIENT ? file.previewRevision || '' : '')}" data-hash="${file.hash}" data-filename="${escapeHtml(file.filename)}" data-day="${dayKey(file)}" data-day-label="${escapeHtml(dayLabel(file))}"><span class="type">${escapeHtml(typeLabel(file))}</span><div class="file-main"><strong>${escapeHtml(file.filename)}</strong><span>${escapeHtml(file.originalPath || '')}</span></div><span class="file-row-status">${backupBadgeMarkup(file)}</span><span class="refs">${escapeHtml(shortDate(file))}</span><span class="size">${formatBytes(file.size)}</span></button>`;
 }
 
 const cardsHtml = items => items.map(file => view === 'grid' ? gridCard(file) : listRow(file)).join('');
@@ -784,40 +788,43 @@ async function loadStats() {
   $('#stats').innerHTML = `<span>${formatBytes(stats.bytes)} <small>of ${formatBytes(stats.capacityBytes)}</small></span><i><b style="width:${stats.bytes ? `max(2px, ${percent}%)` : '0'}"></b></i>`;
 }
 
-const browsePage = (query = '') => request(`/api/catalog?browse=1&${query}`);
-const readCatalogVersion = () => request(CLIENT ? '/api/catalog/version' : '/api/catalog/version?browse=1');
+const catalogRequest = (path, timeout = 20_000) => request(path, { signal:AbortSignal.timeout(timeout) });
+const browsePage = query => catalogRequest(`/api/catalog?browse=1&${query}`);
+const readCatalogVersion = () => catalogRequest(CLIENT ? '/api/catalog/version' : '/api/catalog/version?browse=1', 10_000);
 
-async function fetchCatalog() {
-  let latest;
-  for (let attempt = 0; attempt < (CLIENT ? 2 : 1); attempt++) {
-    const start = await readCatalogVersion();
-    const importsPromise = request('/api/imports');
-    const raw = [];
-    let after = '';
-    do {
-      const query = `limit=${CLIENT ? 5000 : 1000}&after=${encodeURIComponent(after)}`;
-      const page = CLIENT ? await request(`/api/catalog?${query}`) : await browsePage(query);
-      raw.push(...(page.files || []));
-      after = page.nextAfter || '';
-    } while (after);
-    const [importsData, end] = await Promise.all([importsPromise, readCatalogVersion()]);
-    // A changing catalog still makes a useful warm cache. Keep the starting
-    // revision so a later opening doesn't mistake the mixed pages for current.
-    latest = { version:String(start.version || ''), imports:importsData.imports || [], files:raw.map(normalizeFile) };
-    if (latest.version === String(end.version || '')) break;
-  }
-  return latest;
+async function fetchCatalog(start) {
+  // The Agent already loads local sources through the paged local index.
+  const importsPromise = catalogRequest('/api/imports').catch(error => {
+    console.warn('Could not load sources.', error);
+    return { imports };
+  });
+  const files = [];
+  let after = '';
+  do {
+    const query = `limit=${CLIENT ? 5000 : 2500}&after=${encodeURIComponent(after)}`;
+    const page = CLIENT ? await catalogRequest(`/api/catalog?${query}`) : await browsePage(query);
+    files.push(...(page.files || []));
+    const nextAfter = page.nextAfter || '';
+    if (nextAfter && nextAfter <= after) throw new Error('The server did not advance the catalog page.');
+    after = nextAfter;
+  } while (after);
+  // Keep the starting revision. If the catalog changed while paging, a later
+  // refresh can reconcile it without immediately paging the same library again.
+  const sources = await importsPromise;
+  return { version:String(start.version || ''), imports:sources.imports || [], files };
 }
 
 function installSnapshot(snapshot, preserve = false) {
   const anchor = preserve ? currentAnchor() : null;
   const keepHash = anchor?.hash || (!$('#viewer').hidden ? selected?.hash : '');
-  const learned = new Map(catalog.filter(file => file.width && file.height).map(file => [file.hash, [file.width, file.height]]));
   const cached = snapshot.normalized === true;
+  const previous = catalog;
   catalog = (snapshot.files || []).filter(file => !excludedLibraryPath(file)).map(raw => {
+    const old = previous[catalogIndex.get(raw.hash)];
     const file = cached ? adoptCachedFile(raw) : normalizeFile(raw);
-    const dimensions = learned.get(file.hash);
-    return dimensions && (!file.width || !file.height) ? { ...file, width: dimensions[0], height: dimensions[1] } : file;
+    if (!old) return file;
+    if ((!file.width || !file.height) && old.width && old.height) Object.assign(file, { width:old.width, height:old.height });
+    return file;
   });
   imports = snapshot.imports || [];
   catalogVersion = String(snapshot.version || '');
@@ -826,19 +833,23 @@ function installSnapshot(snapshot, preserve = false) {
   applyFilters(!preserve, preserve, keepHash);
 }
 
-async function syncCatalog(force = false) {
-  const remote = await readCatalogVersion();
-  const remoteVersion = String(remote.version || '');
-  if (!force && catalogVersion && catalogVersion === remoteVersion) return false;
+function syncCatalog(force = false) {
+  catalogSync ||= refreshCatalog(force).finally(() => { catalogSync = null; });
+  return catalogSync;
+}
+
+async function refreshCatalog(force) {
   if (!CLIENT && !catalog.length) {
-    const [first, sources] = await Promise.all([browsePage('first=1&limit=160'), request('/api/imports')]);
-    if (first.files.length) {
-      installSnapshot({ files:first.files, imports:sources.imports });
+    const first = await browsePage(`first=1&limit=160${view === 'grid' ? '&media=1' : ''}`);
+    if (first.files.length && !catalog.length) {
+      installSnapshot({ files:first.files, imports });
       finishBoot();
-      await new Promise(resolve => requestAnimationFrame(() => setTimeout(resolve, 0)));
+      await new Promise(resolve => setTimeout(resolve, 0));
     }
   }
-  const fresh = await fetchCatalog();
+  const remote = await readCatalogVersion();
+  if (!force && catalogVersion && catalogVersion === String(remote.version || '')) return false;
+  const fresh = await fetchCatalog(remote);
   if (CLIENT) {
     imports = fresh.imports;
     sourceNames = new Map(imports.map(item => [Number(item.id), String(item.sourceName || '')]));
@@ -848,13 +859,16 @@ async function syncCatalog(force = false) {
     window.mochimonoLibrary.beginUpdates();
     try {
       for (let offset = 0; offset < fresh.files.length; offset += 5000) {
-        window.mochimonoLibrary.upsertMany(fresh.files.slice(offset, offset + 5000).map(file => ({ ...file, cloudBacked:true })), { normalized:true });
+        window.mochimonoLibrary.upsertMany(fresh.files.slice(offset, offset + 5000).map(file => normalizeFile({ ...file, cloudBacked:true })), { normalized:true });
         await new Promise(resolve => setTimeout(resolve, 0));
       }
       backupCatalogReady = true;
     } finally { window.mochimonoLibrary.endUpdates(); }
     if (selected) updateViewerNav();
-  } else installSnapshot(fresh, Boolean(catalog.length));
+  } else {
+    installSnapshot(fresh, Boolean(catalog.length));
+    finishBoot();
+  }
   if (CLIENT) await window.mochimonoCatalogRestored;
   if (fresh.version && (!CLIENT || !window.mochimonoLocalCatalogLoading)) window.mochimonoCatalogCache?.save?.(catalog.slice(), { version:fresh.version, imports:fresh.imports }).catch(error => console.warn('Could not save local catalog.', error));
   window.dispatchEvent(new CustomEvent('mochimono:catalog-updated', { detail: { version: fresh.version, count: catalog.length } }));
@@ -1017,8 +1031,41 @@ async function settleViewerMedia(hash) {
   if (CLIENT) preloadAround();
 }
 
+async function viewerImagePng(image) {
+  if (!image.complete) await image.decode();
+  if (!image.naturalWidth || !image.naturalHeight) throw new Error('Image not loaded');
+  const canvas = document.createElement('canvas');
+  canvas.width = image.naturalWidth;
+  canvas.height = image.naturalHeight;
+  canvas.getContext('2d').drawImage(image, 0, 0);
+  return new Promise((resolve, reject) => {
+    canvas.toBlob(blob => blob ? resolve(blob) : reject(new Error('Could not encode image')), 'image/png');
+  });
+}
+
+async function copyViewerImage(image) {
+  if (viewerCopyPending) return;
+  viewerCopyPending = true;
+  let message = 'Image copied';
+  try {
+    if (!navigator.clipboard?.write || !window.ClipboardItem) throw new Error('Image clipboard unavailable');
+    // Start the clipboard write during the key press, before encoding finishes.
+    await navigator.clipboard.write([new ClipboardItem({ 'image/png': viewerImagePng(image) })]);
+  } catch {
+    message = 'Couldn’t copy image';
+  } finally {
+    viewerCopyPending = false;
+  }
+  if (!image.isConnected) return;
+  const status = $('#viewer-copy-status');
+  status.textContent = message;
+  clearTimeout(viewerCopyStatusTimer);
+  viewerCopyStatusTimer = setTimeout(() => { status.textContent = ''; }, 2000);
+}
+
 function renderViewerState() {
   if (!selected) return;
+  $('#viewer-copy-status').textContent = '';
   const hash = selected.hash;
   const rapid = Boolean(window.mochimonoViewerPerformance?.rapid?.());
   viewerImageLoad = null;
@@ -1131,6 +1178,11 @@ function paintCatalogUpdates() {
     catalogPaintTimer = setTimeout(paintCatalogUpdates, 500);
     return;
   }
+  if (window.mochimonoStableGrid?.count?.() &&
+      (window.mochimonoStableGrid.scrubbing() || window.mochimonoGridInteraction?.rapid?.())) {
+    catalogPaintTimer = setTimeout(paintCatalogUpdates, 120);
+    return;
+  }
   catalogNeedsPaint = false;
   if (pendingCatalogRemovals.size) {
     catalog = catalog.filter(file => !pendingCatalogRemovals.has(file.hash));
@@ -1227,6 +1279,9 @@ window.mochimonoLibrary = {
           catalogIndex.set(hash, index);
         }
         const incoming={...raw};
+        if (current.localPreviewReady && !incoming.previewReady) {
+          incoming.previewReady = true;
+        }
         incoming.localId ||= current.localId || (current.hash !== hash ? current.hash : '');
         if (current.hash === hash && preferDate(incoming, current) && current.dateSource !== incoming.dateSource) {
           incoming.fileDate = current.fileDate;
@@ -1306,27 +1361,10 @@ window.mochimonoLibrary = {
 
 dispatchEvent(new CustomEvent('mochimono:library-ready'));
 
-async function restoreLocalCatalog() {
-  const cache = window.mochimonoCatalogCache;
-  if (!cache?.load) return false;
-  const quick = await cache.loadQuick?.().catch(() => null);
-  if (quick?.files?.length) {
-    installSnapshot({ ...quick, version:'', normalized:true }, false);
-    finishBoot();
-    await new Promise(resolve => requestAnimationFrame(() => setTimeout(resolve, 0)));
-  }
-  const snapshot = await cache.load().catch(error => {
-    console.warn('Could not restore local Mochimono catalog.', error);
-    return null;
-  });
-  if (!snapshot?.files?.length) return false;
-  installSnapshot({ ...snapshot, normalized:true }, Boolean(quick?.files?.length));
-  window.dispatchEvent(new CustomEvent('mochimono:catalog-cache-restored', { detail: { count: catalog.length, version: catalogVersion } }));
-  return true;
-}
-
 function finishBoot() {
+  const opening = document.documentElement.classList.contains('mochimono-library-booting');
   document.documentElement.classList.remove('mochimono-library-booting');
+  if (opening && !CLIENT) window.dispatchEvent(new Event('mochimono:library-opened'));
   if (!catalog.length) {
     renderLibraryTotal();
     if (view === 'grid') publishGridModel();
@@ -1347,9 +1385,10 @@ async function boot() {
       const cache = window.mochimonoCatalogCache;
       const quick = await cache?.loadQuick?.();
       if (generation !== bootGeneration) return;
-      if (quick?.files?.length) {
-        window.mochimonoLibrary.upsertMany(quick.files.filter(file => !catalogIndex.has(file.hash)), { normalized:true });
-        await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      const missing = quick?.files?.filter(file => !catalogIndex.has(file.hash));
+      if (missing?.length) {
+        window.mochimonoLibrary.upsertMany(missing, { normalized:true });
+        await new Promise(resolve => setTimeout(resolve, 0));
       }
       const snapshot = await cache?.load?.();
       if (generation !== bootGeneration || !snapshot?.files?.length) return;
@@ -1371,36 +1410,31 @@ async function boot() {
       dispatchEvent(new CustomEvent('mochimono:catalog-cache-restored', { detail:{ count:catalog.length, version:snapshot.version } }));
       return snapshot.files.length;
     })().catch(error => console.warn('Catalog cache unavailable.', error));
-    // Cloud and backup metadata enrich the live index; they never gate first paint.
-    setTimeout(() => syncCatalog(false).catch(error => console.warn('Cloud catalog unavailable.', error)), 1500);
+    // Give the local first page a head start without making Cloud-only libraries wait.
+    const loadRemote = () => {
+      clearTimeout(timer);
+      removeEventListener('mochimono:local-catalog-ready', loadRemote);
+      void syncCatalog(false).catch(error => console.warn('Cloud catalog unavailable.', error));
+    };
+    const timer = setTimeout(loadRemote, 1500);
+    addEventListener('mochimono:local-catalog-ready', loadRemote);
     return;
   }
-  let restored = Boolean(catalog.length);
-
+  catalogError?.remove();
+  catalogError = null;
   try {
-    await request('/api/health');
+    await catalogRequest('/api/health', 8_000);
     if (generation !== bootGeneration) return;
     login.hidden = true;
     app.hidden = false;
     logout.hidden = false;
 
-    if (!CLIENT && !catalog.length) {
-      restored = await restoreLocalCatalog();
-      if (generation !== bootGeneration) return;
-    }
-
-    if (!restored && !catalog.length) filesElement.innerHTML = '<div class="empty">Loading…</div>';
-    const fresh = syncCatalog(false);
-    const loadSidebar = () => {
-      loadStats().catch(() => {});
-      loadDrives().catch(() => {});
-    };
-    if (restored) setTimeout(loadSidebar, 0);
-    else fresh.then(loadSidebar, () => {});
-    if (!restored) {
-      await fresh;
-      finishBoot();
-    } else fresh.catch(error => console.warn('Mochimono server refresh failed; using the local catalog.', error));
+    if (!catalog.length) filesElement.innerHTML = '<div class="empty" role="status">Loading…</div>';
+    await syncCatalog(false);
+    if (generation !== bootGeneration) return;
+    finishBoot();
+    loadStats().catch(() => {});
+    loadDrives().catch(() => {});
   } catch (error) {
     if (error.unauthorized) {
       finishBoot();
@@ -1411,15 +1445,21 @@ async function boot() {
       login.querySelector('input[name="username"]').focus();
       return;
     }
-    if (catalog.length) {
-      finishBoot();
-      console.warn('Mochimono is offline; using the local catalog.', error);
-      login.hidden = true;
-      app.hidden = false;
-      return;
-    }
+    document.documentElement.classList.remove('viewer-restore-pending');
     finishBoot();
-    throw error;
+    login.hidden = true;
+    app.hidden = false;
+    console.warn('Could not load the server catalog.', error);
+    const alert = catalogError = document.createElement('div');
+    alert.className = 'empty';
+    alert.setAttribute('role', 'status');
+    alert.textContent = catalog.length ? 'Couldn’t refresh the library. ' : 'Couldn’t load the library. ';
+    const retry = document.createElement('button');
+    retry.type = 'button';
+    retry.textContent = 'Retry';
+    retry.onclick = () => void boot();
+    alert.append(retry);
+    filesElement.before(alert);
   }
 }
 
@@ -1491,6 +1531,15 @@ window.addEventListener('mochimono:grid-interaction-end', () => {
 
 document.addEventListener('keydown', event => {
   if ($('#viewer').hidden) return;
+  if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === 'c') {
+    if (event.defaultPrevented || event.repeat || window.getSelection()?.isCollapsed === false ||
+        event.target?.isContentEditable || event.target?.closest?.('input, textarea, select, dialog[open]')) return;
+    const image = $('#viewer-media > img');
+    if (!image) return;
+    event.preventDefault();
+    void copyViewerImage(image);
+    return;
+  }
   if (event.key === 'Escape') { event.preventDefault(); closeViewer(); }
   if (event.key === 'ArrowLeft') { event.preventDefault(); navigateViewer(-1); }
   if (event.key === 'ArrowRight') { event.preventDefault(); navigateViewer(1); }

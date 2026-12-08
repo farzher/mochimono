@@ -72,7 +72,7 @@ export function closeViewerForNavigation() {
 }
 
 async function directFile(hash) {
-  const response = await fetch(`/api/files/${encodeURIComponent(hash)}/details`);
+  const response = await fetch(`/api/files/${encodeURIComponent(hash)}/details`, { signal:AbortSignal.timeout(12_000) });
   if (!response.ok) {
     const error = new Error(`Could not restore file: ${response.status}`);
     error.status = response.status;

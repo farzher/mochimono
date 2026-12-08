@@ -10,6 +10,10 @@ if (!['agent','server'].includes(target)) {
   console.error('Usage: node scripts/build-release.js <agent|server>');
   process.exit(1);
 }
+if (target === 'server' && process.platform !== 'linux') {
+  console.error('Build the server release on Linux for the target architecture.');
+  process.exit(1);
+}
 
 const sourcePackage = JSON.parse(await readFile(join(ROOT, 'package.json'), 'utf8'));
 const out = join(DIST, target);
@@ -22,12 +26,18 @@ const serverFiles = new Set([
   'compression-server.js', 'device-identity-server.js', 'folder-tree-server.js', 'friend-signaling-server.js',
   'integrity-server.js', 'metadata-server.js', 'protection-server.js', 'rendition-remote-server.js',
   'representation-policy-server.js', 'source-scope-server.js', 'tags-server.js', 'thumbnail-server.js',
-  'lib/backup-health.js', 'lib/db.js', 'lib/durable-file.js', 'lib/server-context.js', 'lib/storage-identity.js', 'lib/store.js',
+  'production-entry.js', 'production-accounts.js', 'production-libraries.js',
+  'lib/account-password.js', 'lib/backup-health.js', 'lib/db.js', 'lib/durable-file.js', 'lib/server-context.js',
+  'lib/server-http.js', 'lib/server-quota.js', 'lib/server-thumbnail-worker.js', 'lib/server-web.js',
+  'lib/storage-identity.js', 'lib/store.js',
+  'web/admin.html', 'web/admin.css', 'web/admin.js', 'web/local-date.js',
   'deploy/mochimono.env.example', 'deploy/mochimono.service', 'deploy/nginx.conf'
 ]);
 const webAsset = /^(?:agent-web|web)\/[^/]+\.(?:js|css|html|ico)$/;
 const tracked = execFileSync('git', ['ls-files', '--cached', '-z'], { cwd:ROOT, encoding:'utf8' });
-for (const file of new Set(tracked.split('\0'))) {
+const inputs = new Set(tracked.split('\0'));
+if (target === 'server') for (const file of serverFiles) inputs.add(file);
+for (const file of inputs) {
   const required = (target === 'agent' ? agentFiles : serverFiles).has(file);
   const asset = webAsset.test(file) && (target === 'agent' || file.startsWith('web/'));
   if (!required && !asset && !(target === 'agent' && /^lib\/[^/]+\.js$/.test(file))) continue;
@@ -55,7 +65,7 @@ const releasePackage = {
   engines:sourcePackage.engines,
   scripts:target === 'agent'
     ? { start:'node agent-entry.js' }
-    : { start:'node server-entry.js' },
+    : { start:'node production-entry.js' },
   dependencies:target === 'agent' ? agentDependencies : {}
 };
 
@@ -109,7 +119,7 @@ await writeFile(join(out, 'RELEASE.txt'), [
   `Built with ${process.version} for ${process.platform}-${process.arch}.`,
   target === 'agent'
     ? `Start with ${process.platform === 'win32' ? 'Mochimono.exe' : './mochimono'}. Keep all files together. User data is stored in the normal Mochimono config location.`
-    : 'This directory includes its Node runtime and has no npm runtime dependencies. Set MOCHIMONO_TOKEN and MOCHIMONO_DATA before starting it behind a reverse proxy.'
+    : 'This directory includes its Node runtime and has no npm runtime dependencies. Configure deploy/mochimono.env.example and run behind an HTTPS reverse proxy.'
 ].join('\n') + '\n');
 
 console.log(`Release ready: ${out}`);

@@ -20,8 +20,8 @@ function claimStartupGridFocus() {
   if (settled || userTookFocus || !startupViewer?.hidden || !startupGrid?.classList.contains('grid')) return;
   settled = true;
   startupGrid.tabIndex = -1;
-  // The grid is focused only to give native PageUp/PageDown a keyboard target.
-  // It is not an interactive control itself, so suppress the browser's default
+  // Give native scrolling keys like Home and End a startup target.
+  // The grid is not an interactive control itself, so suppress the browser's default
   // focus ring here. Individual cards/buttons keep their own focus treatment.
   startupGrid.style.outline = 'none';
   startupGrid.focus({ preventScroll:true });
@@ -29,8 +29,7 @@ function claimStartupGridFocus() {
 
 window.addEventListener('mochimono:stable-grid-installed', claimStartupGridFocus);
 
-// Diagnostics only; no keyboard event is intercepted here. PageUp/PageDown stay
-// native browser behavior once the grid owns startup focus.
+// Diagnostics only; no keyboard event is intercepted here.
 window.mochimonoStartupFocus = {
   state:() => ({
     settled,

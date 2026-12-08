@@ -2,6 +2,7 @@ import { updateLibraryLoad, updateLibraryWork } from './library-loading.js';
 import { nativeFetch } from './library-app.js';
 
 const CLIENT = document.documentElement.classList.contains('client-library');
+const EMBEDDED = window.parent !== window;
 const FIRST_PAGE = 240;
 const PAGE = 1000;
 let generation = 0;
@@ -83,9 +84,12 @@ async function loadLocalLibrary() {
     let paintedAt = performance.now();
     // Give every source a first page before loading the rest of a large drive.
     for (const source of sources) {
-      const data = await page(source, '', FIRST_PAGE);
+      const sameFirstPage = source.scope === 'media' && (requested
+        ? pathKey(source.path) === pathKey(requested)
+        : sources.length === 1);
+      const data = sameFirstPage ? initial : await page(source, '', FIRST_PAGE);
       if (token !== generation) return;
-      publish(data.files, source);
+      if (!sameFirstPage || source.importId) publish(data.files, source);
       if (data.nextCursor) remaining.push({ source, cursor:data.nextCursor });
       await turn(0);
     }
@@ -133,35 +137,40 @@ function startLoading() {
   return loading;
 }
 
-function connectEvents() {
-  if (events || document.hidden) return;
-  events = new EventSource('/api/client/catalog-events');
-  events.addEventListener('previews', event => window.mochimonoThumbnails?.markReady?.(JSON.parse(event.data)));
-  events.addEventListener('catalog', event => {
-    try {
-      const data = JSON.parse(event.data);
-      publish(data.files);
-      if (data.reset) {
-        if (loading) reloadRequested = true;
-        else void startLoading();
-      }
-      else if (!loading) updateLibraryLoad({ complete:true });
-    } catch (error) { console.warn('Local catalog event failed.', error); }
-  });
+function receiveCatalog(message) {
+  try {
+    const data = JSON.parse(message);
+    publish(data.files);
+    if (data.reset) {
+      if (loading) reloadRequested = true;
+      else void startLoading();
+    } else if (!loading) updateLibraryLoad({ complete:true });
+  } catch (error) { console.warn('Local catalog event failed.', error); }
 }
 
-async function pollProgress() {
+function receivePreviews(message) {
+  window.mochimonoThumbnails?.markReady?.(JSON.parse(message));
+}
+
+function connectEvents() {
+  if (EMBEDDED || events || document.hidden) return;
+  events = new EventSource('/api/client/catalog-events');
+  events.addEventListener('previews', event => receivePreviews(event.data));
+  events.addEventListener('catalog', event => receiveCatalog(event.data));
+}
+
+async function pollProgress(folders) {
   clearTimeout(pollTimer);
-  if (document.hidden) return;
+  if (document.hidden || (EMBEDDED && !folders)) return;
+  let working;
   try {
-    const data = await json('/api/folder-stats');
-    const folders = data.folders || [];
+    folders ||= (await json('/api/folder-stats')).folders || [];
     const counts = new Map(folders.map(folder => [pathKey(folder.path), folder.files]));
     if (counts.size !== sourceCounts.size || folders.some(folder => sourceCounts.get(pathKey(folder.path)) !== folder.files)) {
       sourceCounts = counts;
       dispatchEvent(new CustomEvent('mochimono:local-sources'));
     }
-    const working = folders.find(folder => folder.pending && !folder.hashing) ||
+    working = folders.find(folder => folder.pending && !folder.hashing) ||
       folders.find(folder => folder.hashing || folder.previewWarming || folder.previewQueueActive || folder.previewQueueBackground || folder.hashPending > 0);
     if (working) {
       const p = working.progress || {};
@@ -190,7 +199,9 @@ async function pollProgress() {
     } else updateLibraryWork(null);
   } catch (error) {
     if (!loading && !window.mochimonoLibrary.state().total) updateLibraryLoad({ error:error.message });
-  } finally { pollTimer = setTimeout(pollProgress, loading ? 2000 : 5000); }
+  } finally {
+    if (!EMBEDDED && (working || loading)) pollTimer = setTimeout(pollProgress, 5000);
+  }
 }
 
 if (CLIENT) {
@@ -206,7 +217,15 @@ if (CLIENT) {
     }
   };
   connectEvents();
-  void pollProgress();
+  if (EMBEDDED) {
+    window.addEventListener('message', event => {
+      if (event.source !== window.parent || event.origin !== location.origin) return;
+      const message = event.data;
+      if (message?.type === 'mochimono-local-catalog') receiveCatalog(message.data);
+      else if (message?.type === 'mochimono-local-previews') receivePreviews(message.data);
+      else if (message?.type === 'mochimono-folder-progress' && Array.isArray(message.folders)) void pollProgress(message.folders);
+    });
+  } else void pollProgress();
   addEventListener('mochimono:library-retry', () => { void startLoading(); void window.mochimonoLibrary.refresh().catch(() => {}); });
   addEventListener('beforeunload', () => { generation++; clearTimeout(pollTimer); events?.close(); }, { once:true });
   document.addEventListener('visibilitychange', () => {

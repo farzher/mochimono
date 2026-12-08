@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { createReadStream, createWriteStream } from 'node:fs';
-import { mkdir, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdir, rm, stat } from 'node:fs/promises';
 import { basename, join } from 'node:path';
 import { Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
@@ -10,12 +10,12 @@ import { withDriveRead } from './lib/drive-read.js';
 import { localFolderTree } from './lib/local-folder-tree.js';
 import { localCandidate } from './lib/local-locations.js';
 import { mimeFor } from './lib/mime.js';
+import { uploadSyncedPreview } from './lib/thumbnail-agent.js';
+import { saveProviderThumbnail } from './lib/provider-thumbs.js';
 import { extractMetadata } from './lib/media-metadata.js';
 import { sourceTimeline } from './web/local-date.js';
 
 const TMP_DIR = join(CONFIG_DIR, 'tmp');
-const BROWSER_THUMB_DIR = join(CONFIG_DIR, 'provider-thumbs');
-const BROWSER_THUMB_VERSION = 1;
 const MAX_BROWSER_THUMB_BYTES = 8 * 1024 * 1024;
 const MAX_BROWSER_HEIC_BYTES = 128 * 1024 * 1024;
 const MAX_BROWSER_HEIC_VIEW_BYTES = 32 * 1024 * 1024;
@@ -51,19 +51,18 @@ async function startImport(req, res) {
   const rootPath = String(body.rootPath || label).slice(0, 2000);
   const scope = String(body.scope || '').toLowerCase() === 'all' ? 'all' : 'media';
   const id = randomUUID();
-  sessions.set(id, { importId, localOnly, oneTime:body.oneTime === true, createdAt: Date.now(), label, rootPath, seen:new Set() });
-
   if (!localOnly) {
     await api('/api/import-roots', {
       method: 'POST',
       body: { roots: [{ importId, deviceName: settings.device, rootPath }] }
-    }).catch(() => {});
+    });
     if (body.browser === true || body.scope !== undefined) {
-      await api('/api/import-scope', { method: 'POST', body: { importId, scope } }).catch(() => {});
+      await api('/api/import-scope', { method: 'POST', body: { importId, scope } });
     }
   }
 
-  return json(res, 200, { session: id, importId, scope, localOnly });
+  sessions.set(id, { importId, localOnly, oneTime:body.oneTime === true, createdAt:Date.now(), label, rootPath, seen:new Set() });
+  return json(res, 200, { session:id, importId, scope, localOnly });
 }
 
 async function importFile(req, res, url) {
@@ -110,6 +109,7 @@ async function importFile(req, res, url) {
     const ignored = (checked.ignored || []).includes(hash);
     let previous = [];
     let metadata;
+    let previewReady;
 
     if (!missing) {
       try { previous = (await api(`/api/files/${hash}/details`)).sources || []; } catch {}
@@ -133,6 +133,11 @@ async function importFile(req, res, url) {
         if (metadata) await api(`/api/media-metadata/${hash}`, { method:'POST', body:metadata }).catch(() => {});
       }
       if (session.oneTime) {
+        if (/^(?:image|video)\//.test(mime)) {
+          const ready = !missing && await api('/api/thumbs/check', { method:'POST', body:{ hashes:[hash], statusOnly:true } })
+            .then(result => result.thumbnails?.length > 0).catch(() => false);
+          previewReady = ready || Boolean(await uploadSyncedPreview({ hash, path:temp, filename:name, size, mime }).catch(() => false));
+        }
         await api('/api/protection/lifecycle', {
           method:'POST',
           body:{ hashes:[hash], mode:'remote-only' }
@@ -141,7 +146,7 @@ async function importFile(req, res, url) {
     }
 
     const date = sourceTimeline({ originalPath:relative, rootPath:session.rootPath, mtime, createdAt:new Date().toISOString(), capturedAt:metadata?.capturedAt, embeddedSource:metadata?.source });
-    return json(res, 200, { hash, name, path:relative, size, mime, mtime, date, existing:!missing, ignored, previous });
+    return json(res, 200, { hash, name, path:relative, size, mime, mtime, date, existing:!missing, ignored, previous, previewReady });
   } finally {
     await rm(temp, { force: true }).catch(() => {});
   }
@@ -168,7 +173,7 @@ async function finishImport(req, res, url) {
 
   let removed = 0;
   try {
-    const current = await api(`/api/imports/${session.importId}/source-paths`);
+    const current = await api(`/api/imports/${session.importId}/source-paths`, { signal:AbortSignal.timeout(15_000) });
     const missing = (current.paths || []).filter(path => !session.seen.has(String(path)));
     for (let offset = 0; offset < missing.length; offset += 2000) {
       const batch = missing.slice(offset, offset + 2000);
@@ -182,62 +187,16 @@ async function finishImport(req, res, url) {
   }
 }
 
-function browserThumbnailPath(hash) {
-  return join(BROWSER_THUMB_DIR, hash.slice(0, 2), `${hash}.webp`);
-}
-
-async function serveBrowserThumbnail(req, res, hash) {
-  const path = browserThumbnailPath(hash);
-  const info = await stat(path).catch(() => null);
-  if (!info?.isFile() || !info.size) return false;
-  const headers = {
-    'content-type':'image/webp',
-    'content-length':info.size,
-    'cache-control':'private, max-age=31536000, immutable',
-    etag:`\"${hash}-provider-thumb-${BROWSER_THUMB_VERSION}\"`
-  };
-  if (req.headers['if-none-match'] === headers.etag) {
-    res.writeHead(304, { etag:headers.etag, 'cache-control':headers['cache-control'] });
-    res.end();
-    return true;
-  }
-  res.writeHead(200, headers);
-  if (req.method === 'HEAD') res.end();
-  else createReadStream(path).pipe(res);
-  return true;
-}
-
 async function saveBrowserThumbnail(req, res, hash) {
-  if (!/^[a-f0-9]{64}$/.test(hash)) return json(res, 400, { error:'Invalid SHA-256 hash' });
-  const width = Math.max(0, Math.round(Number(req.headers['x-mochimono-width']) || 0));
-  const height = Math.max(0, Math.round(Number(req.headers['x-mochimono-height']) || 0));
-  const bucket = join(BROWSER_THUMB_DIR, hash.slice(0, 2));
-  const destination = browserThumbnailPath(hash);
-  const info = join(bucket, `${hash}.json`);
-  const temp = join(bucket, `${hash}.${process.pid}.${Date.now()}.tmp.webp`);
-  await mkdir(bucket, { recursive:true });
-
+  const chunks = [];
   let size = 0;
-  const limit = new Transform({
-    transform(chunk, encoding, callback) {
-      size += chunk.length;
-      if (size > MAX_BROWSER_THUMB_BYTES) return callback(Object.assign(new Error('Thumbnail is too large'), { status:413 }));
-      callback(null, chunk);
-    }
-  });
-
-  try {
-    await pipeline(req, limit, createWriteStream(temp, { flags:'wx' }));
-    if (!size) throw Object.assign(new Error('Empty thumbnail'), { status:400 });
-    await rm(destination, { force:true });
-    await rename(temp, destination);
-    await writeFile(info, `${JSON.stringify({ version:BROWSER_THUMB_VERSION, width, height })}\n`);
-    process.emit('mochimono:browser-preview-saved', hash);
-    json(res, 201, { ok:true, hash, size, width, height });
-  } catch (error) {
-    await rm(temp, { force:true }).catch(() => {});
-    if (!res.headersSent) json(res, error.status || 500, { error:error.message || 'Could not save thumbnail' });
+  for await (const chunk of req) {
+    size += chunk.length;
+    if (size > MAX_BROWSER_THUMB_BYTES) return json(res, 413, { error:'Thumbnail is too large' });
+    chunks.push(chunk);
   }
+  const { width, height } = await saveProviderThumbnail(hash, { data:Buffer.concat(chunks, size) });
+  json(res, 201, { ok:true, hash, size, width, height });
 }
 
 function heicEdge(url) {
@@ -320,20 +279,9 @@ async function saveBrowserHeicThumbnail(req, res, hash, url) {
     if (!result.data?.length) throw new Error('Could not decode HEIC preview');
     if (result.data.length > MAX_BROWSER_THUMB_BYTES) throw Object.assign(new Error('HEIC preview is too large'), { status:413 });
 
-    const width = Math.max(1, Math.round(Number(result.info?.width) || 1));
-    const height = Math.max(1, Math.round(Number(result.info?.height) || 1));
+    const { width, height } = await saveProviderThumbnail(hash, result);
     const sourceWidth = Math.max(0, Math.round(Number(result.info?.sourceWidth) || 0));
     const sourceHeight = Math.max(0, Math.round(Number(result.info?.sourceHeight) || 0));
-    const bucket = join(BROWSER_THUMB_DIR, hash.slice(0, 2));
-    const destination = browserThumbnailPath(hash);
-    const info = join(bucket, `${hash}.json`);
-    const temp = join(bucket, `${hash}.${process.pid}.${Date.now()}.tmp.webp`);
-    await mkdir(bucket, { recursive:true });
-    await writeFile(temp, result.data, { flag:'wx' });
-    await rm(destination, { force:true });
-    await rename(temp, destination);
-    await writeFile(info, `${JSON.stringify({ version:BROWSER_THUMB_VERSION, width, height })}\n`);
-    process.emit('mochimono:browser-preview-saved', hash);
     json(res, 201, { ok:true, hash, size:result.data.length, width, height, sourceWidth, sourceHeight });
   } catch (error) {
     if (!res.headersSent) json(res, error.status || 500, { error:error.message || 'Could not decode HEIC thumbnail' });
@@ -381,10 +329,6 @@ export async function handleClientImport(req, res, url) {
   if (browserThumb && req.method === 'PUT') {
     await saveBrowserThumbnail(req, res, browserThumb[1]);
     return true;
-  }
-  const thumb = /^\/api\/thumbs\/([a-f0-9]{64})$/.exec(url.pathname);
-  if (thumb && (req.method === 'GET' || req.method === 'HEAD')) {
-    if (await serveBrowserThumbnail(req, res, thumb[1])) return true;
   }
   return false;
 }
