@@ -41,32 +41,38 @@ function proxy(req, res, url, worker, confirmedPurge) {
   headers.host = 'localhost';
   headers.authorization = `Bearer ${worker.token}`;
   if (confirmedPurge) headers['x-mochimono-delete-password'] = worker.token;
-  let replyComplete = false;
-  const upstream = http.request({ socketPath:worker.socket, agent:worker.agent, method:req.method, path:url.pathname + url.search, headers }, response => {
-    response.once('end', () => { replyComplete = true; });
+  const route = url.pathname.replace(/[a-f0-9]{64}(?=\/|$)/g, ':hash');
+  const started = Date.now();
+  const logFailure = reason => console.warn(`Library proxy ${req.method} ${route}: ${reason} after ${Date.now() - started} ms`);
+  // The worker is on a local Unix socket. Don't reuse a socket that could
+  // expire between requests or replay an upload after a reset.
+  const upstream = http.request({ socketPath:worker.socket, agent:false, method:req.method, path:url.pathname + url.search, headers }, response => {
+    if (response.statusCode >= 500 && !res.destroyed) logFailure(`worker returned HTTP ${response.statusCode}`);
     const reply = endToEnd(response.headers);
     delete reply['set-cookie'];
     delete reply.etag;
     reply['cache-control'] = 'no-store';
     reply['content-security-policy'] = "sandbox; default-src 'none'; frame-ancestors 'none'";
     res.writeHead(response.statusCode, reply);
-    response.on('error', () => res.destroy());
+    response.on('error', error => {
+      if (!res.destroyed) logFailure(`worker response interrupted (${error.code || error.name})`);
+      res.destroy();
+    });
     response.pipe(res);
   });
-  upstream.on('error', () => {
+  upstream.on('error', error => {
     req.unpipe(upstream);
+    if (!res.destroyed) logFailure(`worker connection failed (${error.code || error.name})`);
     if (res.headersSent) res.destroy();
     else if (!res.destroyed) json(res, 503, { error:'Cloud library connection interrupted' });
   });
   req.on('error', () => upstream.destroy());
-  res.once('close', () => {
-    if (!replyComplete || !upstream.writableFinished) upstream.destroy();
-    worker.release();
-  });
+  res.once('close', () => { upstream.destroy(); worker.release(); });
   req.pipe(upstream);
 }
 
-const server = http.createServer({ headersTimeout:15_000, requestTimeout:30 * 60_000, keepAliveTimeout:5000 }, async (req, res) => {
+// Outlast Caddy's default two-minute upstream keep-alive window.
+const server = http.createServer({ headersTimeout:15_000, requestTimeout:30 * 60_000, keepAliveTimeout:125_000 }, async (req, res) => {
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('X-Frame-Options', 'DENY');
   res.setHeader('Referrer-Policy', 'no-referrer');

@@ -16,12 +16,10 @@ export function browserFolderProgress({ state, phase, scanned, transferred, tota
 
 export function folderScanDetail(progress, duration) {
   const found = Number(progress.scanned) || 0;
-  const examined = Number(progress.examined) || 0;
   const age = (Date.now() - progress.updatedAt) / 1000;
-  return [found ? `${found.toLocaleString()} files found` : 'Looking for files',
-    examined > found ? `${examined.toLocaleString()} entries checked` : '',
+  return [found ? `${found.toLocaleString()} found` : '',
     age >= 8 ? `No scan progress for ${duration(age)}` : '',
-    progress.backupBlock || (progress.backupBlock === '' ? 'Cloud uploads start after indexing' : '')].filter(Boolean).join(' · ');
+    progress.backupBlock].filter(Boolean).join(' · ');
 }
 
 export function cloudBatchDetail(progress) {

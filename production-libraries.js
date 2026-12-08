@@ -1,5 +1,4 @@
 import { fork } from 'node:child_process';
-import { Agent } from 'node:http';
 import { randomBytes } from 'node:crypto';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -18,8 +17,7 @@ export async function libraryWorkers(dataDir, limit) {
   function start(account) {
     const socket = join(sockets, `${account.id}.sock`);
     const token = randomBytes(32).toString('hex');
-    const agent = new Agent({ keepAlive:true, maxFreeSockets:4 });
-    const worker = { socket, token, agent, quota:account.quotaBytes, active:0, streams:0, stopping:false, lastUsed:Date.now() };
+    const worker = { socket, token, quota:account.quotaBytes, active:0, streams:0, stopping:false, lastUsed:Date.now() };
     const child = fork(entry, [], { execArgv:['--max-old-space-size=128'], env:{
       PATH:process.env.PATH || '/usr/bin:/bin',
       MOCHIMONO_DATA:join(dataDir, 'libraries', account.id),
@@ -29,7 +27,6 @@ export async function libraryWorkers(dataDir, limit) {
       MOCHIMONO_THUMB_FFMPEG:process.env.MOCHIMONO_THUMB_FFMPEG || ''
     } });
     worker.done = new Promise(resolve => child.once('close', async (code, signal) => {
-      agent.destroy();
       if (!worker.stopping) console.error(`Library ${account.id} worker exited unexpectedly (${signal || `exit ${code}`})`);
       await rm(socket, { force:true }).catch(error => console.error(error));
       if (workers.get(account.id) === worker) workers.delete(account.id);
@@ -86,7 +83,7 @@ export async function libraryWorkers(dataDir, limit) {
         try {
           await worker.ready;
           if (worker.stopping || currentAccount().quotaBytes !== worker.quota) throw unavailable();
-          return { socket:worker.socket, token:worker.token, agent:worker.agent, release };
+          return { socket:worker.socket, token:worker.token, release };
         } catch (error) { release(); throw error; }
       }
       throw unavailable();
