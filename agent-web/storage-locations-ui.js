@@ -1,4 +1,5 @@
 import { openConnection } from './client-shell.js';
+import { folderUploadProgress } from './folder-status.js';
 
 const storagePane = document.querySelector('#storagePane');
 const sourceSection = document.querySelector('.storage-folders-section');
@@ -11,7 +12,9 @@ if (storagePane && sourceSection && backupSection) {
   let locations = [];
   let rawLocations = [];
   let cloudState;
+  let localSettings;
   let cloudStatusFailed = false;
+  let transferJob;
   let backups = [];
   let friendBackups = [];
   let shares = [];
@@ -93,6 +96,10 @@ if (storagePane && sourceSection && backupSection) {
   inspectDialog.innerHTML = '<div class="dialog-head"><div class="storage-inspect-title"><span data-inspect-icon></span><div><h3 id="storageLocationTitle" data-inspect-title tabindex="-1" autofocus>Storage</h3><span data-inspect-subtitle></span></div></div></div><div data-inspect-body></div>';
   document.body.append(inspectDialog);
 
+  inspectDialog.addEventListener('close', () => {
+    [...list.querySelectorAll('[data-location-id]')].find(node => node.dataset.locationId === inspectDialog.dataset.locationId)?.focus({ preventScroll:true });
+  });
+
   const esc = value => String(value ?? '').replace(/[&<>"']/g, char => ({ '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;' }[char]));
   const pathKey = value => String(value || '').trim().replace(/[\\/]+$/, '').toLowerCase();
   const pathName = value => String(value || '').replace(/[\\/]+$/, '').split(/[\\/]/).filter(Boolean).at(-1) || String(value || '');
@@ -109,6 +116,12 @@ if (storagePane && sourceSection && backupSection) {
     let value = Math.max(0, Number(number) || 0), unit = 0;
     while (value >= 1000 && unit < units.length - 1) { value /= 1000; unit++; }
     return `${value < 10 && unit ? value.toFixed(1) : Math.round(value)} ${units[unit]}`;
+  }
+  function duration(seconds) {
+    seconds = Math.round(seconds);
+    const minutes = Math.floor(seconds / 60);
+    if (!minutes) return `${seconds}s`;
+    return minutes < 60 ? `${minutes}m` : `${Math.floor(minutes / 60)}h ${minutes % 60}m`;
   }
   function age(value) {
     const time = new Date(value || 0).getTime();
@@ -175,6 +188,12 @@ if (storagePane && sourceSection && backupSection) {
   function cardHeading(type, name, caption) {
     return `<span class="managed-storage-head">${icon(type)}<span class="managed-storage-copy"><strong>${esc(name)}</strong>${caption ? `<span class="managed-storage-meta" title="${esc(caption)}">${esc(caption)}</span>` : ''}</span></span>`;
   }
+  function locationStatus(location) {
+    return location.type === 'cloud' && (cloudState?.settings || localSettings)?.hasToken === false ? 'Not connected'
+      : location.type === 'cloud' && cloudStatusFailed ? 'Status unavailable'
+      : location.type === 'cloud' && !cloudState?.server ? 'Checking connection…'
+      : location.paused ? 'Paused' : location.online ? 'Online' : 'Offline';
+  }
   function card(location) {
     const u = usage(location);
     const id=location.type==='cloud'?'primary':location.protectionId || location.backup?.meta?.id || location.targetId;
@@ -187,20 +206,41 @@ if (storagePane && sourceSection && backupSection) {
     const showUsage = hasSpace || u.used > 0;
     const cloudLimit = location.type === 'cloud' && location.quotaBytes ? bytes(location.quotaBytes) : '';
     const free = bytes(u.free);
-    const status = location.type === 'cloud' && cloudState?.settings?.hasToken === false ? 'Not connected'
-      : location.type === 'cloud' && cloudStatusFailed ? 'Status unavailable'
-      : location.type === 'cloud' && !cloudState?.server ? 'Checking connection…'
-      : location.paused ? 'Paused' : location.online ? 'Online' : 'Offline';
+    const status = locationStatus(location);
     return `<button class="managed-storage-card" type="button" data-location-id="${esc(location.id)}" data-location-type="${location.type}" aria-haspopup="dialog">
       ${cardHeading(location.type, title(location), caption)}
       ${showUsage ? `<span class="managed-storage-usage"><span><strong>${bytes(u.used)} used${cloudLimit ? ` · ${cloudLimit} limit` : ''}</strong>${hasSpace && free !== cloudLimit ? `<span>${free} ${location.type === 'cloud' ? 'available' : 'free'}</span>` : ''}</span>
         ${hasSpace ? `<span class="managed-storage-meter" aria-hidden="true"><i style="width:${u.percent}%"></i></span>` : ''}</span>` : ''}
+      ${location.type === 'cloud' ? `<span class="managed-storage-usage" data-cloud-transfer hidden>
+        <span><strong>Upload</strong><span data-transfer-detail></span></span>
+        <span class="managed-storage-meter" data-transfer-meter aria-hidden="true" hidden><i></i></span>
+      </span>` : ''}
       <span class="managed-storage-footer"><span class="managed-storage-status"><span class="${location.online ? 'online' : 'offline'}">${status}</span>${warnings.map(warning => `<span class="warning">${warning}</span>`).join('')}</span><span class="storage-chevron" aria-hidden="true">›</span></span>
     </button>`;
   }
+  function renderCloudTransfer() {
+    const node = list.querySelector('[data-cloud-transfer]');
+    if (!node) return;
+    const progress = transferJob?.status === 'running' ? transferJob.progress : null;
+    const transfer = folderUploadProgress(progress, bytes, duration);
+    node.hidden = !transfer;
+    if (!transfer) return;
+    const detail = node.querySelector('[data-transfer-detail]');
+    const text = [transfer.amount, transfer.timing].filter(Boolean).join(' · ');
+    if (detail.textContent !== text) detail.textContent = text;
+    const meter = node.querySelector('[data-transfer-meter]');
+    meter.hidden = transfer.fraction == null;
+    if (!meter.hidden) meter.firstElementChild.style.width = `${transfer.fraction * 100}%`;
+  }
   function render() {
     const cards = locations.map(card).join('');
-    if (cards !== list.dataset.rendered) { list.innerHTML = cards; list.dataset.rendered = cards; }
+    if (cards !== list.dataset.rendered) {
+      const focusedId = list.contains(document.activeElement) && document.activeElement.dataset.locationId;
+      list.innerHTML = cards;
+      list.dataset.rendered = cards;
+      if (focusedId) [...list.querySelectorAll('[data-location-id]')].find(node => node.dataset.locationId === focusedId)?.focus({ preventScroll:true });
+    }
+    renderCloudTransfer();
     const sharedCards = shares.map(shareCard).join('');
     if (sharedCards !== shareList.dataset.rendered) {
       const focusedId = shareList.contains(document.activeElement) && document.activeElement.dataset.shareId;
@@ -339,24 +379,15 @@ if (storagePane && sourceSection && backupSection) {
     inspectDialog.querySelector('[data-inspect-subtitle]').textContent = subtitle;
   }
 
-  async function openLocation(location) {
+  function openLocation(location) {
     const u = usage(location);
     const protectionId = location.type === 'cloud' ? 'primary' : location.type === 'backup' ? location.protectionId || location.backup?.meta?.id : location.type === 'friend' ? location.targetId : '';
-    let protection, snapshot, settingsError = '';
-    if (protectionId) {
-      try {
-        const [data,storage] = await Promise.all([main('/api/protection/locations'),main('/api/compression/storage-snapshot')]);
-        protection = data.locations?.find(item => item.id === protectionId);
-        if(protection?.failureDomain)protection.sharedWith=data.locations.filter(item=>item.id!==protectionId&&item.failureDomain===protection.failureDomain).map(item=>item.name);
-        snapshot = storage;
-      } catch (error) { settingsError = error.message; }
-    }
     const details = [];
     let actions = '';
     if (location.type === 'cloud') {
-      details.push(row('Server', location.server || ''), row('Status', location.online ? 'Online' : 'Offline'),
+      details.push(row('Server', location.server || localSettings?.server), row('Status', locationStatus(location)),
         row('Storage limit', location.quotaBytes ? bytes(location.quotaBytes) : ''),
-        row('Available to upload', location.online ? bytes(u.free) : ''));
+        row('Available', location.capacityBytes > 0 ? bytes(u.free) : ''));
       actions = '<button class="secondary" data-action="cloud">Connection</button>';
     } else if (location.type === 'local') {
       details.push(row('Path', location.path || ''), row('Contains', 'Thumbnails · local metadata'), row('Status', location.online ? 'Online' : 'Offline'));
@@ -382,20 +413,56 @@ if (storagePane && sourceSection && backupSection) {
     inspectDialog.dataset.locationId = location.id;
     const kind = {cloud:'Cloud storage', friend:'Friend Drive', local:'Local cache', backup:'Backup drive'}[location.type];
     inspectHeading(location.type, title(location), location.paused ? `${kind} · Paused by friend` : kind);
+    const settings = protectionId ? `<details class="location-settings" data-protection-id="${esc(protectionId)}"><summary>Backup settings</summary><div data-location-settings></div></details>` : '';
+    const body = inspectDialog.querySelector('[data-inspect-body]');
+    body.innerHTML = `<div class="storage-location-inspect">${(u.used || u.free) ? `<div class="storage-location-capacity"><div class="storage-location-capacity-head"><strong>${u.used ? `${bytes(u.used)} used` : ''}</strong><span>${u.free ? `${bytes(u.free)} free` : ''}</span></div>${u.used && u.free ? `<div class="storage-location-capacity-track"><i style="width:${u.percent}%"></i></div>` : ''}</div>` : ''}<dl class="storage-location-detail-list">${details.join('')}</dl>${actions ? `<div class="storage-location-actions">${actions}</div>` : ''}${settings}</div>`;
+    const box = body.querySelector('[data-protection-id]');
+    box?.addEventListener('toggle', () => {
+      if (box.open && !box.dataset.loaded) void loadLocationSettings(box, location.type);
+    });
+    if (!inspectDialog.open) inspectDialog.showModal();
+  }
+
+  async function loadLocationSettings(box, type) {
+    if (box.getAttribute('aria-busy') === 'true') return;
+    const protectionId = box.dataset.protectionId;
+    const content = box.querySelector('[data-location-settings]');
+    const options = { signal:AbortSignal.timeout(10_000) };
+    box.setAttribute('aria-busy', 'true');
+    content.innerHTML = '<p class="backup-note" role="status">Loading settings…</p>';
+    try {
+      const data = await main('/api/protection/locations', options);
+      if (!box.isConnected || !inspectDialog.open) return;
+      const protection = data.locations?.find(item => item.id === protectionId);
+      if (!protection) {
+        content.innerHTML = '<p class="backup-note">Backup settings unavailable.</p>';
+        return;
+      }
+      const snapshot = type === 'backup' ? await main('/api/compression/storage-snapshot', options) : null;
+      if (!box.isConnected || !inspectDialog.open) return;
+      renderLocationSettings(box, content, type, protection, snapshot, data.locations);
+      box.dataset.loaded = '1';
+    } catch {
+      content.innerHTML = '<p class="backup-error" role="status">Couldn’t load backup settings. <button class="action-link" type="button">Retry</button></p>';
+      content.querySelector('button').onclick = () => void loadLocationSettings(box, type);
+    } finally {
+      box.removeAttribute('aria-busy');
+    }
+  }
+
+  function renderLocationSettings(box, content, type, protection, snapshot, allLocations) {
+    const protectionId = box.dataset.protectionId;
+    const sharedWith = protection.failureDomain ? allLocations.filter(item => item.id !== protectionId && item.failureDomain === protection.failureDomain).map(item => item.name) : [];
     const mode = media => {
       const id=`backup:${protectionId}`;
       if (!snapshot?.policies?.some(item=>item.locationId===id&&item.mediaType===media&&item.representation==='compact')) return 'original';
       return snapshot.retention?.some(item=>item.locationId===id&&item.mediaType===media&&item.allowOriginalRemoval) ? 'compact-only' : 'compact';
     };
-    const mediaControls = location.type === 'backup' && protection ? `<details><summary>Smaller media copies</summary><p class="backup-note">Extra smaller copies do not satisfy Original backup goals. Restore currently restores Originals.</p><div class="backup-fields">${['image','video'].map(media=>`<label>${media==='image'?'Images':'Videos'}<select data-location-media="${media}"><option value="original">Originals</option><option value="compact">Originals + smaller copies</option>${mode(media)==='compact-only'?'<option value="compact-only" disabled>Smaller only · Original missing</option>':''}</select></label>`).join('')}</div></details>` : '';
+    const mediaControls = type === 'backup' ? `<details><summary>Smaller media copies</summary><p class="backup-note">Extra smaller copies do not satisfy Original backup goals. Restore currently restores Originals.</p><div class="backup-fields">${['image','video'].map(media=>`<label>${media==='image'?'Images':'Videos'}<select data-location-media="${media}"><option value="original">Originals</option><option value="compact">Originals + smaller copies</option>${mode(media)==='compact-only'?'<option value="compact-only" disabled>Smaller only · Original missing</option>':''}</select></label>`).join('')}</div></details>` : '';
     const keyWarning = protection?.encrypted && protection.recoveryReady!==true ? '<p class="backup-error">Save the recovery key outside this PC before this location can count toward backup.</p>' : '';
-    const settings = protection ? `<details class="location-settings" data-protection-id="${esc(protectionId)}"><summary>Backup settings</summary><div class="backup-fields"><label>Backup site (optional)<input data-location-place list="backupPlaceNames" placeholder="e.g. Home" maxlength="120" value="${esc(protection.place || '')}"></label><label>Protection<select data-location-reliance><option value="normal">Counts toward backup</option><option value="low">Do not rely on</option></select></label></div><p class="backup-note">For off-site backup, use the same site name for devices and drives kept together. ${protection.sharedWith?.length ? `Same physical disk as ${esc(protection.sharedWith.join(', '))}; not an independent extra copy.` : !protection.failureDomain ? 'Disk identity unknown; no additional independent copies are assumed at the same place.' : ''}</p>${mediaControls}<button class="secondary" data-action="save-protection">Save backup settings</button><p class="backup-error" data-location-error role="status"></p></details>` : settingsError ? `<p class="backup-error">Backup settings unavailable: ${esc(settingsError)}</p>` : '';
-    inspectDialog.querySelector('[data-inspect-body]').innerHTML = `<div class="storage-location-inspect">${(u.used || u.free) ? `<div class="storage-location-capacity"><div class="storage-location-capacity-head"><strong>${u.used ? `${bytes(u.used)} used` : ''}</strong><span>${u.free ? `${bytes(u.free)} free` : ''}</span></div>${u.used && u.free ? `<div class="storage-location-capacity-track"><i style="width:${u.percent}%"></i></div>` : ''}</div>` : ''}<dl class="storage-location-detail-list">${details.join('')}</dl>${keyWarning}${actions ? `<div class="storage-location-actions">${actions}</div>` : ''}${settings}</div>`;
-    if (protection) {
-      inspectDialog.querySelector('[data-location-reliance]').value = protection.reliability === 'low' ? 'low' : 'normal';
-      for (const select of inspectDialog.querySelectorAll('[data-location-media]')) select.value=mode(select.dataset.locationMedia);
-    }
-    if (!inspectDialog.open) inspectDialog.showModal();
+    content.innerHTML = `${keyWarning}<div class="backup-fields"><label>Backup site (optional)<input data-location-place list="backupPlaceNames" placeholder="e.g. Home" maxlength="120" value="${esc(protection.place || '')}"></label><label>Protection<select data-location-reliance><option value="normal">Counts toward backup</option><option value="low">Do not rely on</option></select></label></div><p class="backup-note">For off-site backup, use the same site name for devices and drives kept together. ${sharedWith.length ? `Same physical disk as ${esc(sharedWith.join(', '))}; not an independent extra copy.` : !protection.failureDomain ? 'Disk identity unknown; no additional independent copies are assumed at the same place.' : ''}</p>${mediaControls}<button class="secondary" data-action="save-protection">Save backup settings</button><p class="backup-error" data-location-error role="status"></p>`;
+    content.querySelector('[data-location-reliance]').value = protection.reliability === 'low' ? 'low' : 'normal';
+    for (const select of content.querySelectorAll('[data-location-media]')) select.value = mode(select.dataset.locationMedia);
   }
 
   async function addBackup(button) {
@@ -444,15 +511,20 @@ if (storagePane && sourceSection && backupSection) {
         }
         window.dispatchEvent(new CustomEvent('mochimono:protection-changed'));
         toast('Backup settings saved');
-        await openLocation(current);
       }catch(failure){error.textContent=failure.message;}
       finally{button.disabled=false;}
       return;
     }
     if (action === 'cloud') {
-      inspectDialog.close();
-      list.querySelector('[data-location-type="cloud"]')?.focus();
-      openConnection(cloudState);
+      const button = inspectDialog.querySelector('[data-action="cloud"]');
+      button.disabled = true;
+      try {
+        const state = cloudState?.settings ? cloudState : localSettings ? { settings:localSettings }
+          : await main('/api/state?local=1', { signal:AbortSignal.timeout(5000) });
+        if (!inspectDialog.open) return;
+        inspectDialog.close();
+        openConnection(state);
+      } finally { button.disabled = false; }
       return;
     }
     if (action?.startsWith('backup-') && current) {
@@ -476,7 +548,7 @@ if (storagePane && sourceSection && backupSection) {
   function cloudLocation(state) {
     const stats = state?.server?.online ? state.server.stats : null;
     const location = { id:'cloud', type:'cloud', name:'Cloud', online:Boolean(state?.server?.online),
-      statsUnavailable:state?.server?.statsUnavailable, server:state?.settings?.server || '' };
+      statsUnavailable:state?.server?.statsUnavailable, server:state?.settings?.server || localSettings?.server || '' };
     return stats ? { ...location, capacityBytes:Number(stats.capacityBytes) || 0, freeBytes:Number(stats.freeBytes) || 0,
       quotaBytes:Number(stats.quotaBytes) || 0, mochimonoBytes:Number(stats.storedMediaBytes ?? stats.bytes) || 0 } : location;
   }
@@ -560,7 +632,7 @@ if (storagePane && sourceSection && backupSection) {
       window.dispatchEvent(new CustomEvent('mochimono:storage-map-locations', { detail:locations }));
     } finally {
       busy = false;
-      const active = cloudState?.job?.status === 'running' || shares.some(share => share.paused && share.transferring);
+      const active = shares.some(share => share.paused && share.transferring);
       schedule(revision !== shareRevision ? 0 : active ? 2000 : 10000);
     }
   }
@@ -576,13 +648,7 @@ if (storagePane && sourceSection && backupSection) {
     if (add?.dataset.addKind === 'offer') return window.mochimonoFriendStorage?.openOffer?.();
     const node = event.target.closest('[data-location-id]');
     const item = node && locations.find(location => location.id === node.dataset.locationId);
-    if (item?.type === 'cloud' && !cloudState?.server?.online) {
-      node.focus();
-      if (cloudState) return openConnection(cloudState);
-      return main('/api/state?local=1', { signal:AbortSignal.timeout(5000) })
-        .then(state => openConnection(cloudState || state), () => toast('Server settings unavailable'));
-    }
-    if (item) return void openLocation(item).catch(error=>toast(error.message));
+    if (item) return openLocation(item);
     const shared = event.target.closest('[data-share-id]');
     const share = shared && shares.find(item => item.id === shared.dataset.shareId);
     if (share) openShare(share);
@@ -610,6 +676,15 @@ if (storagePane && sourceSection && backupSection) {
     if (action) handleAction(action).catch(error => toast(error.message));
   });
 
+  window.addEventListener('mochimono:activity-model', event => {
+    const settings = event.detail?.state?.settings;
+    const connectionChanged = settings && (settings.server !== localSettings?.server || settings.hasToken !== localSettings?.hasToken);
+    if (settings) localSettings = settings;
+    transferJob = event.detail?.state?.job;
+    if (storagePane.hidden) return;
+    if (connectionChanged && !cloudState?.settings) renderLocations();
+    else renderCloudTransfer();
+  });
   new MutationObserver(() => { if (!storagePane.hidden) schedule(0); }).observe(storagePane, { attributes:true, attributeFilter:['hidden'] });
   window.addEventListener('mochimono:friend-storage-changed', () => { if (!storagePane.hidden) schedule(100); });
   window.addEventListener('mochimono:friend-share-added', event => {

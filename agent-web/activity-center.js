@@ -1,10 +1,11 @@
 import './navigation-ux.js';
-import { browserFolderProgress, cloudBatchDetail, folderScanDetail, folderThumbnailProgress, folderUploadProgress } from './folder-status.js';
+import { browserFolderProgress, cloudBatchDetail, cloudFolderActivity, folderScanDetail, folderThumbnailProgress, folderUploadProgress } from './folder-status.js';
 import { showThumbnailFailures } from './thumbnail-failures.js';
 
 const host = document.querySelector('.client-head-actions');
 const toastNode = document.querySelector('#toast');
 const frame = document.querySelector('#filesFrame');
+const storagePane = document.querySelector('#storagePane');
 
 if (host) {
   const RECENT_KEY = 'mochimono.activity.recent';
@@ -149,8 +150,9 @@ if (host) {
   function progress(job){
     const p=job?.progress||{};
     const upload=folderUploadProgress(p,bytes,duration);
+    const backup=cloudFolderActivity(p);
+    if(backup)return {percent:backup.fraction*100,detail:`${backup.label} · ${backup.detail}`,indeterminate:false,upload};
     const batch=cloudBatchDetail(p);
-    if(p.phase==='Uploading to Cloud'&&upload)return {percent:upload.fraction==null?null:upload.fraction*100,detail:batch,indeterminate:upload.fraction==null,upload};
     if(p.phase==='Scanning'&&p.scanned!=null)return {percent:null,detail:folderScanDetail(p,duration),indeterminate:true};
     const totalBytes=Number(p.totalBytes)||0;
     const doneBytes=Math.min(totalBytes,Number(p.doneBytes)||Number(p.copiedBytes)||0);
@@ -328,7 +330,7 @@ if (host) {
     const cancel=item.cancelable&&!recent?`<button class="activity-cancel" data-cancel="${esc(item.id)}" aria-label="Cancel"></button>`:'';
     const bar=!recent&&(item.status==='running'||!indeterminate)?`<div class="activity-progress ${indeterminate?'indeterminate':''}"><i style="width:${indeterminate?'34%':`${Math.max(1,pct(percent))}%`}"></i></div>`:'';
     const concise=item.error||(item.progress||item.source==='folder'?detail:compactDetail(item,detail));
-    const transfer=!recent&&upload?`<div class="activity-transfer"><strong>${esc(upload.label)}</strong><span>${esc(upload.amount)}</span><span>${esc(upload.timing)}</span></div>`:'';
+    const transfer=!recent&&upload?`<div class="activity-transfer"><strong>Upload</strong><span>${esc([upload.amount,upload.timing].filter(Boolean).join(' · '))}</span></div>`:'';
     const current=item.progress?.current||'';
     const sidePercent=!recent&&!indeterminate?`<span class="activity-percent">${Math.floor(pct(percent))}%</span>`:'';
     const sideTime=recent&&when?`<time>${esc(age(when))}</time>`:'';
@@ -529,15 +531,26 @@ if (host) {
         request('/api/folder-stats',{signal}).then(stats=>{lastSnapshot.stats=stats;renderSnapshot();sendFolderProgress(stats);},()=>{})
       ]);
     } catch (error) { button.title = error.message; }
-    finally { busy = false; }
+    finally {
+      busy = false;
+      if (!timer && !document.hidden && storagePane && !storagePane.hidden) {
+        schedule(lastSnapshot.state?.job?.status === 'running' ? 1500 : 5000);
+      }
+    }
   }
 
   function schedule(delay=0){clearTimeout(timer);timer=setTimeout(refresh,Math.max(0,delay));}
   button.onclick=()=>{const box=ensureDialog();button.classList.add('active');if(!box.open)box.showModal();button.setAttribute('aria-expanded','true');render(lastModel||{state:{background:{mode:'idle'}},active:[],queued:[],recent:savedRecent()});schedule(0);refreshWork();clearInterval(dialogTimer);dialogTimer=setInterval(()=>{if(!document.hidden)renderSnapshot();},2000);};
   document.addEventListener('visibilitychange',()=>{
     if (document.hidden) clearTimeout(workTimer);
-    else if (dialog?.open || work.active || work.queued) refreshWork();
+    else {
+      if (dialog?.open || work.active || work.queued) refreshWork();
+      if (storagePane && !storagePane.hidden) schedule(0);
+    }
   });
+  if (storagePane) new MutationObserver(() => {
+    if (!storagePane.hidden) schedule(0);
+  }).observe(storagePane, { attributes:true, attributeFilter:['hidden'] });
   window.addEventListener('mochimono:activity-refresh',()=>schedule(0));
   window.addEventListener('mochimono:storage-changed',()=>schedule(0));
   schedule(100);

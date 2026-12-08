@@ -1,4 +1,5 @@
 import { backupRequest, sourcesChanged } from './folder-review.js';
+import { cloudFolderActivity } from './folder-status.js';
 import { storageMap, setStorageMapOpen, updateStorageMap } from './storage-map.js';
 
 const pane = document.querySelector('#storagePane');
@@ -109,13 +110,14 @@ function render(localState, stats) {
   const active = localState.job?.status === 'running' ? localState.job : null;
   const job = active && (['protection', 'backup'].includes(active.type) || selected.some(folder => pathKey(folder.path) === pathKey(active.progress?.path))) ? active : null;
   const working = runningManual || Boolean(job);
+  const workingTitle = cloudFolderActivity(job?.progress)?.label || job?.progress?.phase || 'Backing up…';
   const hasWork = Boolean(working || summary?.files || selected.length || browserRoots.length);
   run.hidden = !hasWork;
   run.disabled = working || !hasWork;
   run.textContent = working ? 'Working…' : 'Back up now';
   if (!summary) {
     const reconnect = model.summaryStatus === 401 || model.summaryStatus === 403;
-    unavailable(reconnect ? '' : model.summaryError, working ? job?.progress?.phase || 'Backing up…' : '', reconnect);
+    unavailable(reconnect ? '' : model.summaryError, working ? workingTitle : '', reconnect);
     window.dispatchEvent(new CustomEvent('mochimono:backup-state', {detail:model}));
     return;
   }
@@ -131,7 +133,7 @@ function render(localState, stats) {
   const keys = (model.locations || []).filter(location => location.encrypted && location.recoveryReady !== true);
   const paused = model.config.background === 'paused';
   const needsAttention = remaining || keys.length || summary.unlinkedFiles || summary.remoteOnlyNeedsProtection;
-  const title = working ? job?.progress?.phase || 'Backing up…'
+  const title = working ? workingTitle
     : stats.some(stat => stat.retryAt) ? 'Backup retry scheduled'
     : unchecked.length ? 'Folder checks incomplete'
     : needsAttention ? 'Backup needs attention'

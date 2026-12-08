@@ -119,8 +119,6 @@ body :is(#storagePane .folder-item,.source-settings-health) .item-state.working{
 .source-coverage{color:var(--muted);font-size:12px;line-height:1.4}
 .source-coverage::before{content:'\00a0 · ';white-space:pre}
 .source-controls .source-coverage{font-variant-numeric:tabular-nums}
-.source-status-active{display:grid;gap:2px}
-.source-status-active .source-coverage::before{content:none}
 body #storagePane .source-controls [data-folder-progress]{margin:5px 0 2px;background:var(--surface3)}
 body #storagePane .source-controls [data-folder-progress] i{background:var(--lilac)}
 @media(prefers-reduced-motion:reduce){.source-controls [data-folder-progress] i{animation:none;transition:none}}
@@ -145,6 +143,7 @@ body .source-manage:hover{background:var(--surface2);color:var(--text)}
 .managed-storage-usage{display:grid;gap:7px;padding:0 16px 14px;color:var(--muted);font-size:12px;font-weight:400}
 .managed-storage-usage>span:first-child{display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap}
 .managed-storage-usage strong{color:var(--text);font-weight:550}
+.managed-storage-usage[data-cloud-transfer][hidden]{display:none}
 .managed-storage-meter{height:4px;overflow:hidden;border-radius:999px;background:var(--surface3)}
 .managed-storage-meter i{display:block;height:100%;border-radius:inherit;background:var(--lilac)}
 .managed-storage-footer{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:auto;padding:9px 16px;border-top:1px solid var(--line);color:var(--muted);font-size:13px}

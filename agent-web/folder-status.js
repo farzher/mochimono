@@ -6,42 +6,56 @@ export function browserFolderProgress({ state, phase, scanned, transferred, tota
     const label = phase === 'uploading' ? 'Uploading originals' : 'Saving previews';
     return {
       label,
-      detail:total > 0 ? `${transferred.toLocaleString()} / ${total.toLocaleString()} ${phase === 'uploading' ? 'files' : 'checked'}` : '',
+      detail:total > 0 ? `${transferred.toLocaleString()} / ${total.toLocaleString()}` : '',
       fraction:total > 0 ? transferred / total : null
     };
   }
   if (phase === 'saving-backup') return { label:'Saving backup', detail:'' };
-  return { label:'Indexing', detail:scanned == null ? '' : `${scanned.toLocaleString()} found` };
+  return { label:'Indexing', detail:scanned == null ? '' : scanned.toLocaleString() };
 }
 
 export function folderScanDetail(progress, duration) {
   const found = Number(progress.scanned) || 0;
   const age = (Date.now() - progress.updatedAt) / 1000;
-  return [found ? `${found.toLocaleString()} found` : '',
+  return [found ? found.toLocaleString() : '',
     age >= 8 ? `No scan progress for ${duration(age)}` : '',
     progress.backupBlock].filter(Boolean).join(' · ');
 }
 
-export function cloudBatchDetail(progress) {
-  const waiting = ['Checking cloud connection', 'Preparing Cloud backup', 'Checking cloud copies', 'Saving backup records'].includes(progress.phase) &&
+function waitingForServer(progress) {
+  return ['Checking cloud connection', 'Preparing Cloud backup', 'Checking cloud copies', 'Saving backup records'].includes(progress.phase) &&
     Date.now() - progress.updatedAt >= 8000;
-  const linked = progress.linkedFiles;
-  return [linked > 0 ? `${linked.toLocaleString()} ${linked === 1 ? 'file' : 'files'} recorded in Cloud` : '',
-    waiting ? 'Waiting for Cloud response' : ''].filter(Boolean).join(' · ');
+}
+
+export function cloudBatchDetail(progress) {
+  const saved = progress.phase === 'Saving backup records' ? progress.linkedFiles : 0;
+  return [saved > 0 ? saved.toLocaleString() : '', waitingForServer(progress) ? 'Waiting for server' : ''].filter(Boolean).join(' · ');
+}
+
+export function cloudFolderActivity(progress) {
+  const files = progress?.backupFiles;
+  if (!files?.total) return null;
+  const retrying = progress.phase === 'Retrying cloud copy check';
+  const upload = progress.upload;
+  // Collapse brief gaps between uploads without calling a check-only run a backup.
+  const transferring = upload?.active || (upload?.doneBytes > 0 && Date.now() - upload.lastByteAt < 3000);
+  const label = retrying ? 'Retrying cloud check' : transferring ? 'Backing up' : 'Checking backup';
+  const detail = `${files.done.toLocaleString()} / ${files.total.toLocaleString()}`;
+  return { label, fraction:files.done / files.total,
+    detail:waitingForServer(progress) ? `${detail} · Waiting for server` : detail };
 }
 
 export function folderUploadProgress(progress, bytes, duration) {
   const upload = progress?.upload;
-  if (!upload?.active && progress?.phase !== 'Uploading to Cloud') return null;
-  if (!upload) return null;
+  if (!upload || (!upload.active && !upload.doneBytes)) return null;
   const { active, doneBytes, totalBytes, speedBps, etaSeconds, lastByteAt, confirming } = upload;
   const age = lastByteAt ? (Date.now() - lastByteAt) / 1000 : 0;
   const fraction = totalBytes > 0 ? Math.min(1, doneBytes / totalBytes) : null;
-  const label = confirming ? 'Waiting for Cloud confirmation' : active ? 'Uploading to Cloud' : 'Cloud upload so far';
-  const amount = fraction == null ? `${bytes(doneBytes)} sent` : `${bytes(doneBytes)} / ${bytes(totalBytes)}`;
-  const timing = active && age >= 8 ? (confirming ? `Waiting ${duration(age)}` : `No bytes sent for ${duration(age)}`)
-    : active && !confirming && speedBps > 0 ? `${bytes(speedBps)}/s${etaSeconds > 0 ? ` · ~${duration(etaSeconds)} left` : ''}` : '';
-  return { label, amount, timing, fraction, detail:[amount, timing].filter(Boolean).join(' · ') };
+  const amount = fraction == null ? bytes(doneBytes) : `${bytes(doneBytes)} / ${bytes(totalBytes)}`;
+  const warning = active && age >= 15 ? (confirming ? 'Waiting for server' : `No upload for ${duration(age)}`) : '';
+  const timing = warning || (age < 4 && speedBps > 0
+    ? `${bytes(speedBps)}/s${active && !confirming && fraction != null && etaSeconds >= 10 ? ` · ~${duration(etaSeconds)} left` : ''}` : '');
+  return { amount, timing, fraction };
 }
 
 export function folderThumbnailProgress(folder) {
@@ -70,7 +84,6 @@ export function setFolderActivity(row, activity) {
   const bar = row.querySelector('[data-folder-progress]');
   const line = row.querySelector('.source-status-line');
   bar.hidden = !activity || (activity.waiting === true && activity.fraction == null);
-  line.classList.toggle('source-status-active', Boolean(activity));
   if (!activity) {
     line.removeAttribute('title');
     return false;

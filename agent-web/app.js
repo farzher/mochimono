@@ -1,4 +1,4 @@
-import { cloudBatchDetail, folderScanDetail, folderThumbnailProgress, folderUploadProgress, setFolderActivity, setFolderStatus } from './folder-status.js';
+import { cloudBatchDetail, cloudFolderActivity, folderScanDetail, folderThumbnailProgress, setFolderActivity, setFolderStatus } from './folder-status.js';
 
 const $ = selector => document.querySelector(selector);
 const $$ = selector => [...document.querySelectorAll(selector)];
@@ -280,22 +280,22 @@ function nativeFolderActivity(stats) {
   const p = stats.progress;
   const smallUpdate = thumbnails && p?.phase === 'Updating' && p.scanned < 50;
   if (p && !smallUpdate) {
+    const backup = cloudFolderActivity(p);
+    if (backup) return backup;
     const phase = p.phase || 'Starting…';
     const label = phase === 'Finding files' || phase === 'Scanning' ? 'Indexing' : phase;
     const batch = cloudBatchDetail(p);
-    const upload = folderUploadProgress(p, bytes, duration);
-    if (upload) return { ...upload, detail:[upload.detail, batch].filter(Boolean).join(' · ') };
     if (phase === 'Scanning') return { label, detail:folderScanDetail(p, duration) };
     if (!p.indeterminate && p.totalBytes > 0 && phase === 'Hashing') {
       const done = p.doneBytes || 0;
       return { label, detail:[`${bytes(done)} / ${bytes(p.totalBytes)}`, stats.backupBlock].filter(Boolean).join(' · '), fraction:done / p.totalBytes };
     }
-    const checked = ['Finalizing index', 'Checking cloud copies'].includes(phase) ? p.checked : phase === 'Hashing content' ? p.hashed : null;
+    const checked = ['Finalizing index', 'Checking cloud copies', 'Retrying cloud copy check'].includes(phase) ? p.checked : phase === 'Hashing content' ? p.hashed : null;
     if (!p.indeterminate && p.total > 0 && checked != null) {
-      return { label, detail:[`${checked.toLocaleString()} / ${p.total.toLocaleString()} files`, batch].filter(Boolean).join(' · '), fraction:checked / p.total };
+      return { label, detail:[`${checked.toLocaleString()} / ${p.total.toLocaleString()}`, batch].filter(Boolean).join(' · '), fraction:checked / p.total };
     }
     const detail = p.scanned > 0 && ['Indexing', 'Checking files', 'Updating'].includes(label)
-      ? `${p.scanned.toLocaleString()} ${label === 'Indexing' ? 'found' : 'checked'}` : '';
+      ? p.scanned.toLocaleString() : '';
     return { label, detail:[detail, batch, stats.backupBlock].filter(Boolean).join(' · ') };
   }
   if (stats.lastError) return null;

@@ -1,6 +1,7 @@
 import { db, json, now, readJson, DATA_DIR, devPreview } from './lib/server-context.js';
 import { objectPath, removeObject } from './lib/store.js';
 import { stat } from 'node:fs/promises';
+import { setImmediate as yieldToRequests } from 'node:timers/promises';
 import { cleanupThumbnail, THUMB_VERSION } from './thumbnail-server.js';
 import { BACKUP_TARGETS, evaluateBackup } from './lib/backup-health.js';
 import { storageIdentity } from './lib/storage-identity.js';
@@ -128,8 +129,9 @@ db.exec(`
   CREATE INDEX IF NOT EXISTS source_deletions_device ON source_deletions(device_name, requested_at);
 `);
 
-let snapshot, summaryCache;
-const invalidate = () => { snapshot = summaryCache = null; };
+let snapshot, summaryCache, summaryPending;
+let protectionRevision = 0;
+const invalidate = () => { snapshot = summaryCache = null; protectionRevision++; };
 const bumpCatalog = () => db.prepare('UPDATE catalog_revision SET revision = revision + 1 WHERE singleton = 1').run();
 
 function locationJson(row) {
@@ -532,7 +534,14 @@ function protectionSnapshot(simulated = false, readOnly = false, hashes = null, 
 
 function protectionSummary() {
   if (summaryCache && Date.now() - summaryCache.at < 10_000) return summaryCache.value;
+  summaryPending ||= buildProtectionSummary().finally(() => { summaryPending = null; });
+  return summaryPending;
+}
+
+async function buildProtectionSummary() {
+  await yieldToRequests();
   const primary = primaryLocation();
+  const revision = protectionRevision;
   const goals = folderGoals();
   const intents = snapshotIntents();
   const current = new Set();
@@ -557,8 +566,10 @@ function protectionSummary() {
     else { unlinkedFiles++; unlinkedBytes += row.size; }
   }
   const states = new Map();
-  for (let offset = 0; offset < wanted.length; offset += 2000) {
-    const page = protectionSnapshot(devPreview, true, wanted.slice(offset, offset + 2000), primary, goals);
+  for (let offset = 0; offset < wanted.length; offset += 1000) {
+    // Yield between pages so a large summary doesn't hold up backup requests.
+    await yieldToRequests();
+    const page = protectionSnapshot(devPreview, true, wanted.slice(offset, offset + 1000), primary, goals);
     for (const [hash,state] of page.states) {
       states.set(hash, state.meets);
       levelsByHash.set(hash, state.level);
@@ -662,7 +673,7 @@ function protectionSummary() {
     remoteOnlyNeedsProtection,
     levels,imports:[...imports.values()].filter(item=>item.importId||item.files),sources:[...sources.values()].map(source => ({...source,publishing:publishing.has(source.deviceName)})),trash,generatedAt:now()
   };
-  summaryCache = { value:summary, at:Date.now() };
+  if (revision === protectionRevision) summaryCache = { value:summary, at:Date.now() };
   return summary;
 }
 
@@ -940,12 +951,27 @@ export function removeProtectionStorage(id) {
 
 export async function handleProtectionServer(req, res, url) {
   if (req.method === 'POST' && url.pathname === '/api/objects/check') {
+    const started = Date.now();
     const body = await readJson(req);
-    if (!Array.isArray(body.hashes) || body.hashes.length > 1000) {
+    const bodyReadAt = Date.now();
+    const sources = body.sources;
+    const importId = Number(body.importId);
+    if (sources !== undefined) {
+      if (!Array.isArray(sources) || sources.length > 1000 || sources.some(source =>
+        typeof source?.path !== 'string' || typeof source.filename !== 'string' ||
+        (source.mtime != null && typeof source.mtime !== 'string'))) {
+        json(res, 400, { error:'sources must be an array of at most 1000 source records' });
+        return true;
+      }
+      if (!Number.isInteger(importId) || !db.prepare('SELECT 1 FROM imports WHERE id=?').get(importId)) {
+        json(res, 400, { error:'Valid importId is required' });
+        return true;
+      }
+    } else if (!Array.isArray(body.hashes) || body.hashes.length > 1000) {
       json(res, 400, { error: 'hashes must be an array of at most 1000 SHA-256 hashes' });
       return true;
     }
-    const hashes = body.hashes.map(String);
+    const hashes = sources ? sources.map(source => String(source.hash)) : body.hashes.map(String);
     for (const hash of hashes) {
       if (!validHash(hash)) {
         json(res, 400, { error: `Invalid hash: ${hash}` });
@@ -963,35 +989,44 @@ export async function handleProtectionServer(req, res, url) {
       if (!chunk.length) continue;
       const marks = chunk.map(() => '?').join(',');
       for (const row of db.prepare(`
-        SELECT o.hash FROM objects o
-        WHERE o.hash IN (${marks}) AND (
-          EXISTS(SELECT 1 FROM ignored_hashes ih WHERE ih.hash=o.hash) OR
-          EXISTS(SELECT 1 FROM protection_trash pt WHERE pt.object_hash=o.hash) OR
-          EXISTS(SELECT 1 FROM source_deletions sd WHERE sd.object_hash=o.hash)
-        )
-      `).all(...chunk)) suppressed.add(row.hash);
-      for (const row of db.prepare(`
-        SELECT o.hash,o.size${includePreviews ? ', t.object_hash IS NOT NULL AS previewReady' : ''}
+        SELECT o.hash,o.size,
+          (EXISTS(SELECT 1 FROM ignored_hashes ih WHERE ih.hash=o.hash) OR
+           EXISTS(SELECT 1 FROM protection_trash pt WHERE pt.object_hash=o.hash) OR
+           EXISTS(SELECT 1 FROM source_deletions sd WHERE sd.object_hash=o.hash)) AS suppressed,
+          (o.state='active' AND NOT EXISTS(SELECT 1 FROM object_integrity oi WHERE oi.hash=o.hash AND oi.status!='healthy')) AS available
+          ${includePreviews ? ', t.object_hash IS NOT NULL AS previewReady' : ''}
         FROM objects o
         ${includePreviews ? `LEFT JOIN thumbnails t ON t.object_hash=o.hash AND t.version=${THUMB_VERSION}` : ''}
-        WHERE o.state='active' AND o.hash IN (${marks})
-          AND NOT EXISTS(SELECT 1 FROM object_integrity oi WHERE oi.hash=o.hash AND oi.status!='healthy')
+        WHERE o.hash IN (${marks})
       `).all(...chunk)) {
-        if (suppressed.has(row.hash)) continue;
-        candidates.push(row);
-        if (row.previewReady) previewReady.push(row.hash);
+        if (row.suppressed) suppressed.add(row.hash);
+        else if (row.available) {
+          candidates.push(row);
+          if (row.previewReady) previewReady.push(row.hash);
+        }
       }
     }
+    const matchingSources = sources && candidates.length ? db.prepare(`
+      SELECT CAST(ref.key AS INTEGER) AS item, s.object_hash AS hash
+      FROM json_each(?) ref JOIN sources s ON s.import_id=? AND s.original_path=json_extract(ref.value, '$.path')
+      WHERE s.object_hash=json_extract(ref.value, '$.hash') AND s.filename=json_extract(ref.value, '$.filename')
+        AND s.mtime IS NULLIF(json_extract(ref.value, '$.mtime'), '')
+    `).all(JSON.stringify(sources), importId) : [];
+    const catalogReadAt = Date.now();
     let at = 0;
     await Promise.all(Array.from({ length:Math.min(8,candidates.length) }, async () => {
-      while (at < candidates.length) {
+      while (!res.destroyed && at < candidates.length) {
         const row = candidates[at++];
         const info = await stat(objectPath(DATA_DIR,row.hash)).catch(() => null);
         if (info?.isFile() && info.size === row.size) active.add(row.hash);
       }
     }));
+    const elapsed = Date.now() - started;
+    if (elapsed >= 5000) console.warn(`Object check (${unique.length} hashes, ${at} disk checks): body ${bodyReadAt - started} ms, catalog ${catalogReadAt - bodyReadAt} ms, disk ${Date.now() - catalogReadAt} ms`);
+    if (res.destroyed) return true;
     const result = { known: [], missing: [], ignored: [], ...(includePreviews ? { previewReady } : {}) };
-    for (const hash of hashes) {
+    if (sources) result.unchangedSources = matchingSources.filter(row => active.has(row.hash)).map(row => row.item);
+    for (const hash of sources ? unique : hashes) {
       if (suppressed.has(hash)) result.ignored.push(hash);
       else if (active.has(hash)) result.known.push(hash);
       else result.missing.push(hash);
@@ -1003,7 +1038,8 @@ export async function handleProtectionServer(req, res, url) {
   if (!url.pathname.startsWith('/api/protection/')) return false;
 
   if (req.method === 'GET' && url.pathname === '/api/protection/summary') {
-    json(res, 200, protectionSummary());
+    const summary = await protectionSummary();
+    if (!res.destroyed) json(res, 200, summary);
     return true;
   }
 

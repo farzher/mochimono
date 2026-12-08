@@ -27,6 +27,7 @@ const handleFriendSignaling = process.env.MOCHIMONO_FRIEND_SIGNALING === '1'
 const unsafe = req => !['GET', 'HEAD', 'OPTIONS'].includes(req.method);
 const body = req => readJson(req, 8192);
 const hopHeaders = ['connection','keep-alive','proxy-connection','proxy-authenticate','proxy-authorization','upgrade','trailer','transfer-encoding','te'];
+const watchLatency = new Set(['/api/objects/check', '/api/stats', '/api/catalog', '/api/protection/summary']);
 function endToEnd(headers) {
   const copy = { ...headers };
   for (const name of [...hopHeaders, ...String(headers.connection || '').toLowerCase().split(',').map(value => value.trim())]) delete copy[name];
@@ -138,6 +139,14 @@ const server = http.createServer({ headersTimeout:15_000, requestTimeout:30 * 60
       const read = req.method === 'GET' || req.method === 'HEAD';
       const events = read && path === '/api/thumbs/events';
       const media = read && /^\/api\/(?:(?:thumbs|objects)\/[a-f0-9]{64}|renditions\/[a-f0-9]{64}\/file)$/.test(path);
+      if (watchLatency.has(path)) {
+        const receivedAt = Date.now();
+        res.once('close', () => {
+          const elapsed = Date.now() - receivedAt;
+          if (elapsed < 5000) return;
+          console.warn(`Library ${req.method} ${path}: ${res.writableFinished ? `HTTP ${res.statusCode}` : 'client disconnected'} after ${elapsed} ms`);
+        });
+      }
       const worker = await libraries.acquire(() => accounts.assertCurrent(account), { events, media });
       if (res.destroyed) { worker.release(); return; }
       try { proxy(req, res, url, worker, purge); }
