@@ -9,7 +9,7 @@ import { api, cancelJob, currentJob, DEFAULT_SERVER_URL, DEVICE, json, pathKey, 
 import { backgroundWorkStatus, noteBackgroundActivity } from './lib/background-work.js';
 import { holdWorkFocus, noteWorkRequested } from './lib/work-demand.js';
 import { subscribeLocalCatalogStream } from './lib/local-catalog-events.js';
-import { addFolder, folderFor, folderStats, queueFolderSync, removeFolder, startSyncService } from './lib/agent-sync.js';
+import { addFolder, folderFor, folderStats, folderSyncActivityStamp, queueFolderSync, removeFolder, startSyncService } from './lib/agent-sync.js';
 import { backupContents, backupDisconnect, backupInit, backupLocations, backupRestore, backupStatus, backupVerify } from './lib/agent-backups.js';
 import { invalidateClientProviders } from './lib/client-provider-cache.js';
 import { pickFolder } from './lib/folder-picker.js';
@@ -22,7 +22,7 @@ import { handleProtectionAgent } from './lib/protection-agent.js';
 const ROOT = fileURLToPath(new URL('.', import.meta.url));
 const WEB_DIR = join(ROOT, 'agent-web');
 const HOST_OVERRIDE = String(process.env.MOCHIMONO_AGENT_HOST || '').trim();
-const PORT = Number(process.env.MOCHIMONO_AGENT_PORT || 8643);
+const PORT = Number(process.env.MOCHIMONO_AGENT_PORT || 8646);
 const desiredHost = () => HOST_OVERRIDE || (settings.lanAccess ? '0.0.0.0' : '127.0.0.1');
 let activeHost = desiredHost();
 let deviceIdentityReconciled = false;
@@ -266,7 +266,7 @@ async function sampleActivity() {
     const stamp = JSON.stringify([job?.id, job?.status, job?.progress?.updatedAt, job?.queue?.map(item => item.id),
       remote.active, remote.pendingUploads, remote.urgent, remote.queued, remote.cloudWaiting,
       local.active, local.urgent, local.background,
-      background.mode, background.allowed, browse, settings.server, Boolean(settings.token),
+      background.mode, background.allowed, browse, folderSyncActivityStamp(), settings.server, Boolean(settings.token),
       settings.folders.map(folder => [folder.path, folder.lastError, folder.lastSynced]), settings.browseFolders]);
     if (stamp !== lastActivityStamp) {
       lastActivityStamp = stamp;

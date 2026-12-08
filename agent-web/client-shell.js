@@ -126,7 +126,8 @@ addEventListener('keyup', event => {
 
 const savedTab = localStorage.getItem(TAB_KEY);
 const initialPage = new URL(location.href).searchParams.get('page');
-showTab(initialFileHash ? 'files' : initialPage === 'storage' || savedTab === 'storage' ? 'storage' : 'files');
+const initialTab = ['files', 'storage'].includes(initialPage) ? initialPage : savedTab;
+showTab(initialFileHash ? 'files' : initialTab);
 addEventListener('resize', syncHeaderScroll, { passive: true });
 
 async function json(path, options = {}) {

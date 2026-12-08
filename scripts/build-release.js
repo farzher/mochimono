@@ -17,6 +17,41 @@ if (target === 'server' && process.platform !== 'linux') {
 
 const sourcePackage = JSON.parse(await readFile(join(ROOT, 'package.json'), 'utf8'));
 const out = join(DIST, target);
+const windowsAgent = target === 'agent' && process.platform === 'win32';
+if (windowsAgent) {
+  // Match the output directory, not process names such as node.exe. Stopping
+  // the tray closes its stdin pipe so the Agent can exit on its own first.
+  execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', `
+    $ErrorActionPreference = 'Stop'
+    $root = $env:MOCHIMONO_RELEASE_DIR + '\\'
+    $tray = $root + 'Mochimono.exe'
+    function ReleaseProcesses {
+      Get-Process | Where-Object {
+        $_.Path -and $_.Path.StartsWith($root, [StringComparison]::OrdinalIgnoreCase)
+      }
+    }
+    $processes = @(ReleaseProcesses)
+    if ($processes.Count) {
+      Write-Host 'Stopping the running Mochimono release...'
+      $processes | Where-Object { $_.Path -eq $tray } | ForEach-Object {
+        Stop-Process -InputObject $_ -Force
+      }
+      $deadline = [DateTime]::UtcNow.AddSeconds(3)
+      do {
+        $remaining = @(ReleaseProcesses)
+        if (!$remaining.Count) { break }
+        Start-Sleep -Milliseconds 100
+      } while ([DateTime]::UtcNow -lt $deadline)
+      foreach ($process in $remaining) {
+        if (!$process.HasExited) {
+          try { Stop-Process -InputObject $process -Force }
+          catch { if (!$process.HasExited) { throw } }
+          if (!$process.WaitForExit(3000)) { throw "Could not stop Mochimono process $($process.Id)" }
+        }
+      }
+    }
+  `], { env:{ ...process.env, MOCHIMONO_RELEASE_DIR:out }, stdio:'inherit', windowsHide:true });
+}
 await rm(out, { recursive:true, force:true });
 await mkdir(out, { recursive:true });
 
@@ -123,3 +158,12 @@ await writeFile(join(out, 'RELEASE.txt'), [
 ].join('\n') + '\n');
 
 console.log(`Release ready: ${out}`);
+if (windowsAgent) {
+  console.log('Opening Mochimono...');
+  const tray = spawn(join(out, 'Mochimono.exe'), { cwd:out, detached:true, stdio:'ignore' });
+  await new Promise((resolve, reject) => {
+    tray.once('spawn', resolve);
+    tray.once('error', reject);
+  });
+  tray.unref();
+}

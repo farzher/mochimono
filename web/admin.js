@@ -1,6 +1,6 @@
 const $ = selector => document.querySelector(selector);
 const status = $('#status');
-const gib = 1024 ** 3;
+const gb = 1_000_000_000;
 const session = new BroadcastChannel('mochimono-server-session');
 session.onmessage = () => location.reload();
 
@@ -39,10 +39,10 @@ async function loadAccounts() {
     const path = `/api/admin/accounts/${account.id}`;
     form.querySelector('h2').textContent = account.username;
     enabled.checked = Boolean(account.enabled);
-    quota.value = account.quotaBytes / gib;
+    quota.value = account.quotaBytes / gb;
     submit(form, async fields => {
       await request(path, 'PATCH', {
-        quotaBytes:Math.round(quota.valueAsNumber * gib), enabled:enabled.checked,
+        quotaBytes:Math.round(quota.valueAsNumber * gb), enabled:enabled.checked,
         ...(fields.password.value ? { password:fields.password.value } : {})
       });
       fields.password.value = '';
@@ -59,7 +59,7 @@ async function loadAccounts() {
 
 submit($('#create'), async fields => {
   await request('/api/admin/accounts', 'POST', {
-    username:fields.username.value, password:fields.password.value, quotaBytes:Math.round(fields.quota.valueAsNumber * gib)
+    username:fields.username.value, password:fields.password.value, quotaBytes:Math.round(fields.quota.valueAsNumber * gb)
   });
   $('#create').reset();
   await loadAccounts();

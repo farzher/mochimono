@@ -36,7 +36,6 @@ if (host) {
     .activity-button.working .activity-gauge.indeterminate{background:conic-gradient(#e99b95 0 24%,#3a3538 24% 100%);animation:activity-spin .9s linear infinite}
     .activity-button:not(.working) .activity-gauge{background:transparent}
     .activity-button:not(.working) .activity-gauge:after{inset:5px;background:#6d6668}
-    .activity-button.waiting .activity-gauge:after,.activity-button.issue:not(.working) .activity-gauge:after{background:#d3a067;box-shadow:0 0 0 3px #d3a06718}
     .activity-count{color:#cfc3bf;font-size:11px;font-variant-numeric:tabular-nums}
     .activity-missing-previews{display:flex;align-items:center;justify-content:space-between;width:100%;margin-top:16px;padding:0 12px;text-align:left;font-size:13px}
     .activity-dialog{width:min(560px,calc(100vw - 24px));max-height:min(720px,calc(100dvh - 24px));padding:0;overflow:hidden}.activity-body{max-height:calc(min(720px,100dvh - 24px) - 54px);overflow:auto;overscroll-behavior:contain;padding:10px 16px 16px;scrollbar-width:thin}
@@ -400,22 +399,19 @@ if (host) {
   function render(model){
     lastModel=model;
     const active=model.active.length, queued=model.queued.length, blocked=model.blocked?.length||0;
-    const errors=model.recent.filter(item=>item.status==='error'&&Date.now()-new Date(item.finishedAt).getTime()<86400000).length;
     const compact=buttonProgress(model);
     const gauge=button.querySelector('.activity-gauge');
     button.classList.toggle('working',active>0);
-    button.classList.toggle('waiting',!active&&(queued>0||blocked>0));
-    button.classList.toggle('issue',!active&&errors>0);
     // Multiple tasks have no combined percentage. Keep the running ring alive.
     gauge?.classList.toggle('indeterminate',Boolean(active&&(!compact||compact.indeterminate)));
     button.style.setProperty('--activity-progress',`${compact?.percent||0}%`);
     const summary=active?`${active} active${queued?` · ${queued} waiting`:''}${blocked?` · ${blocked} paused`:''}`
       : queued?`${queued} waiting${blocked?` · ${blocked} paused`:''}`
-      : blocked?`${blocked} paused`:errors?`${errors} recent issue${errors===1?'':'s'}`:'';
+      : blocked?`${blocked} paused`:'';
     const count=button.querySelector('.activity-count');
     count.textContent=summary;
-    count.dataset.compact=String(active||queued||blocked||errors||'');
-    button.dataset.activityState=active?'running':queued?'waiting':blocked?'paused':errors?'issue':'idle';
+    count.dataset.compact=String(active||queued||blocked||'');
+    button.dataset.activityState=active?'running':queued?'waiting':blocked?'paused':'idle';
     const details=model.active.map(item=>`${taskTitle(item)}: ${item.detail||progress(item).detail||item.phase||'Working'}`);
     button.title=[summary||'Nothing running',...details].join('\n');
     button.setAttribute('aria-label',`Activity · ${summary||'Nothing running'}`);

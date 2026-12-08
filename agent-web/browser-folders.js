@@ -1,5 +1,5 @@
 import './storage-source-controls.js';
-import { browserFolderProgress } from './folder-status.js';
+import { browserFolderProgress, setFolderActivity } from './folder-status.js';
 
 const folders = document.querySelector('#folders');
 const frame = document.querySelector('#filesFrame');
@@ -98,7 +98,7 @@ if (folders) {
         <div class="source-meta"><span class="source-stats">${esc(meta)}</span><span class="source-scope">${source.scope === 'all' ? 'All files' : 'Media'}</span>${ignored ? `<button type="button" class="source-ignored" data-edit-ignored aria-haspopup="dialog" title="Edit ignored paths">${ignored.toLocaleString()} ignored</button>` : ''}</div>
       </div>
       <div class="source-controls">
-        <div><span class="item-state" data-folder-status>Checking…</span><span class="source-coverage" data-folder-coverage hidden></span></div>
+        <div><span class="item-state" data-folder-status>Checking…</span><span class="source-coverage" data-folder-coverage hidden></span><div class="progress-bar" data-folder-progress aria-hidden="true" hidden><i></i></div></div>
         <button type="button" class="action-link source-manage" data-source-settings aria-haspopup="dialog" aria-label="Manage ${esc(source.name)}">Manage</button>
       </div>
     </article>`;
@@ -179,10 +179,8 @@ if (folders) {
     const queued=detail.state==='queued';
     row.classList.toggle('source-busy',running);
     row.classList.toggle('source-queued',queued);
-    const progress = running || queued ? browserFolderProgress(detail) : null;
-    row.dataset.sourceProgress = progress?.label || '';
-    row.dataset.sourceProgressDetail = progress?.detail || '';
-    window.mochimonoSourceControls?.refresh?.(row);
+    const activity = running || queued ? { ...browserFolderProgress(detail), waiting:queued } : null;
+    if (!setFolderActivity(row, activity)) window.mochimonoSourceControls?.refresh?.(row);
   }
 
   function onSync(event) {

@@ -3,17 +3,24 @@ if (document.documentElement.classList.contains('client-library')) {
   const empty = document.createElement('section');
   empty.className = 'client-library-empty';
   empty.hidden = true;
-  empty.innerHTML = `
-    <svg viewBox="0 0 32 32" aria-hidden="true"><path d="M4 9h9l3 3h12v12H4z"/><path d="M16 15.5v6m-3-3h6"/></svg>
-    <h2></h2><p></p><button class="secondary" type="button" hidden>Clear filters</button>`;
+  empty.innerHTML = `<h2></h2>
+    <a href="/?page=storage" target="_top" hidden>Add folders in Backup</a>
+    <button class="secondary" type="button" hidden>Clear filters</button>`;
   files.after(empty);
   const title = empty.querySelector('h2');
-  const description = empty.querySelector('p');
+  const backup = empty.querySelector('a');
   const action = empty.querySelector('button');
   let mode = '';
   let settled = false;
 
   action.onclick = () => window.mochimonoHome?.('push');
+  backup.onclick = event => {
+    if (event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+    const openBackup = window.parent.mochimonoNavigationShell?.openBackup;
+    if (!openBackup) return;
+    event.preventDefault();
+    openBackup();
+  };
 
   function render() {
     const state = window.mochimonoLibrary?.state?.();
@@ -26,7 +33,7 @@ if (document.documentElement.classList.contains('client-library')) {
     if (next === mode) return;
     mode = next;
     title.textContent = mode === 'new' ? 'Your library is empty' : mode === 'media' ? 'No matching photos or videos' : 'No matching files';
-    description.textContent = mode === 'new' ? 'Drop a folder here or add folders from Backup.' : '';
+    backup.hidden = mode !== 'new';
     action.hidden = mode === 'new';
   }
 

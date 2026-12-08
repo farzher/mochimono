@@ -63,6 +63,7 @@ setTimeout(() => {
     MOCHIMONO_TOKEN: token,
     MOCHIMONO_URL: serverUrl,
     MOCHIMONO_CONFIG_DIR: devConfigDir,
+    // Keep development IndexedDB separate from the normal Agent on port 8646.
     MOCHIMONO_AGENT_PORT: '8643',
     MOCHIMONO_NO_OPEN: '1'
   });

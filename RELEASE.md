@@ -14,11 +14,11 @@ The build recreates `dist/agent`, copies only tracked runtime source and assets,
 
 ### Windows
 
-Build on Windows using the system .NET Framework compiler. `dist/agent` contains `Mochimono.exe`, the bundled Node runtime, and the Agent with its production dependencies.
+Build on Windows using the system .NET Framework compiler. The build stops processes running from this checkout’s `dist/agent` before replacing it, then opens the new `Mochimono.exe` on success. It leaves other installs and development processes alone. `dist/agent` contains the executable, the bundled Node runtime, and the Agent with its production dependencies.
 
-Zip the **contents of `dist/agent` together**. The recipient extracts the ZIP and double-clicks `Mochimono.exe`. It starts the Agent without a console, opens it in the default browser, and adds a notification-area icon. The icon menu opens the Agent or Library, or quits the launcher and stops the Agent. Double-clicking the executable again reopens the Agent without starting another copy.
+Zip the **contents of `dist/agent` together**. The recipient extracts the ZIP and double-clicks `Mochimono.exe`. It starts the Agent without a console, opens it in the default browser, and adds a notification-area icon. Double-click the tray icon to open the local Library. The right-click menu has Open, Backup, and Quit. Backup opens folder and backup management; Quit stops the Agent. Double-clicking the executable again reopens the Library without starting another copy.
 
-No installer or separate Node/npm installation is required on the recipient PC. Keep the extracted files together. User settings and caches are stored in the per-user Mochimono config directory, not beside the executable.
+No installer or separate Node/npm installation is required on the recipient PC. Keep the extracted files together. Agent settings are stored in the per-user Mochimono config directory, not beside the executable. Browser folders are stored in the browser for the Agent URL. The normal Agent uses `http://127.0.0.1:8646`, separate from `npm run dev` on port `8643`.
 
 A release should be rebuilt on each target OS/architecture instead of copying `node_modules` between platforms.
 

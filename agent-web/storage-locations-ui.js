@@ -167,7 +167,7 @@ if (storagePane && sourceSection && backupSection) {
   function usage(location) {
     const used = Math.max(0, Number(location.mochimonoBytes) || 0);
     const free = Math.max(0, Number(location.freeBytes) || 0);
-    const basis = used + free;
+    const basis = Number(location.quotaBytes) || used + free;
     return { used, free, percent:basis ? Math.min(100, used / basis * 100) : 0 };
   }
   function cardHeading(type, name, caption) {
@@ -183,10 +183,11 @@ if (storagePane && sourceSection && backupSection) {
     const warnings = [keyNeeded && 'Save recovery key', protection?.reliability === 'low' && 'Does not count toward goals'].filter(Boolean);
     const hasSpace = location.online && (u.free > 0 || Number(location.capacityBytes) > 0);
     const showUsage = hasSpace || u.used > 0;
+    const cloudQuota = location.type === 'cloud' && location.quotaBytes;
     const status = location.paused ? 'Paused' : location.online ? 'Online' : location.type === 'cloud' && cloudState?.settings?.hasToken === false ? 'Not connected' : 'Offline';
     return `<button class="managed-storage-card" type="button" data-location-id="${esc(location.id)}" data-location-type="${location.type}" aria-haspopup="dialog">
       ${cardHeading(location.type, title(location), caption)}
-      ${showUsage ? `<span class="managed-storage-usage"><span><strong>${bytes(u.used)} used</strong>${hasSpace ? `<span>${bytes(u.free)} free</span>` : ''}</span>
+      ${showUsage ? `<span class="managed-storage-usage"><span><strong>${bytes(u.used)} used${cloudQuota ? ` · ${bytes(cloudQuota)} limit` : ''}</strong>${hasSpace ? `<span>${bytes(u.free)} ${location.type === 'cloud' ? 'available' : 'free'}</span>` : ''}</span>
         ${hasSpace ? `<span class="managed-storage-meter" aria-hidden="true"><i style="width:${u.percent}%"></i></span>` : ''}</span>` : ''}
       <span class="managed-storage-footer"><span class="managed-storage-status"><span class="${location.online ? 'online' : 'offline'}">${status}</span>${warnings.map(warning => `<span class="warning">${warning}</span>`).join('')}</span><span class="storage-chevron" aria-hidden="true">›</span></span>
     </button>`;
@@ -347,7 +348,9 @@ if (storagePane && sourceSection && backupSection) {
     const details = [];
     let actions = '';
     if (location.type === 'cloud') {
-      details.push(row('Server', location.server || ''), row('Status', location.online ? 'Online' : 'Offline'));
+      details.push(row('Server', location.server || ''), row('Status', location.online ? 'Online' : 'Offline'),
+        row('Storage limit', location.quotaBytes ? bytes(location.quotaBytes) : ''),
+        row('Available to upload', location.online ? bytes(u.free) : ''));
       actions = '<button class="secondary" data-action="cloud">Connection</button>';
     } else if (location.type === 'local') {
       details.push(row('Path', location.path || ''), row('Contains', 'Thumbnails · local metadata'), row('Status', location.online ? 'Online' : 'Offline'));
@@ -464,18 +467,20 @@ if (storagePane && sourceSection && backupSection) {
     }
   }
 
-  function fallbackLocations(state) {
-    const result = [];
+  function cloudLocation(state) {
     const stats = state?.server?.online ? state.server.stats : null;
-    result.push(stats ? { id:'cloud', type:'cloud', name:'Cloud', online:true, server:state.settings?.server || '', capacityBytes:Number(stats.capacityBytes) || 0, freeBytes:Number(stats.freeBytes) || 0, mochimonoBytes:Number(stats.bytes) || 0 } : { id:'cloud', type:'cloud', name:'Cloud', online:false, server:state?.settings?.server || '' });
-    return result;
+    const location = { id:'cloud', type:'cloud', name:'Cloud', online:Boolean(stats), server:state?.settings?.server || '' };
+    return stats ? { ...location, capacityBytes:Number(stats.capacityBytes) || 0, freeBytes:Number(stats.freeBytes) || 0,
+      quotaBytes:Number(stats.quotaBytes) || 0, mochimonoBytes:Number(stats.storedMediaBytes ?? stats.bytes) || 0 } : location;
+  }
+
+  function fallbackLocations(state) {
+    return [cloudLocation(state)];
   }
 
   function mergeLocations(raw, state) {
-    const output = [];
     const cloud = raw.find(item => item.type === 'cloud');
-    const stats = state?.server?.online ? state.server.stats : null;
-    output.push(cloud ? { ...cloud, server:state?.settings?.server || '' } : stats ? { id:'cloud', type:'cloud', name:'Cloud', online:true, server:state?.settings?.server || '', capacityBytes:Number(stats.capacityBytes) || 0, freeBytes:Number(stats.freeBytes) || 0, mochimonoBytes:Number(stats.bytes) || 0 } : { id:'cloud', type:'cloud', name:'Cloud', online:false, server:state?.settings?.server || '' });
+    const output = [cloud ? { ...cloud, server:state?.settings?.server || '' } : cloudLocation(state)];
     for (let index = 0; index < backups.length; index++) {
       const backup = backups[index];
       const rawBackup = raw.find(item => item.type === 'backup' && pathKey(item.path) === pathKey(backup.path));

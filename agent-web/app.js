@@ -1,4 +1,4 @@
-import { setFolderStatus } from './folder-status.js';
+import { setFolderActivity, setFolderStatus } from './folder-status.js';
 
 const $ = selector => document.querySelector(selector);
 const $$ = selector => [...document.querySelectorAll(selector)];
@@ -142,7 +142,7 @@ function folderRow(folder) {
       <div class="source-meta"><span class="source-stats" data-folder-stats></span><span class="source-scope">Media</span><button type="button" class="source-ignored" data-edit-ignored aria-haspopup="dialog" title="Edit ignored paths" hidden></button></div>
     </div>
     <div class="source-controls">
-      <div><span class="item-state" data-folder-status>Checking…</span><span class="source-coverage" data-folder-coverage hidden></span></div>
+      <div><span class="item-state" data-folder-status>Checking…</span><span class="source-coverage" data-folder-coverage hidden></span><div class="progress-bar" data-folder-progress aria-hidden="true" hidden><i></i></div></div>
       <button type="button" class="action-link source-manage" data-source-settings aria-haspopup="dialog" aria-label="Manage ${esc(name)}">Manage</button>
     </div>
   </article>`;
@@ -246,13 +246,38 @@ function renderSourceStats(row, folder) {
     ? `${count.toLocaleString()} ${count === 1 ? 'file' : 'files'} · ${bytes(folder.bytes)}` : '';
 }
 
-function sourceStatus(row, folder) {
-  if (folder?.protected !== false) return;
-  const issue = folder.available === false ? 'Source unavailable' : folder.lastError ? 'Scan incomplete' : '';
-  setFolderStatus(row, issue || 'No backup', issue ? 'warning' : '');
-  const detail = row.querySelector('[data-folder-coverage]');
-  detail.textContent = issue ? 'No backup' : '';
-  detail.hidden = !issue;
+function nativeFolderActivity(stats) {
+  if (!stats || stats.available === false) return null;
+  if (stats.waitingForIdle) return { label:'Waiting for idle', waiting:true };
+  const p = stats.progress;
+  if (p) {
+    const phase = p.phase || 'Starting…';
+    const label = phase === 'Finding files' || phase === 'Scanning' ? 'Indexing' : phase;
+    if (!p.indeterminate && p.totalBytes > 0 && ['Hashing', 'Uploading'].includes(phase)) {
+      const done = p.doneBytes || 0;
+      return { label, detail:`${bytes(done)} / ${bytes(p.totalBytes)}`, fraction:done / p.totalBytes };
+    }
+    const checked = phase === 'Finalizing index' ? p.checked : phase === 'Hashing content' ? p.hashed : null;
+    if (!p.indeterminate && p.total > 0 && checked != null) {
+      return { label, detail:`${checked.toLocaleString()} / ${p.total.toLocaleString()} files`, fraction:checked / p.total };
+    }
+    const detail = p.scanned != null && ['Indexing', 'Checking files', 'Updating'].includes(label)
+      ? `${p.scanned.toLocaleString()} ${label === 'Indexing' ? 'found' : 'checked'}` : '';
+    return { label, detail };
+  }
+  if (stats.lastError) return null;
+  if (stats.pending) return { label:stats.protected === false ? 'Indexing queued' : 'Queued', waiting:true };
+  if (stats.previewWarming) {
+    if (stats.previewWaiting) return { label:'Waiting to generate previews', waiting:true };
+    if (stats.previewPhase === 'checking' || stats.previewPhase === 'discovering') return { label:'Checking previews' };
+    const total = stats.previewTotalKnown ? stats.previewTotal : 0;
+    const ready = Math.min(stats.previewReady, total);
+    return total > 0
+      ? { label:'Generating previews', detail:`${ready.toLocaleString()} / ${total.toLocaleString()} ready`, fraction:ready / total }
+      : { label:'Generating previews' };
+  }
+  if (stats.hashPending > 0) return { label:stats.hashWaiting ? 'Waiting for idle' : 'Hashing queued', waiting:true };
+  return null;
 }
 
 function backupJob(location, job) {
@@ -277,43 +302,36 @@ function renderFolders(folders) {
     const label = count ? `${count.toLocaleString()} ignored` : '';
     if (ignored.textContent !== label) ignored.textContent = label;
     ignored.hidden = !count;
-    if (folder.protected === false) sourceStatus(row, folderStatsByPath.get(String(folder.path || '').replace(/[\\/]+$/, '').toLowerCase()) || folder);
   }
-  renderFolderProtection(protectionSummary);
+  renderFolderStatuses(protectionSummary);
 }
 
-function renderFolderProtection(summary) {
+function renderFolderStatuses(summary) {
   protectionSummary=summary;
   const sources=summary?.sources || [];
-  for(const row of $('#folders').querySelectorAll('[data-folder-path][data-folder-protected="1"]')){
-    const source=sources.find(item=>item.deviceName===defaultDevice && samePath(item.rootPath,row.dataset.folderPath));
+  for(const row of $('#folders').querySelectorAll('[data-folder-path]')){
+    const stats=folderStatsByPath.get(String(row.dataset.folderPath||'').replace(/[\\/]+$/,'').toLowerCase());
+    if (stats) renderSourceStats(row, stats);
+    if (setFolderActivity(row, nativeFolderActivity(stats))) continue;
     const detail=row.querySelector('[data-folder-coverage]');
     detail.hidden=true;
     detail.textContent='';
-    const stats=folderStatsByPath.get(String(row.dataset.folderPath||'').replace(/[\\/]+$/,'').toLowerCase());
+    if (row.dataset.folderProtected === '0') {
+      const issue = stats?.available === false ? 'Source unavailable' : stats?.lastError ? 'Scan incomplete' : '';
+      setFolderStatus(row, issue || 'No backup', issue ? 'warning' : '');
+      if (issue) {
+        detail.textContent = 'No backup';
+        detail.hidden = false;
+      }
+      continue;
+    }
+    const source=sources.find(item=>item.deviceName===defaultDevice && samePath(item.rootPath,row.dataset.folderPath));
     if (stats?.available === false) {
       setFolderStatus(row, 'Source unavailable', 'warning');
       continue;
     }
-    if (stats?.waitingForIdle) {
-      setFolderStatus(row, 'Waiting for idle', 'working');
-      continue;
-    }
-    if (stats?.progress) {
-      const p = stats.progress;
-      setFolderStatus(row, p.phase || 'Starting…', 'working');
-      if (p.phase === 'Scanning' && p.scanned != null) detail.textContent = `${p.scanned.toLocaleString()} found`;
-      if (p.phase === 'Finalizing index' && p.total) detail.textContent = `${p.checked.toLocaleString()} / ${p.total.toLocaleString()} files`;
-      if (['Hashing', 'Uploading'].includes(p.phase) && p.totalBytes) detail.textContent = `${bytes(p.doneBytes)} / ${bytes(p.totalBytes)}`;
-      detail.hidden = !detail.textContent;
-      continue;
-    }
     if (stats?.lastError) {
       setFolderStatus(row, 'Scan incomplete', 'warning');
-      continue;
-    }
-    if (stats?.pending) {
-      setFolderStatus(row, 'Queued', 'working');
       continue;
     }
     if (!summary) {
@@ -362,16 +380,8 @@ async function refreshFolderStats() {
   if ($('#storagePane')?.hidden) return;
   try {
     const folders = (await req('/api/folder-stats')).folders || [];
-    for (const item of folders) {
-      folderStatsByPath.set(String(item.path || '').replace(/[\\/]+$/, '').toLowerCase(), item);
-      const row = [...$('#folders').querySelectorAll('[data-folder-path]')].find(node => samePath(node.dataset.folderPath, item.path));
-      if (!row) continue;
-      renderSourceStats(row, item);
-      if (item.protected === false) {
-        sourceStatus(row, item);
-      }
-    }
-    renderFolderProtection(protectionSummary);
+    for (const item of folders) folderStatsByPath.set(String(item.path || '').replace(/[\\/]+$/, '').toLowerCase(), item);
+    renderFolderStatuses(protectionSummary);
   } catch {}
 }
 
@@ -682,21 +692,12 @@ if (storagePane) {
   }).observe(storagePane, { attributes:true, attributeFilter:['hidden'] });
 }
 
-window.addEventListener('mochimono:protection-summary',event=>renderFolderProtection(event.detail));
+window.addEventListener('mochimono:protection-summary',event=>renderFolderStatuses(event.detail));
 window.addEventListener('mochimono:sources-changed',()=>{ wakeState(); refreshFolderStats(); });
 
 window.addEventListener('mochimono:activity-model', event => {
-  applyState(event.detail?.state);
   for (const folder of event.detail?.folders || []) folderStatsByPath.set(String(folder.path || '').replace(/[\\/]+$/, '').toLowerCase(), folder);
-  for (const row of $('#folders').querySelectorAll('[data-folder-path]')) {
-    const path = String(row.dataset.folderPath || '').replace(/[\\/]+$/, '').toLowerCase();
-    const stats = folderStatsByPath.get(path);
-    if (stats) {
-      sourceStatus(row, stats);
-      renderSourceStats(row, stats);
-    }
-  }
-  renderFolderProtection(protectionSummary);
+  applyState(event.detail?.state);
 });
 
 document.addEventListener('visibilitychange', () => {

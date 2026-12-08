@@ -30,6 +30,7 @@ static class WindowsTray
     static void Run(EventWaitHandle open)
     {
         const string readyPrefix = "Mochimono Agent: ";
+        const string openPage = "/?page=files";
         var root = AppDomain.CurrentDomain.BaseDirectory;
         var start = new ProcessStartInfo(Path.Combine(root, "runtime", "node.exe"), "agent-entry.js")
         {
@@ -57,18 +58,18 @@ static class WindowsTray
             agent.BeginErrorReadLine();
 
             var startup = Stopwatch.StartNew();
-            string pendingPage = "/";
+            string pendingPage = openPage;
             string failure = null;
             using (var icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath))
             using (var menu = new ContextMenuStrip())
             using (var tray = new NotifyIcon { Icon = icon, Text = "Mochimono (starting)", ContextMenuStrip = menu })
             using (var timer = new System.Windows.Forms.Timer { Interval = 200 })
             {
-                menu.Items.Add("Open Agent", null, (sender, e) => pendingPage = "/");
-                menu.Items.Add("Open Library", null, (sender, e) => pendingPage = "/files");
+                menu.Items.Add("Open", null, (sender, e) => pendingPage = openPage);
+                menu.Items.Add("Backup", null, (sender, e) => pendingPage = "/?page=storage");
                 menu.Items.Add(new ToolStripSeparator());
                 menu.Items.Add("Quit", null, (sender, e) => Application.ExitThread());
-                tray.DoubleClick += (sender, e) => pendingPage = "/";
+                tray.DoubleClick += (sender, e) => pendingPage = openPage;
                 tray.Visible = true;
 
                 timer.Tick += (sender, e) => {
@@ -78,7 +79,7 @@ static class WindowsTray
                         Application.ExitThread();
                         return;
                     }
-                    if (open.WaitOne(0)) pendingPage = "/";
+                    if (open.WaitOne(0)) pendingPage = openPage;
                     var url = Volatile.Read(ref ready);
                     if (url == null)
                     {

@@ -123,7 +123,7 @@ async function request(path, options = {}) {
     const response = await fetch(path, { ...options, signal });
     if (!response.ok) {
       const data = await response.json().catch(() => ({}));
-      throw new Error(data.error || response.statusText);
+      throw Object.assign(new Error(data.error || response.statusText), { status:response.status });
     }
     return await response.json();
   } catch (error) {
@@ -355,41 +355,6 @@ async function* filesUnder(handle, prefix = '', ignored = []) {
     if (child.kind === 'directory') yield* filesUnder(child, path, ignored);
     else if (child.kind === 'file') yield { handle:child, path };
   }
-}
-
-async function sameHandle(left, right) {
-  if (!left || !right) return false;
-  if (left.isSameEntry) return left.isSameEntry(right).catch(() => false);
-  return left.name === right.name;
-}
-
-async function addBrowseHandles(handles) {
-  const sources = await sourceList();
-  const results = [];
-  for (const handle of handles) {
-    if (await permission(handle,true) !== 'granted') {
-      results.push({ handle,status:'blocked' });
-      continue;
-    }
-    let existing;
-    for (const source of sources) {
-      if (await sameHandle(source.handle, handle)) { existing = source; break; }
-    }
-    if (existing) {
-      await saveSource({ ...existing,handle,lastError:existing.lastError === 'Permission required' ? '' : existing.lastError });
-      if (!existing.cloud && !existing.lastSynced) queueSourceSync(existing.id,existing.name);
-      results.push({ handle,status:'existing' });
-      continue;
-    }
-    const source = await saveSource({
-      id:crypto.randomUUID(), handle, name:handle.name, rootPath:handle.name,
-      importId:0, scope:'all', cloud:false, createdAt:new Date().toISOString(), lastSynced:'', lastError:''
-    });
-    sources.push(source);
-    queueSourceSync(source.id,source.name);
-    results.push({ handle,status:'added' });
-  }
-  return results;
 }
 
 function libraryFile(row, source) {
@@ -780,8 +745,12 @@ async function removeSource(id) {
   const source = await sourceById(id);
   if (!source) return false;
   if (activeSync === id) throw new Error('Wait for this folder to finish indexing.');
-  if (source.cloud && source.importId) await request(`/api/protection/imports/${source.importId}/keep`,{method:'POST'});
+  if (source.cloud && source.importId) {
+    try { await request(`/api/protection/imports/${source.importId}/keep`, { method:'POST' }); }
+    catch (error) { if (error.status !== 404) throw error; }
+  }
   pendingSyncs.delete(String(id));
+  pendingOptions.delete(String(id));
   for (const [hash, entries] of fileLocations) {
     const remaining = entries.filter(entry => entry.source.id !== id);
     if (remaining.length) fileLocations.set(hash, remaining);
@@ -1008,7 +977,6 @@ setTimeout(() => restoreBrowserFiles().catch(() => {}), 100);
 installViewerBridge();
 
 window.mochimonoBrowserFolders = {
-  addBrowseHandles,
   list:describeSources,
   async names() {
     const sources = await sourceList();

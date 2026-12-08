@@ -784,8 +784,10 @@ function scrubFromPointer(event, final = false) {
 async function loadStats() {
   if (CLIENT) return;
   const stats = await request('/api/stats');
-  const percent = stats.capacityBytes ? Math.min(100, stats.bytes / stats.capacityBytes * 100) : 0;
-  $('#stats').innerHTML = `<span>${formatBytes(stats.bytes)} <small>of ${formatBytes(stats.capacityBytes)}</small></span><i><b style="width:${stats.bytes ? `max(2px, ${percent}%)` : '0'}"></b></i>`;
+  const used = stats.storedMediaBytes ?? stats.bytes;
+  const percent = stats.capacityBytes ? Math.min(100, used / stats.capacityBytes * 100) : 0;
+  const capacity = stats.quotaBytes ? `${formatBytes(stats.quotaBytes)} limit` : `${formatBytes(stats.capacityBytes)} total`;
+  $('#stats').innerHTML = `<span>${formatBytes(used)} used <small>· ${capacity} · ${formatBytes(stats.freeBytes)} available</small></span><i><b style="width:${used ? `max(2px, ${percent}%)` : '0'}"></b></i>`;
 }
 
 const catalogRequest = (path, timeout = 20_000) => request(path, { signal:AbortSignal.timeout(timeout) });

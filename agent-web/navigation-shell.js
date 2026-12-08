@@ -79,7 +79,14 @@ function openLibrary(params = {}, mode = 'push') {
   frame?.contentWindow?.focus();
 }
 
-window.mochimonoNavigationShell = { open:openLibrary };
+window.mochimonoNavigationShell = {
+  open:openLibrary,
+  openBackup() {
+    pushPage('storage');
+    applyPageFromUrl();
+    document.querySelector('#showFolderAdd')?.focus();
+  }
+};
 
 function applyPageFromUrl() {
   if (!manageButton || !storagePane) return;

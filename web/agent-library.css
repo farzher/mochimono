@@ -9,20 +9,16 @@ html.client-library body .shell { padding-top: calc(var(--client-header-height) 
   background: var(--accent-soft); color: var(--accent); font-size: 12px;
 }
 .agent-active-filters button:hover { background: var(--surface2); }
-.client-library #files.client-empty-replaced > .empty { display: none; }
+.client-library #files.client-empty-replaced > :is(.empty, .library-skeleton) { display: none; }
 .client-library-empty {
   width: min(520px, 100%); margin: clamp(34px, 10vh, 104px) auto 0; padding: 44px 18px;
   display: grid; justify-items: center; gap: 12px; text-align: center;
   border: 1px dashed var(--line); border-radius: 18px;
   background: radial-gradient(ellipse at top, var(--accent-soft), transparent 70%);
 }
-.client-library-empty[hidden], .client-library-empty p:empty { display: none; }
-.client-library-empty svg {
-  width: 48px; height: 48px; padding: 9px; border-radius: 13px; background: var(--accent-soft);
-  color: var(--accent); fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linejoin: round; stroke-linecap: round;
-}
-.client-library-empty h2 { margin: 4px 0 0; font-size: 22px; letter-spacing: -.03em; }
-.client-library-empty p { margin: 0; color: var(--muted); font-size: 13px; }
+.client-library-empty[hidden] { display: none; }
+.client-library-empty h2 { margin: 0; font-size: 22px; letter-spacing: -.03em; }
+.client-library-empty a { color: var(--accent); font-size: 13px; text-underline-offset: .2em; }
 .client-library-empty button { margin-top: 6px; padding-inline: 16px; }
 .client-drop-target {
   position: fixed; inset: 12px; z-index: 80; display: grid; place-items: center;

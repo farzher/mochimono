@@ -1,5 +1,4 @@
 import { backupRequest, reviewFolders } from './folder-review.js';
-import { reviewIntake } from './folder-intake.js';
 import { readDropItems } from '/files/folder-drop-items.js';
 
 const section = document.querySelector('.storage-folders-section');
@@ -20,7 +19,7 @@ async function pickFolders() {
 
 const dropOverlay = document.createElement('div');
 dropOverlay.className = 'folder-drop-overlay';
-dropOverlay.innerHTML = '<div><strong>Drop folders to add them</strong><p>Files stay where they are.</p></div>';
+dropOverlay.innerHTML = '<div><strong>Add local folders</strong></div>';
 document.body.append(dropOverlay);
 let dragDepth = 0;
 const clean = value => String(value || '').trim();
@@ -50,10 +49,9 @@ function toast(text) {
   clearTimeout(node.timer);
   node.timer = setTimeout(() => node.classList.remove('show'), 2800);
 }
-function openDroppedFolders({ folders, inaccessible, files }, paths) {
-  if (folders.length) return reviewIntake(folders, { inaccessible, looseFiles:files.length });
-  if (paths.length) return reviewFolders(paths);
-  toast('Couldn’t open the dropped folder. Use Add folders on the Backup page.');
+function openDroppedFolders(paths) {
+  window.mochimonoNavigationShell?.openBackup();
+  return paths.length ? reviewFolders(paths) : pickFolders();
 }
 const hasFolders = event => [...(event.dataTransfer?.types || [])].some(type => ['Files','text/uri-list','text/plain'].includes(type));
 section.addEventListener('dragenter',event => { if (hasFolders(event)) { event.preventDefault(); dragDepth++; dropOverlay.classList.add('show'); } });
@@ -65,7 +63,7 @@ section.addEventListener('drop',async event => {
   const paths = droppedPaths(event.dataTransfer);
   try {
     const items = await readDropItems(event.dataTransfer);
-    if (items.folders.length || items.inaccessible || paths.length) await openDroppedFolders(items,paths);
+    if (items.folders.length || items.inaccessible || paths.length) await openDroppedFolders(paths);
     else toast('Drop a folder, not individual files.');
   } catch (error) { toast(error.message || 'Could not open the dropped folder.'); }
 });

@@ -11,7 +11,7 @@ if (location.pathname.startsWith('/files')) {
   const target = document.createElement('div');
   target.className = 'client-drop-target';
   target.setAttribute('aria-hidden', 'true');
-  target.innerHTML = `<div><svg viewBox="0 0 32 32"><path d="M4 9h9l3 3h12v13H4z"/><path d="M16 15.5v6m-3-3h6"/></svg><strong>Drop into your library</strong><span>Folders stay on this device</span></div>`;
+  target.innerHTML = `<div><svg viewBox="0 0 32 32"><path d="M4 9h9l3 3h12v13H4z"/><path d="M16 15.5v6m-3-3h6"/></svg><strong>Drop into your library</strong><span>Folders open in Backup</span></div>`;
   document.body.append(target);
 
   const result = document.createElement('div');
@@ -223,9 +223,9 @@ if (location.pathname.startsWith('/files')) {
       const picker = window.parent.mochimonoFolderDrop;
       const paths = picker?.paths(event.dataTransfer) || [];
       const dropped = await readDropItems(event.dataTransfer);
-      if (dropped.folders.length || dropped.inaccessible) {
-        if (!picker) throw new Error('Open the Agent to add folders.');
-        await picker.open(dropped, paths);
+      if (dropped.folders.length || dropped.inaccessible || (paths.length && !dropped.files.length)) {
+        if (!picker) { window.top.location.href = '/?page=storage'; return; }
+        await picker.open(paths);
       } else if (dropped.files.length) await importDropped(uniqueFiles(dropped.files));
     } catch (error) {
       flushLive();

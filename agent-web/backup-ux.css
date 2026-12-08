@@ -117,6 +117,9 @@ body :is(#storagePane .folder-item,.source-settings-health) .item-state.working{
 .source-coverage{color:var(--muted);font-size:12px;line-height:1.4}
 .source-coverage::before{content:'\00a0 · ';white-space:pre}
 .source-controls .source-coverage{font-variant-numeric:tabular-nums}
+body #storagePane .source-controls [data-folder-progress]{max-width:220px;margin:5px 0 2px;background:var(--surface3)}
+body #storagePane .source-controls [data-folder-progress] i{background:var(--lilac)}
+@media(prefers-reduced-motion:reduce){.source-controls [data-folder-progress] i{animation:none;transition:none}}
 body #storagePane .folder-item [data-open-folder-map]{border-radius:4px}
 body #storagePane .folder-item [data-open-folder-map]:hover{background:var(--surface2);box-shadow:0 0 0 4px var(--surface2)}
 body .source-manage{min-height:32px;padding:0 10px;border:1px solid var(--line);border-radius:7px;background:transparent;color:var(--muted);white-space:nowrap;font-size:12px;font-weight:550}
@@ -179,10 +182,10 @@ body .source-manage:hover{background:var(--surface2);color:var(--text)}
 .location-settings{border-top:1px solid var(--line)}
 .location-settings [data-action="save-protection"]{margin-top:10px}
 
-body :is(.folder-review-dialog,.folder-intake,.source-settings-dialog) h3{overflow-wrap:anywhere}
+body :is(.folder-review-dialog,.source-settings-dialog) h3{overflow-wrap:anywhere}
 .picker-subtitle{margin:4px 0 0;color:var(--muted);font-size:13px}
 .folder-drop-overlay{position:fixed;z-index:10000;inset:64px 12px 12px;display:none;place-items:center;pointer-events:none;border:2px dashed var(--accent-line);border-radius:18px;background:#121016ee;backdrop-filter:blur(6px);text-align:center}
-.folder-drop-overlay.show{display:grid}.folder-drop-overlay strong{font-size:21px}.folder-drop-overlay p{margin:7px 0;color:var(--muted)}
+.folder-drop-overlay.show{display:grid}.folder-drop-overlay strong{font-size:21px}
 body dialog.source-settings-dialog{--dialog-inset:clamp(16px,4vw,24px);width:min(520px,calc(100vw - 28px));max-height:calc(100dvh - 28px)}
 body .source-settings-dialog .dialog-head{display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:center;gap:13px}
 .source-settings-dialog [data-source-dismiss]{align-self:start}
@@ -222,13 +225,6 @@ body .source-settings-health .item-state{font-size:13px}
 .folder-review-row select{border:1px solid var(--line)}
 .folder-review-row>strong{display:block;font-size:16px;overflow-wrap:anywhere}
 .folder-review-path{margin-top:3px;color:var(--muted);font-size:12px;overflow-wrap:anywhere}
-body .folder-intake{width:min(420px,calc(100% - 32px));padding:22px}
-.folder-intake .dialog-head{margin-bottom:12px}
-.intake-folders{display:grid;gap:5px;max-height:35vh;overflow:auto;list-style:none;margin:0;padding:0}
-.intake-folders li{padding:10px 12px;border:1px solid var(--line);border-radius:8px;background:var(--surface2);font-weight:600;overflow-wrap:anywhere}
-.intake-note,.intake-warning{margin:10px 0 0;font-size:13px;color:var(--muted)}
-.intake-warning{color:#e6b57d}
-.intake-actions{display:flex;justify-content:flex-end;gap:8px;margin-top:18px}
 .folder-review-row>p{margin:7px 0 13px;color:var(--muted);font-size:12px}
 .folder-review-row>p.backup-error{color:var(--amber)}
 .folder-review-footer{position:sticky;bottom:-20px;margin-top:12px;padding:8px 0 14px;background:var(--surface)}

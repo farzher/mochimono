@@ -70,15 +70,9 @@ function setChoices(group, options, selected) {
 
 function decorate(onlyRow) {
   for (const row of onlyRow instanceof HTMLElement ? [onlyRow] : folders.querySelectorAll('[data-browser-folder]')) {
+    if (row.matches('.source-busy,.source-queued')) continue;
     const enabled = row.dataset.sourceCloud === '1';
     const detail = row.querySelector('[data-folder-coverage]');
-    if (row.dataset.sourceProgress) {
-      setFolderStatus(row, row.dataset.sourceProgress, 'working');
-      const text = row.dataset.sourceProgressDetail;
-      if (detail.textContent !== text) detail.textContent = text;
-      detail.hidden = !text;
-      continue;
-    }
     const coverage = model?.summary?.sources?.find(item => item.importId && Number(item.importId) === Number(row.dataset.folderImportId));
     const issue = {warn:'Folder access needed',bad:enabled ? 'Backup incomplete' : 'Scan incomplete'}[row.dataset.sourceHealth];
     const checked = row.dataset.sourceChecked === '1' && row.dataset.sourceHealth === 'ok';

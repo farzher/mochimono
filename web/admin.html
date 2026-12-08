@@ -15,7 +15,7 @@
       <h2>New account</h2>
       <label>Username <input name="username" required minlength="2" maxlength="64" autocomplete="off"></label>
       <label>Password <input name="password" type="password" required minlength="12" maxlength="256" autocomplete="new-password"></label>
-      <label>Storage limit (GiB) <input name="quota" type="number" required min="0.01" step="any"></label>
+      <label>Storage limit (GB) <input name="quota" type="number" required min="0.01" step="any"></label>
       <button>Create account</button>
     </form>
     <div id="accounts"></div>
@@ -29,7 +29,7 @@
   <template id="account">
     <form>
       <h2></h2>
-      <label>Storage limit (GiB) <input name="quota" type="number" required min="0.01" step="any"></label>
+      <label>Storage limit (GB) <input name="quota" type="number" required min="0.01" step="any"></label>
       <label>New password <input name="password" type="password" minlength="12" maxlength="256" autocomplete="new-password"></label>
       <label class="check"><input name="enabled" type="checkbox"> Enabled</label>
       <div class="actions"><button>Save</button> <button name="revoke" type="button">Revoke sessions</button></div>
