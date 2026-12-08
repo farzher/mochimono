@@ -25,7 +25,7 @@ export function folderScanDetail(progress, duration) {
 }
 
 export function cloudBatchDetail(progress) {
-  const waiting = ['Connecting to Cloud', 'Preparing Cloud backup', 'Checking cloud copies', 'Saving backup records'].includes(progress.phase) &&
+  const waiting = ['Checking cloud connection', 'Preparing Cloud backup', 'Checking cloud copies', 'Saving backup records'].includes(progress.phase) &&
     Date.now() - progress.updatedAt >= 8000;
   const linked = progress.linkedFiles;
   return [linked > 0 ? `${linked.toLocaleString()} ${linked === 1 ? 'file' : 'files'} recorded in Cloud` : '',

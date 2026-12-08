@@ -29,6 +29,16 @@ const PORT = Number(process.env.PORT || 8642);
 const HOST = process.env.HOST || '127.0.0.1';
 const featureRoutes = [handleThumbnails, handleCollections, handleBackupPolicy, handleSourceScopeServer, handleCompressionServer, handleRepresentationPolicyServer, handleMetadata, handleIntegrity];
 let exportingCatalog = false;
+let activeUploads = 0;
+let lastUploadAt = 0;
+const upsertObject = db.prepare(`
+  INSERT INTO objects(hash, size, mime, state, created_at) VALUES(?, ?, ?, 'active', ?)
+  ON CONFLICT(hash) DO UPDATE SET size = excluded.size, mime = excluded.mime, state = 'active'
+`);
+const markVerified = db.prepare(`
+  INSERT INTO object_integrity(hash, status, checked_at, verified_at, error) VALUES(?, 'healthy', ?, ?, NULL)
+  ON CONFLICT(hash) DO UPDATE SET status='healthy', checked_at=excluded.checked_at, verified_at=excluded.verified_at, error=NULL
+`);
 
 if (!TOKEN) {
   console.error('MOCHIMONO_TOKEN is required.');
@@ -209,24 +219,27 @@ async function handleCoreApi(req, res, url) {
   const objectMatch = /^\/api\/objects\/([a-f0-9]{64})$/.exec(url.pathname);
   if (objectMatch && req.method === 'PUT') {
     const hash = objectMatch[1];
+    activeUploads++;
     try {
       const stored = await writeVerifiedObject({ root:DATA_DIR, hash, input:req });
       const mime = String(req.headers['x-mochimono-mime'] || 'application/octet-stream').slice(0, 200);
-      db.prepare(`
-        INSERT INTO objects(hash, size, mime, state, created_at) VALUES(?, ?, ?, 'active', ?)
-        ON CONFLICT(hash) DO UPDATE SET size = excluded.size, mime = excluded.mime, state = 'active'
-      `).run(hash, stored.size, mime, now());
-      if (stored.written) {
-        const timestamp = now();
-        db.prepare(`
-          INSERT INTO object_integrity(hash, status, checked_at, verified_at, error) VALUES(?, 'healthy', ?, ?, NULL)
-          ON CONFLICT(hash) DO UPDATE SET status='healthy', checked_at=excluded.checked_at, verified_at=excluded.verified_at, error=NULL
-        `).run(hash, timestamp, timestamp);
+      const timestamp = now();
+      db.exec('BEGIN IMMEDIATE');
+      try {
+        upsertObject.run(hash, stored.size, mime, timestamp);
+        if (stored.written) markVerified.run(hash, timestamp, timestamp);
+        db.exec('COMMIT');
+      } catch (error) {
+        db.exec('ROLLBACK');
+        throw error;
       }
       return json(res, 201, { hash, size: stored.size });
     } catch (error) {
       if (!res.destroyed) return json(res, error.status || 400, { error: error.code ? 'Could not store object' : error.message });
       return;
+    } finally {
+      activeUploads--;
+      lastUploadAt = Date.now();
     }
   }
   if (objectMatch && (req.method === 'GET' || req.method === 'HEAD')) return serveObject(req, res, objectMatch[1]);
@@ -422,7 +435,7 @@ function listening() {
   if (socketPath) process.send('ready');
   else console.log(`Mochimono listening on http://${HOST}:${PORT}`);
   void warmStorageIdentity();
-  startServerThumbnailWorker();
+  startServerThumbnailWorker(() => activeUploads > 0 || Date.now() - lastUploadAt < 2000);
 }
 if (socketPath) {
   process.on('disconnect', () => {

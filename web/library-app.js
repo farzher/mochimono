@@ -118,7 +118,7 @@ async function request(path, options = {}) {
   if (!response.ok) {
     let message = `${response.status} ${response.statusText}`;
     try { message = (await response.json()).error || message; } catch {}
-    throw new Error(message);
+    throw Object.assign(new Error(message), { status:response.status });
   }
   return response.json();
 }
@@ -822,7 +822,17 @@ async function loadStats() {
   }
 }
 
-const catalogRequest = (path, timeout = 20_000) => request(path, { signal:AbortSignal.timeout(timeout) });
+async function catalogRequest(path, timeout = 35_000) {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await request(path, { signal:AbortSignal.timeout(timeout) });
+    } catch (error) {
+      const transient = [502,503,504].includes(error.status) || error.name === 'TimeoutError' || error instanceof TypeError;
+      if (CLIENT || !transient || attempt === 2) throw error;
+      await new Promise(resolve => setTimeout(resolve, 1000 * (attempt + 1)));
+    }
+  }
+}
 const browsePage = query => catalogRequest(`/api/catalog?browse=1&${query}`);
 const readCatalogVersion = () => catalogRequest(CLIENT ? '/api/catalog/version' : '/api/catalog/version?browse=1', 10_000);
 
@@ -1483,13 +1493,15 @@ async function boot() {
     }
     document.documentElement.classList.remove('viewer-restore-pending');
     finishBoot();
+    if (!catalog.length) filesElement.replaceChildren();
     login.hidden = true;
     app.hidden = false;
+    logout.hidden = false;
     console.warn('Could not load the server catalog.', error);
     const alert = catalogError = document.createElement('div');
     alert.className = 'empty';
     alert.setAttribute('role', 'status');
-    alert.textContent = catalog.length ? 'Couldn’t refresh the library. ' : 'Couldn’t load the library. ';
+    alert.textContent = catalog.length ? 'Library update interrupted. Showing loaded files. ' : 'Couldn’t load the library. ';
     const retry = document.createElement('button');
     retry.type = 'button';
     retry.textContent = 'Retry';

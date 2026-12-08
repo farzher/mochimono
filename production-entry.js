@@ -41,7 +41,9 @@ function proxy(req, res, url, worker, confirmedPurge) {
   headers.host = 'localhost';
   headers.authorization = `Bearer ${worker.token}`;
   if (confirmedPurge) headers['x-mochimono-delete-password'] = worker.token;
-  const upstream = http.request({ socketPath:worker.socket, agent:false, method:req.method, path:url.pathname + url.search, headers }, response => {
+  let replyComplete = false;
+  const upstream = http.request({ socketPath:worker.socket, agent:worker.agent, method:req.method, path:url.pathname + url.search, headers }, response => {
+    response.once('end', () => { replyComplete = true; });
     const reply = endToEnd(response.headers);
     delete reply['set-cookie'];
     delete reply.etag;
@@ -54,10 +56,13 @@ function proxy(req, res, url, worker, confirmedPurge) {
   upstream.on('error', () => {
     req.unpipe(upstream);
     if (res.headersSent) res.destroy();
-    else if (!res.destroyed) json(res, 503, { error:'Library temporarily unavailable' });
+    else if (!res.destroyed) json(res, 503, { error:'Cloud library connection interrupted' });
   });
   req.on('error', () => upstream.destroy());
-  res.once('close', () => { upstream.destroy(); worker.release(); });
+  res.once('close', () => {
+    if (!replyComplete || !upstream.writableFinished) upstream.destroy();
+    worker.release();
+  });
   req.pipe(upstream);
 }
 
@@ -124,8 +129,10 @@ const server = http.createServer({ headersTimeout:15_000, requestTimeout:30 * 60
         try { password = decodeURIComponent(req.headers['x-mochimono-delete-password'] || ''); } catch {}
         if (!await accounts.verifyPassword(account, password)) return json(res, 401, { error:'Password required for permanent deletion' });
       }
-      const background = req.method === 'GET' && path === '/api/thumbs/events';
-      const worker = await libraries.acquire(() => accounts.assertCurrent(account), background);
+      const read = req.method === 'GET' || req.method === 'HEAD';
+      const events = read && path === '/api/thumbs/events';
+      const media = read && /^\/api\/(?:(?:thumbs|objects)\/[a-f0-9]{64}|renditions\/[a-f0-9]{64}\/file)$/.test(path);
+      const worker = await libraries.acquire(() => accounts.assertCurrent(account), { events, media });
       if (res.destroyed) { worker.release(); return; }
       try { proxy(req, res, url, worker, purge); }
       catch (error) { worker.release(); throw error; }

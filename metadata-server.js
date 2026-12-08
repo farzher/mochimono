@@ -239,8 +239,9 @@ export async function handleMetadata(req, res, url) {
 
   if (req.method === 'GET' && url.pathname === '/api/catalog') {
     const page = catalogPage(url);
-    if (url.searchParams.get('browse') === '1') sendCatalogPage(req, res, page);
-    else json(res, 200, { ...page, version:catalogVersion() });
+    const browse = url.searchParams.get('browse') === '1';
+    if (browse && !process.env.MOCHIMONO_LIBRARY_SOCKET) sendCatalogPage(req, res, page);
+    else json(res, 200, browse ? page : { ...page, version:catalogVersion() });
     return true;
   }
   if (req.method === 'GET' && url.pathname === '/api/catalog/version') {

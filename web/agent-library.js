@@ -1,3 +1,5 @@
+import { defaultFileType } from './search-query.js';
+
 const toolbar = document.querySelector('.commandbar');
 const search = document.querySelector('#search');
 
@@ -24,15 +26,17 @@ function publishBrowseSources() {
 
 function renderFilters() {
   const chips = [];
+  const view = document.querySelector('#views [data-view].active')?.dataset.view;
   for (const select of filterMenu.querySelectorAll('#collectionFilter,#locationFilter,#protectionFilter,#typeFilter,#tagFilter')) {
-    if (select.hidden || !select.value) continue;
+    const defaultValue = select.id === 'typeFilter' ? defaultFileType(view) : '';
+    if (select.hidden || select.value === defaultValue) continue;
     const clear = document.createElement('button');
     clear.type = 'button';
     const name = select.selectedOptions[0]?.text || select.value;
     clear.textContent = `${name} ×`;
     clear.setAttribute('aria-label', `Remove filter: ${name}`);
     clear.onclick = () => {
-      select.value = '';
+      select.value = defaultValue;
       select.dispatchEvent(new Event('change', { bubbles:true }));
       (filters.children[0] || filterMenu.querySelector('summary')).focus();
     };

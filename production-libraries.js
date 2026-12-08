@@ -1,4 +1,5 @@
 import { fork } from 'node:child_process';
+import { Agent } from 'node:http';
 import { randomBytes } from 'node:crypto';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -6,7 +7,8 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const entry = fileURLToPath(new URL('./server-entry.js', import.meta.url));
-const unavailable = () => Object.assign(new Error('Library temporarily unavailable'), { status:503 });
+const unavailable = () => Object.assign(new Error('Cloud library is restarting or unavailable'), { status:503 });
+const busy = () => Object.assign(new Error('Cloud library is busy'), { status:503 });
 
 export async function libraryWorkers(dataDir, limit) {
   const sockets = await mkdtemp(join(tmpdir(), 'mochimono-'));
@@ -16,7 +18,8 @@ export async function libraryWorkers(dataDir, limit) {
   function start(account) {
     const socket = join(sockets, `${account.id}.sock`);
     const token = randomBytes(32).toString('hex');
-    const worker = { socket, token, quota:account.quotaBytes, active:0, streams:0, stopping:false, lastUsed:Date.now() };
+    const agent = new Agent({ keepAlive:true, maxFreeSockets:4 });
+    const worker = { socket, token, agent, quota:account.quotaBytes, active:0, streams:0, stopping:false, lastUsed:Date.now() };
     const child = fork(entry, [], { execArgv:['--max-old-space-size=128'], env:{
       PATH:process.env.PATH || '/usr/bin:/bin',
       MOCHIMONO_DATA:join(dataDir, 'libraries', account.id),
@@ -26,6 +29,7 @@ export async function libraryWorkers(dataDir, limit) {
       MOCHIMONO_THUMB_FFMPEG:process.env.MOCHIMONO_THUMB_FFMPEG || ''
     } });
     worker.done = new Promise(resolve => child.once('close', async (code, signal) => {
+      agent.destroy();
       if (!worker.stopping) console.error(`Library ${account.id} worker exited unexpectedly (${signal || `exit ${code}`})`);
       await rm(socket, { force:true }).catch(error => console.error(error));
       if (workers.get(account.id) === worker) workers.delete(account.id);
@@ -42,10 +46,10 @@ export async function libraryWorkers(dataDir, limit) {
     };
     worker.ready = new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
-        console.error(`Library ${account.id} worker did not start within 30 seconds`);
+        console.error(`Library ${account.id} worker did not start within 120 seconds`);
         void worker.stop();
         reject(unavailable());
-      }, 30_000);
+      }, 120_000);
       child.once('message', message => { if (message === 'ready') { clearTimeout(timer); resolve(); } });
       child.once('error', error => { clearTimeout(timer); console.error(error); reject(unavailable()); });
       worker.done.then(() => { clearTimeout(timer); reject(unavailable()); });
@@ -55,12 +59,12 @@ export async function libraryWorkers(dataDir, limit) {
   }
 
   const sweep = setInterval(() => {
-    for (const worker of workers.values()) if (!worker.active && Date.now() - worker.lastUsed > 120_000) void worker.stop();
+    for (const worker of workers.values()) if (!worker.active && !worker.streams && Date.now() - worker.lastUsed > 120_000) void worker.stop();
   }, 30_000);
   sweep.unref();
 
   return {
-    async acquire(currentAccount, background = false) {
+    async acquire(currentAccount, { events, media }) {
       while (!closing) {
         const account = currentAccount();
         const existing = workers.get(account.id);
@@ -73,14 +77,16 @@ export async function libraryWorkers(dataDir, limit) {
           continue;
         }
         const worker = existing || start(account);
-        if (worker.active + worker.streams >= 32) throw unavailable();
-        const counter = background ? 'streams' : 'active';
+        // Keep request slots for catalog reads, status and uploads even if
+        // previews and long-lived downloads have filled the media budget.
+        if (worker.active + worker.streams >= (events || media ? 32 : 40)) throw busy();
+        const counter = events ? 'streams' : 'active';
         worker[counter]++;
         const release = () => { worker[counter]--; worker.lastUsed = Date.now(); };
         try {
           await worker.ready;
           if (worker.stopping || currentAccount().quotaBytes !== worker.quota) throw unavailable();
-          return { socket:worker.socket, token:worker.token, release };
+          return { socket:worker.socket, token:worker.token, agent:worker.agent, release };
         } catch (error) { release(); throw error; }
       }
       throw unavailable();

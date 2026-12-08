@@ -274,7 +274,7 @@ new MutationObserver(renderStorageFilesTotal).observe(foldersList, { childList:t
 
 function nativeFolderActivity(stats) {
   if (!stats || stats.available === false) return null;
-  if (stats.retryAt) return { label:'Backup retry queued', detail:stats.lastError || `Retry in ${duration((stats.retryAt - Date.now()) / 1000)}`, waiting:true };
+  if (stats.retryAt) return { label:`Retry in ${duration(Math.max(1, (stats.retryAt - Date.now()) / 1000))}`, detail:stats.lastError || stats.backupBlock, waiting:true };
   if (stats.waitingForIdle) return { label:'Waiting for idle', detail:stats.backupBlock, waiting:true };
   const thumbnails = folderThumbnailProgress(stats);
   const p = stats.progress;
@@ -369,7 +369,7 @@ function renderFolderStatuses(summary) {
       continue;
     }
     if (!summary) {
-      setFolderStatus(row, 'Backup status unavailable', 'warning');
+      setFolderStatus(row, 'Cloud backup totals unavailable', 'warning');
       continue;
     }
     if (summary.sourceError) {

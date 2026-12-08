@@ -180,7 +180,7 @@ if (storagePane && sourceSection && backupSection) {
     const kind = { cloud:'Cloud storage', backup:'Backup drive', friend:'Friend drive', local:'Local cache' }[location.type];
     const caption = [protection?.place, location.online ? secondary(location) : location.path || location.server || location.peerName].filter(Boolean).join(' · ') || kind;
     const keyNeeded = location.target?.keySaved === false || (protection?.encrypted && protection.recoveryReady !== true);
-    const warnings = [keyNeeded && 'Save recovery key', protection?.reliability === 'low' && 'Does not count toward goals'].filter(Boolean);
+    const warnings = [location.statsUnavailable && 'Usage unavailable', keyNeeded && 'Save recovery key', protection?.reliability === 'low' && 'Does not count toward goals'].filter(Boolean);
     const hasSpace = location.online && (u.free > 0 || Number(location.capacityBytes) > 0);
     const showUsage = hasSpace || u.used > 0;
     const cloudLimit = location.type === 'cloud' && location.quotaBytes ? bytes(location.quotaBytes) : '';
@@ -470,7 +470,8 @@ if (storagePane && sourceSection && backupSection) {
 
   function cloudLocation(state) {
     const stats = state?.server?.online ? state.server.stats : null;
-    const location = { id:'cloud', type:'cloud', name:'Cloud', online:Boolean(stats), server:state?.settings?.server || '' };
+    const location = { id:'cloud', type:'cloud', name:'Cloud', online:Boolean(state?.server?.online),
+      statsUnavailable:state?.server?.statsUnavailable, server:state?.settings?.server || '' };
     return stats ? { ...location, capacityBytes:Number(stats.capacityBytes) || 0, freeBytes:Number(stats.freeBytes) || 0,
       quotaBytes:Number(stats.quotaBytes) || 0, mochimonoBytes:Number(stats.storedMediaBytes ?? stats.bytes) || 0 } : location;
   }

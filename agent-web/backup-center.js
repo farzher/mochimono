@@ -106,7 +106,7 @@ function render(localState, stats) {
     if (location.place) places.set(location.place.trim().toLowerCase(), location.place);
   }
   update(placeNames, [...places.values()].sort().map(place => `<option value="${esc(place)}"></option>`).join(''));
-  const active = model.job?.status === 'running' ? model.job : null;
+  const active = localState.job?.status === 'running' ? localState.job : null;
   const job = active && (['protection', 'backup'].includes(active.type) || selected.some(folder => pathKey(folder.path) === pathKey(active.progress?.path))) ? active : null;
   const working = runningManual || Boolean(job);
   const hasWork = Boolean(working || summary?.files || selected.length || browserRoots.length);
@@ -114,7 +114,8 @@ function render(localState, stats) {
   run.disabled = working || !hasWork;
   run.textContent = working ? 'Working…' : 'Back up now';
   if (!summary) {
-    unavailable(model.summaryError || localState.server?.error);
+    const reconnect = model.summaryStatus === 401 || model.summaryStatus === 403;
+    unavailable(reconnect ? '' : model.summaryError, working ? job?.progress?.phase || 'Backing up…' : '', reconnect);
     window.dispatchEvent(new CustomEvent('mochimono:backup-state', {detail:model}));
     return;
   }
@@ -131,6 +132,7 @@ function render(localState, stats) {
   const paused = model.config.background === 'paused';
   const needsAttention = remaining || keys.length || summary.unlinkedFiles || summary.remoteOnlyNeedsProtection;
   const title = working ? job?.progress?.phase || 'Backing up…'
+    : stats.some(stat => stat.retryAt) ? 'Backup retry scheduled'
     : unchecked.length ? 'Folder checks incomplete'
     : needsAttention ? 'Backup needs attention'
     : paused && hasWork ? 'Automatic backup paused'
@@ -166,10 +168,11 @@ function render(localState, stats) {
   window.dispatchEvent(new CustomEvent('mochimono:backup-state', {detail:model}));
 }
 
-function unavailable(message = '') {
-  section.hidden = mapToggle.hidden && run.hidden;
+function unavailable(message = '', phase = '', reconnect = false) {
+  section.hidden = mapToggle.hidden && run.hidden && !phase;
   health.hidden = false;
-  update(health, `<div class="backup-status-strip needs"><strong>Backup status unavailable</strong>${message ? `<p>${esc(message)}</p>` : ''}</div>`);
+  const title = phase || (reconnect ? 'Reconnect to Cloud' : 'Cloud backup totals unavailable');
+  update(health, `<div class="backup-status-strip ${phase ? 'working' : 'needs'}"><strong>${esc(title)}</strong>${message ? `<p>${esc(message)}</p>` : ''}</div>`);
   counts.hidden = toggle.hidden = true;
   setDetailsOpen(false);
   window.dispatchEvent(new CustomEvent('mochimono:protection-summary', {detail:null}));
@@ -180,7 +183,7 @@ async function refresh() {
   if (busy || document.hidden || pane.hidden) return;
   busy = true;
   try {
-    const [state, localState, stats] = await Promise.all([control('state'), backupRequest('/api/state'), backupRequest('/api/folder-stats')]);
+    const [state, localState, stats] = await Promise.all([control('state'), backupRequest('/api/state?local=1'), backupRequest('/api/folder-stats')]);
     model = state;
     render(localState, stats.folders || []);
   } catch (failure) {
