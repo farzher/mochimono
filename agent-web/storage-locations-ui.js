@@ -183,11 +183,12 @@ if (storagePane && sourceSection && backupSection) {
     const warnings = [keyNeeded && 'Save recovery key', protection?.reliability === 'low' && 'Does not count toward goals'].filter(Boolean);
     const hasSpace = location.online && (u.free > 0 || Number(location.capacityBytes) > 0);
     const showUsage = hasSpace || u.used > 0;
-    const cloudQuota = location.type === 'cloud' && location.quotaBytes;
+    const cloudLimit = location.type === 'cloud' && location.quotaBytes ? bytes(location.quotaBytes) : '';
+    const free = bytes(u.free);
     const status = location.paused ? 'Paused' : location.online ? 'Online' : location.type === 'cloud' && cloudState?.settings?.hasToken === false ? 'Not connected' : 'Offline';
     return `<button class="managed-storage-card" type="button" data-location-id="${esc(location.id)}" data-location-type="${location.type}" aria-haspopup="dialog">
       ${cardHeading(location.type, title(location), caption)}
-      ${showUsage ? `<span class="managed-storage-usage"><span><strong>${bytes(u.used)} used${cloudQuota ? ` · ${bytes(cloudQuota)} limit` : ''}</strong>${hasSpace ? `<span>${bytes(u.free)} ${location.type === 'cloud' ? 'available' : 'free'}</span>` : ''}</span>
+      ${showUsage ? `<span class="managed-storage-usage"><span><strong>${bytes(u.used)} used${cloudLimit ? ` · ${cloudLimit} limit` : ''}</strong>${hasSpace && free !== cloudLimit ? `<span>${free} ${location.type === 'cloud' ? 'available' : 'free'}</span>` : ''}</span>
         ${hasSpace ? `<span class="managed-storage-meter" aria-hidden="true"><i style="width:${u.percent}%"></i></span>` : ''}</span>` : ''}
       <span class="managed-storage-footer"><span class="managed-storage-status"><span class="${location.online ? 'online' : 'offline'}">${status}</span>${warnings.map(warning => `<span class="warning">${warning}</span>`).join('')}</span><span class="storage-chevron" aria-hidden="true">›</span></span>
     </button>`;

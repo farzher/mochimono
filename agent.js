@@ -341,7 +341,7 @@ async function handleLocalApi(req, res, url) {
         active:remotePreviews.active + localPreviews.active,
         urgent:remotePreviews.urgent + localPreviews.urgent,
         queued:remotePreviews.queued + localPreviews.background,
-        waitingForIdle:remotePreviews.waitingForIdle || localPreviews.backgroundWaiting },
+        waitingForIdle:remotePreviews.waitingForIdle },
       job:currentJob()
     });
     return true;
@@ -446,7 +446,6 @@ async function handleLocalApi(req, res, url) {
   }
 
   if (req.method === 'POST' && url.pathname === '/api/folders') {
-    noteWorkRequested();
     const body = await readJson(req);
     if (!body.path) json(res, 400, { error:'Choose a folder' });
     else {
@@ -459,7 +458,6 @@ async function handleLocalApi(req, res, url) {
   }
 
   if (req.method === 'POST' && url.pathname === '/api/folders/browse') {
-    noteWorkRequested();
     const body = await readJson(req);
     if (!body.path) json(res,400,{ error:'Folder required' });
     else {
@@ -507,7 +505,6 @@ async function handleLocalApi(req, res, url) {
   }
 
   if (req.method === 'POST' && url.pathname === '/api/browse-folders') {
-    noteWorkRequested();
     const body = await readJson(req);
     if (!body.path) json(res, 400, { error:'Choose a folder' });
     else {
@@ -540,7 +537,6 @@ async function handleLocalApi(req, res, url) {
       return true;
     }
     if (!existingScope) {
-      noteWorkRequested();
       await (await browseFolders(true)).addBrowseFolder(root, scope);
       invalidateClientProviders();
     }

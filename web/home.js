@@ -1,3 +1,5 @@
+import { defaultFileType } from './search-query.js';
+
 const homeButton = document.querySelector('#homeButton');
 const headerBrand = document.querySelector('.topbar .app-brand');
 const search = document.querySelector('#search');
@@ -22,7 +24,7 @@ function cleanHomeUrl() {
   return url;
 }
 
-export function showAllFiles(historyMode = 'push') {
+function showLibraryHome(historyMode = 'push') {
   const cleanUrl = cleanHomeUrl();
 
   if (historyMode === 'push' && cleanUrl.href !== location.href) {
@@ -36,10 +38,12 @@ export function showAllFiles(historyMode = 'push') {
     window.mochimonoTags?.setFilter('');
 
     // Keep the controls' normal side effects, but publish the grid only once.
-    search.value = collection.value = locationFilter.value = protectionFilter.value = source.value = type.value = '';
+    search.value = collection.value = locationFilter.value = protectionFilter.value = source.value = '';
     sort.value = 'date-desc';
     dispatch(search, 'input');
-    for (const control of [collection, locationFilter, protectionFilter, source, sort, type]) dispatch(control);
+    for (const control of [collection, locationFilter, protectionFilter, source, sort]) dispatch(control);
+    type.value = defaultFileType(cleanUrl.searchParams.get('view'));
+    dispatch(type);
   });
 
   // Event handlers above also maintain URL state. Make the home URL canonical
@@ -51,17 +55,17 @@ export function showAllFiles(historyMode = 'push') {
   window.scrollTo({ top: 0, left: 0, behavior: 'auto' });
 }
 
-window.mochimonoHome = showAllFiles;
-homeButton?.addEventListener('click', () => showAllFiles('push'));
+window.mochimonoHome = showLibraryHome;
+homeButton?.addEventListener('click', () => showLibraryHome('push'));
 
 if (headerBrand) {
   headerBrand.tabIndex = 0;
   headerBrand.setAttribute('role', 'button');
-  headerBrand.title = 'All files';
-  headerBrand.addEventListener('click', () => showAllFiles('push'));
+  headerBrand.title = 'Library';
+  headerBrand.addEventListener('click', () => showLibraryHome('push'));
   headerBrand.addEventListener('keydown', event => {
     if (event.key !== 'Enter' && event.code !== 'Space') return;
     event.preventDefault();
-    showAllFiles('push');
+    showLibraryHome('push');
   });
 }

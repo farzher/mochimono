@@ -47,7 +47,7 @@ let model, busy = false, timer, runningManual = false;
 function viewFiles(mode) {
   const library = document.querySelector('#filesFrame')?.contentWindow;
   library?.mochimonoTags?.setFilter('');
-  window.mochimonoNavigationShell?.open({ protection:mode });
+  window.mochimonoNavigationShell?.open({ protection:mode, type:'all' });
   library?.mochimonoLibrary?.refresh({ force:false }).catch(error => console.warn('Backup view refresh failed.', error));
 }
 

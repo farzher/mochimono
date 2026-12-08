@@ -32,9 +32,11 @@ function queryHint(raw) {
 }
 
 function filenameTerms(raw, filename) {
+  if (!raw) return [];
   const field = raw.match(/\b(name|path|source|location|type|ext|year):/i)?.[1]?.toLowerCase() || '';
   if (field && field !== 'name') return [];
-  return normalize(raw.replace(/\bname:/gi, ' ').replace(/["']/g, ' ')).split(' ').filter(term => term && normalize(filename).includes(term));
+  const normalized = normalize(filename);
+  return normalize(raw.replace(/\bname:/gi, ' ').replace(/["']/g, ' ')).split(' ').filter(term => term && normalized.includes(term));
 }
 
 function sourcePath(source) {
@@ -114,15 +116,15 @@ function loadReason(card, badge) {
   }, 90));
 }
 
-function ensureBadge(card, raw) {
+function ensureBadge(card, raw, grid) {
   let badge = card.querySelector('.file-context-badge');
-  if (currentView() !== 'grid') {
+  if (!grid) {
     badge?.remove();
     return null;
   }
   const filename = card.dataset.filename || card.getAttribute('title') || 'File';
-  card.dataset.filename = filename;
-  card.removeAttribute('title');
+  if (!card.dataset.filename) card.dataset.filename = filename;
+  if (card.hasAttribute('title')) card.removeAttribute('title');
   if (!badge) {
     badge = document.createElement('span');
     badge.className = 'file-context-badge';
@@ -139,13 +141,13 @@ function ensureBadge(card, raw) {
   return badge;
 }
 
-function syncCardState(card, raw = currentSearch()) {
+function syncCardState(card, raw, grid) {
   if (!card?.isConnected) return;
   const hash = card.dataset.hash || '';
   card.classList.toggle('context-keyboard-focus', hash === focusedHash);
   card.classList.toggle('context-pointer-hover', hash === pointerHash);
   if (!card.classList.contains('file-card')) return;
-  const badge = ensureBadge(card, raw);
+  const badge = ensureBadge(card, raw, grid);
   if (!badge) return;
   if (hash === focusedHash || hash === pointerHash) loadReason(card, badge);
   else renderReason(badge, null);
@@ -155,10 +157,11 @@ function decorate() {
   decorateFrame = 0;
   if (window.mochimonoGridInteraction?.active?.()) return;
   const raw = currentSearch();
-  const cards = fullDecorate ? [...files.querySelectorAll('[data-hash]')] : [...pendingCards];
+  const grid = currentView() === 'grid';
+  const cards = fullDecorate ? files.querySelectorAll('[data-hash]') : pendingCards;
   fullDecorate = false;
+  for (const card of cards) syncCardState(card, raw, grid);
   pendingCards.clear();
-  for (const card of cards) syncCardState(card, raw);
 }
 
 function scheduleDecorate(cards = null) {
@@ -173,9 +176,10 @@ function resumeDecorate() {
 
 function refreshHashes(...hashes) {
   const raw = currentSearch();
+  const grid = currentView() === 'grid';
   for (const hash of new Set(hashes.filter(Boolean))) {
     const card = cardForHash(hash);
-    if (card) syncCardState(card, raw);
+    if (card) syncCardState(card, raw, grid);
   }
 }
 

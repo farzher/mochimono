@@ -62,6 +62,8 @@ body #storagePane{width:min(1232px,calc(100% - 64px));padding:32px 0 64px;gap:36
 #storagePane :is(.storage-folders-section,.managed-storage-section){display:block;margin:0;padding:0;border:none;min-width:0}
 #storagePane .storage-section-heading{margin:0 0 14px}
 .storage-section-heading h3{font-size:21px;font-weight:600;letter-spacing:-.025em}
+.storage-folders-heading{justify-content:flex-start;align-items:baseline;gap:4px 10px}
+#storageFilesTotal{color:var(--muted);font-size:13px;font-variant-numeric:tabular-nums}
 #backupLocationsTitle{scroll-margin-top:16px}
 #storagePane .storage-folders-section>#folders,.managed-storage-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(300px,100%),1fr));gap:20px}
 .managed-storage-cards{display:contents}
@@ -117,7 +119,9 @@ body :is(#storagePane .folder-item,.source-settings-health) .item-state.working{
 .source-coverage{color:var(--muted);font-size:12px;line-height:1.4}
 .source-coverage::before{content:'\00a0 · ';white-space:pre}
 .source-controls .source-coverage{font-variant-numeric:tabular-nums}
-body #storagePane .source-controls [data-folder-progress]{max-width:220px;margin:5px 0 2px;background:var(--surface3)}
+.source-status-active{display:grid;gap:2px}
+.source-status-active .source-coverage::before{content:none}
+body #storagePane .source-controls [data-folder-progress]{margin:5px 0 2px;background:var(--surface3)}
 body #storagePane .source-controls [data-folder-progress] i{background:var(--lilac)}
 @media(prefers-reduced-motion:reduce){.source-controls [data-folder-progress] i{animation:none;transition:none}}
 body #storagePane .folder-item [data-open-folder-map]{border-radius:4px}

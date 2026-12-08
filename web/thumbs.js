@@ -12,7 +12,6 @@ const IMAGE_POOL_MAX = 512;
 const IMAGE_POOL_BYTES = 128 * 1024 * 1024;
 const MAX_IMAGE_LOADS = 16;
 const NEAR_LOAD_LIMIT = CLIENT ? 12 : 8;
-const SCROLL_LOAD_LIMIT = 6;
 const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
 
 const states = new Map();
@@ -34,7 +33,7 @@ const decodingImages = new WeakSet();
 let poolBytes = 0;
 let activeImageLoads = 0;
 let loadTimer = 0;
-const motion = () => window.mochimonoStableGrid?.scrubbing?.() ? 'rail' : window.mochimonoGridInteraction?.rapidSource?.() || '';
+const motion = () => window.mochimonoStableGrid?.scrubbing?.() || window.mochimonoGridInteraction?.rapid?.();
 let checkTimer = 0;
 let checkAt = 0;
 let previewEvents = null;
@@ -315,10 +314,7 @@ function queueCard(card, tier = 1) {
 }
 
 function imageLoadLimit() {
-  if (document.hidden || viewer?.hidden === false) return 0;
-  const mode = motion();
-  if (!mode) return MAX_IMAGE_LOADS;
-  return mode === 'scroll' || mode === 'rail' ? SCROLL_LOAD_LIMIT : 0;
+  return document.hidden || viewer?.hidden === false || motion() ? 0 : MAX_IMAGE_LOADS;
 }
 
 function canProbeLocal(file, state) {
@@ -327,16 +323,14 @@ function canProbeLocal(file, state) {
 }
 
 function nextQueuedCard() {
-  const moving = Boolean(motion());
   for (let tier = 0; tier < loadWork.length; tier++) {
-    if (tier === 1 && (moving || activeImageLoads >= NEAR_LOAD_LIMIT)) break;
+    if (tier === 1 && activeImageLoads >= NEAR_LOAD_LIMIT) break;
     const queue = loadWork[tier];
     for (const card of queue) {
       if (!card.isConnected || (!prioritized.has(card) && !nearby.has(card) && !observedVisible.has(card))) {
         queue.delete(card);
         continue;
       }
-      if (moving && !states.get(card.dataset.hash)?.ready) continue;
       queue.delete(card);
       return { card, tier };
     }
@@ -364,7 +358,7 @@ function startImage(card, tier) {
     return false;
   }
   const file = CLIENT && window.mochimonoLibrary?.file?.(hash);
-  const probe = tier === 0 && !motion() && !state.ready && canProbeLocal(file, state);
+  const probe = tier === 0 && !state.ready && canProbeLocal(file, state);
   if (!state.ready && !probe) return false;
   const local = file?.localPreviewReady || probe;
   if (probe) state.probedLocal = true;
@@ -438,7 +432,7 @@ function failImage(card, image) {
 
 function scheduleImageLoads() {
   if (loadTimer || activeImageLoads >= imageLoadLimit()) return;
-  if (!loadWork[0].size && (motion() || !loadWork[1].size || activeImageLoads >= NEAR_LOAD_LIMIT)) return;
+  if (!loadWork[0].size && (!loadWork[1].size || activeImageLoads >= NEAR_LOAD_LIMIT)) return;
   loadTimer = setTimeout(pumpImageLoads, 0);
 }
 
@@ -1008,14 +1002,13 @@ if (files) {
     }
   });
   window.addEventListener('mochimono:grid-fast-scroll-start', () => {
-    // Keep discovery and prefetch paused; only load known viewport previews.
+    // Leave decoded thumbnails in place, but don't start work for passing rows.
     if (loadTimer) clearTimeout(loadTimer);
     loadTimer = 0;
     if (checkTimer && !externalQueue.size) {
       clearTimeout(checkTimer);
       checkTimer = checkAt = 0;
     }
-    scheduleImageLoads();
   });
   window.addEventListener('mochimono:grid-fast-scroll-end', () => {
     requestAnimationFrame(() => {

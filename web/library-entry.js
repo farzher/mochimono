@@ -39,7 +39,6 @@ function publish(files, source = {}) {
 async function page(source, after = '', limit = PAGE) {
   const params = new URLSearchParams({ limit:String(limit), after });
   if (source.path) params.set('path', source.path);
-  if (source.media) params.set('media', '1');
   return json(`/api/client/local-catalog?${params}`);
 }
 
@@ -55,7 +54,7 @@ async function loadLocalLibrary() {
   updateLibraryLoad();
   // This first request does not wait for settings, Cloud, IndexedDB, or a scan.
   const requested = new URL(location.href).searchParams.get('folder') || '';
-  const first = page({ media:true, path:requested }, '', FIRST_PAGE);
+  const first = page({ path:requested }, '', FIRST_PAGE);
   const versionRequest = json('/api/client/local-catalog/version').then(data => {
     if (token === generation) setSources(data.sources);
     return data;
@@ -84,9 +83,7 @@ async function loadLocalLibrary() {
     let paintedAt = performance.now();
     // Give every source a first page before loading the rest of a large drive.
     for (const source of sources) {
-      const sameFirstPage = source.scope === 'media' && (requested
-        ? pathKey(source.path) === pathKey(requested)
-        : sources.length === 1);
+      const sameFirstPage = requested ? pathKey(source.path) === pathKey(requested) : sources.length === 1;
       const data = sameFirstPage ? initial : await page(source, '', FIRST_PAGE);
       if (token !== generation) return;
       if (!sameFirstPage || source.importId) publish(data.files, source);

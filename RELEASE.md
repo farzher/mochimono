@@ -67,6 +67,12 @@ Set `MOCHIMONO_ORIGIN` to the exact HTTPS URL (no trailing slash) and set a stro
 
 Sign in at the HTTPS hostname with the bootstrap admin credentials. The login opens `/admin`; create library accounts there, set storage limits, reset passwords, disable accounts, or revoke sessions. Admin has no media library or Agent login. After the first login remove `MOCHIMONO_ADMIN_USERNAME` and `MOCHIMONO_ADMIN_PASSWORD` from `/etc/mochimono.env` and restart; the account is already stored. Editing bootstrap variables does not reset an existing admin. Each user should use a separate OS login or Agent profile; the Agent is a local app with its own persistent library and settings.
 
+### Updating from a VPS checkout
+
+After the first install, pull once to get the update script, then run `./update` from the checkout. For later updates, just run `./update`.
+
+The script pulls fast-forward only and builds before stopping the service, then copies the release into `/opt/mochimono` and starts the service. It leaves `/var/lib/mochimono`, `/etc/mochimono.env`, and the installed systemd and Nginx configuration alone. It copies over the existing release, so files removed from the build are not removed from `/opt/mochimono`.
+
 ### Data and limits
 
 - `accounts.sqlite` holds accounts, scrypt password hashes, and hashed session tokens. Back it up along with `libraries/`. Stop Mochimono or use a coordinated snapshot that includes the SQLite sidecar files. Keep backups outside the host's shared data volume.

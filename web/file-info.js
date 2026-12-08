@@ -76,18 +76,25 @@ function localCopies(local) {
   return [...grouped.values()];
 }
 
-function renderHeaderContext() {
-  viewerContext?.replaceChildren();
-  if (!viewerContext || !folders.length) return;
-  const chip = document.createElement('button');
-  chip.type = 'button';
-  chip.className = 'viewer-action';
-  chip.innerHTML = '<svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 5h5l1.5 2H17v8H3z"/></svg><span class="viewer-source-name"></span><span class="viewer-source-count"></span>';
-  chip.querySelector('.viewer-source-name').textContent = folders[0].name;
-  if (folders.length > 1) chip.querySelector('.viewer-source-count').textContent = `+${folders.length - 1}`;
-  chip.title = folders.length > 1 ? `Browse ${folders.length} source folders` : `Browse folder: ${folders[0].label}`;
+function renderHeaderContext(loading = false) {
+  if (!viewerContext) return;
+  if (!folders.length && !loading) {
+    viewerContext.replaceChildren();
+    return;
+  }
+  let chip = viewerContext.firstElementChild;
+  if (!chip) {
+    chip = document.createElement('button');
+    chip.type = 'button';
+    chip.className = 'viewer-action';
+    chip.innerHTML = '<svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 5h5l1.5 2H17v8H3z"/></svg><span class="viewer-source-name"></span><span class="viewer-source-count"></span>';
+    viewerContext.append(chip);
+  }
+  const first = folders[0];
+  chip.querySelector('.viewer-source-name').textContent = first?.name || 'Source folder';
+  chip.querySelector('.viewer-source-count').textContent = folders.length > 1 ? `+${folders.length - 1}` : '';
+  chip.title = folders.length > 1 ? `Browse ${folders.length} source folders` : first ? `Browse folder: ${first.label}` : 'Browse source folder';
   chip.setAttribute('aria-label', chip.title);
-  viewerContext.append(chip);
 }
 
 const infoIcons = {
@@ -263,21 +270,25 @@ async function clientLocations(hash) {
   }
 }
 
-async function summaryFor(hash, force = false) {
-  if (!force && summaryCache.has(hash)) return summaryCache.get(hash);
-  const promise = Promise.all([
+function lookupSummary(hash) {
+  if (summaryCache.has(hash)) return summaryCache.get(hash);
+  const locations = clientLocations(hash);
+  const summary = Promise.all([
     fetch(`/api/provenance/${hash}`, { cache: 'no-store' }).then(async response => response.ok ? await response.json() : null).catch(() => null),
-    clientLocations(hash)
+    locations
   ]).then(([data, local]) => ({
     data: data || {
       sources: [], backups: [], serverStored: false
     },
     local
   }));
-  summaryCache.set(hash, promise);
+  const lookup = { locations, summary };
+  summaryCache.set(hash, lookup);
   trimCache();
-  return promise;
+  return lookup;
 }
+
+const summaryFor = hash => lookupSummary(hash).summary;
 
 async function foldersFor(hash) {
   const { data, local } = await summaryFor(hash);
@@ -297,9 +308,18 @@ async function load(render = Boolean(panel && !panel.hidden)) {
   const hash = currentHash();
   const mine = ++generation;
   if (!hash) return;
+  folders = sourceFolders(hash);
+  renderHeaderContext(true);
   if (render && panel) panel.innerHTML = `${panelHeader(viewerFilename() || 'File details')}<p class="viewer-info-loading">Loading…</p>`;
   try {
-    const { data, local } = await summaryFor(hash);
+    const lookup = lookupSummary(hash);
+    // Local and browser sources need not wait for Cloud provenance.
+    lookup.locations.then(local => {
+      if (mine !== generation || hash !== currentHash()) return;
+      folders = sourceFolders(hash, null, local);
+      renderHeaderContext(true);
+    });
+    const { data, local } = await lookup.summary;
     if (mine !== generation || hash !== currentHash()) return;
     folders = sourceFolders(hash, data, local);
     renderHeaderContext();
@@ -358,9 +378,17 @@ document.querySelector('#viewer-backup')?.addEventListener('click', event => {
   if (event.target.closest('.viewer-backup-link')) open({ copies:true });
 });
 
-viewerContext?.addEventListener('click', event => {
+viewerContext?.addEventListener('click', async event => {
   const button = event.target.closest('button');
-  if (button) chooseFolder(button, folders, currentHash());
+  const hash = currentHash();
+  if (!button || !hash || button.hasAttribute('aria-busy')) return;
+  button.setAttribute('aria-busy', 'true');
+  try {
+    const choices = await foldersFor(hash);
+    if (button.isConnected && !viewer.hidden && currentHash() === hash) chooseFolder(button, choices, hash);
+  } finally {
+    button.removeAttribute('aria-busy');
+  }
 });
 
 panel?.addEventListener('error', event => {

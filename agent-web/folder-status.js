@@ -14,11 +14,62 @@ export function browserFolderProgress({ state, phase, scanned, transferred, tota
   return { label:'Indexing', detail:scanned == null ? '' : `${scanned.toLocaleString()} found` };
 }
 
+export function folderScanDetail(progress, duration) {
+  const found = Number(progress.scanned) || 0;
+  const examined = Number(progress.examined) || 0;
+  const age = (Date.now() - progress.updatedAt) / 1000;
+  return [found ? `${found.toLocaleString()} files found` : 'Looking for files',
+    examined > found ? `${examined.toLocaleString()} entries checked` : '',
+    age >= 8 ? `No scan progress for ${duration(age)}` : '',
+    progress.backupBlock || (progress.backupBlock === '' ? 'Cloud uploads start after indexing' : '')].filter(Boolean).join(' · ');
+}
+
+export function folderUploadProgress(progress, bytes, duration) {
+  const upload = progress?.upload;
+  if (!upload) return null;
+  const { active, doneBytes, totalBytes, speedBps, etaSeconds, lastByteAt, confirming } = upload;
+  const age = lastByteAt ? (Date.now() - lastByteAt) / 1000 : 0;
+  const fraction = totalBytes > 0 ? Math.min(1, doneBytes / totalBytes) : null;
+  const label = confirming ? 'Waiting for Cloud confirmation' : active ? 'Uploading to Cloud' : 'Cloud upload so far';
+  const amount = fraction == null ? `${bytes(doneBytes)} sent` : `${bytes(doneBytes)} / ${bytes(totalBytes)}`;
+  const timing = active && age >= 8 ? (confirming ? `Waiting ${duration(age)}` : `No bytes sent for ${duration(age)}`)
+    : active && !confirming && speedBps > 0 ? `${bytes(speedBps)}/s${etaSeconds > 0 ? ` · ~${duration(etaSeconds)} left` : ''}` : '';
+  return { label, amount, timing, fraction, detail:[amount, timing].filter(Boolean).join(' · ') };
+}
+
+export function folderThumbnailProgress(folder) {
+  const active = Number(folder.previewQueueActive) || 0;
+  const queued = Number(folder.previewQueueBackground) || 0;
+  if (!folder.previewWarming && !active && !queued) return null;
+
+  const offline = folder.available === false || folder.previewPhase === 'unavailable';
+  const retrying = folder.previewPhase === 'waiting';
+  const status = offline || retrying ? 'blocked' : folder.previewWaiting || folder.previewDriveBlocked ? 'queued' : 'running';
+  const checking = ['checking', 'discovering'].includes(folder.previewPhase) && !active && !queued;
+  const label = offline ? 'Drive offline' : retrying ? 'Waiting to retry thumbnails'
+    : folder.previewDriveBlocked ? 'Waiting for drive' : folder.previewWaiting ? 'Waiting for idle'
+    : checking ? 'Checking thumbnails' : 'Generating thumbnails';
+  const total = folder.previewTotalKnown ? Number(folder.previewTotal) || 0 : 0;
+  const verified = Number(folder.previewReady ?? folder.previewProcessed) || 0;
+  const ready = total ? Math.min(verified, total) : verified;
+  const generated = Number(folder.previewGenerated) || 0;
+  const failed = Number(folder.previewFailed) || 0;
+  const detail = total ? `${ready.toLocaleString()} / ${total.toLocaleString()}`
+    : ready ? `${ready.toLocaleString()} ready` : generated ? `${generated.toLocaleString()} generated` : '';
+  return { label, detail, failed, total, ready, active, queued, status, waiting:status !== 'running', fraction:total ? ready / total : null };
+}
+
 export function setFolderActivity(row, activity) {
   const bar = row.querySelector('[data-folder-progress]');
-  bar.hidden = !activity || Boolean(activity.waiting);
-  if (!activity) return false;
+  const line = row.querySelector('.source-status-line');
+  bar.hidden = !activity || (activity.waiting === true && activity.fraction == null);
+  line.classList.toggle('source-status-active', Boolean(activity));
+  if (!activity) {
+    line.removeAttribute('title');
+    return false;
+  }
   const { label, detail = '', fraction } = activity;
+  line.title = detail ? `${label} · ${detail}` : label;
   setFolderStatus(row, label, 'working');
   const coverage = row.querySelector('[data-folder-coverage]');
   if (coverage.textContent !== detail) coverage.textContent = detail;

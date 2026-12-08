@@ -1,3 +1,5 @@
+import { defaultFileType } from './search-query.js';
+
 const search = document.querySelector('#search');
 const source = document.querySelector('#source');
 const type = document.querySelector('#typeFilter');
@@ -29,8 +31,10 @@ function targetUrl() {
 
   if (query) url.searchParams.set('q', query); else url.searchParams.delete('q');
   if (origin) url.searchParams.set('origin', origin); else url.searchParams.delete('origin');
-  if (kind) url.searchParams.set('type', kind);
-  else url.searchParams.delete('type');
+  const typeParam = kind || 'all';
+  if (kind !== defaultFileType(url.searchParams.get('view')) || url.searchParams.get('type') === typeParam) {
+    url.searchParams.set('type', typeParam);
+  } else url.searchParams.delete('type');
 
   if (order && order !== 'date-desc') url.searchParams.set('sort', order); else url.searchParams.delete('sort');
   if (whereMode) url.searchParams.set('where', whereMode); else url.searchParams.delete('where');
@@ -105,8 +109,10 @@ function restoreFilters(preserveInitialOwnedSort = false) {
     dispatchIfChanged(search, url.searchParams.get('q') || '', 'input');
     restoreSource(url);
 
-    const wantedType = url.searchParams.get('type') || '';
-    const safeType = type?.querySelector(`option[value="${CSS.escape(wantedType)}"]`) ? wantedType : '';
+    const defaultType = defaultFileType(url.searchParams.get('view'));
+    const typeParam = url.searchParams.get('type');
+    const wantedType = typeParam === 'all' ? '' : typeParam || defaultType;
+    const safeType = type?.querySelector(`option[value="${CSS.escape(wantedType)}"]`) ? wantedType : defaultType;
     dispatchIfChanged(type, safeType);
 
     const wantedSort = url.searchParams.get('sort') || 'date-desc';

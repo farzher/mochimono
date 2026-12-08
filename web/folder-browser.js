@@ -23,7 +23,7 @@ function updateVisibility() {
 export function renderFolderTrail(crumbs = [], indexedOnly = false) {
   crumbActions = crumbs;
   trail.hidden = !crumbs.length;
-  const html = crumbs.length ? `<button type="button" class="folder-home-crumb" aria-label="All files" title="All files"><span class="mini" aria-hidden="true"></span></button>${divider}<div class="folder-trail"><div>${crumbs.map((crumb, index) => {
+  const html = crumbs.length ? `<button type="button" class="folder-home-crumb" aria-label="Library" title="Library"><span class="mini" aria-hidden="true"></span></button>${divider}<div class="folder-trail"><div>${crumbs.map((crumb, index) => {
     const name = escapeHtml(crumb.name);
     const title = escapeHtml(crumb.title || crumb.name);
     const current = index === crumbs.length - 1 ? ' aria-current="location"' : '';

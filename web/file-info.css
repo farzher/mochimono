@@ -33,7 +33,7 @@ html[data-exact-folder]:not([data-exact-folder=""]) #files>.library-skeleton>spa
 html[data-exact-folder]:not([data-exact-folder=""]) #files>.empty{min-height:100%}
 @media(prefers-reduced-motion:no-preference){
   html[data-exact-folder]:not([data-exact-folder=""]) #files>:is(.library-skeleton,.stable-media-plane,.empty){animation:exact-folder-reveal 180ms ease-out}
-  .media-card[data-folder-arrival]{animation:exact-folder-arrival 1.4s ease-out}
+  .file-card[data-folder-arrival]{animation:exact-folder-arrival 1.4s ease-out}
 }
 @keyframes exact-folder-reveal{from{opacity:.35}to{opacity:1}}
 @keyframes exact-folder-arrival{0%,55%{outline-color:var(--accent,#eda09a)}to{outline-color:transparent}}
@@ -57,7 +57,7 @@ html[data-exact-folder]:not([data-exact-folder=""]) #files>.empty{min-height:100
 .grid-source-name{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .grid-source-count{flex:none;color:#d2cad6}
 .grid-source-count:empty{display:none}
-.media-card[data-folder-arrival]{outline:2px solid var(--accent,#eda09a);outline-offset:-2px}
+.file-card[data-folder-arrival]{outline:2px solid var(--accent,#eda09a);outline-offset:-2px}
 
 .viewer-info{
   --info-inset:22px;

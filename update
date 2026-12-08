@@ -1,0 +1,11 @@
+#!/bin/sh
+set -eu
+cd "$(dirname "$0")"
+
+git pull --ff-only
+npm run release:server
+
+sudo systemctl stop mochimono
+sudo cp -a dist/server/. /opt/mochimono/
+sudo chown -R root:root /opt/mochimono
+sudo systemctl start mochimono

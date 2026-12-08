@@ -38,7 +38,16 @@ document.body.append(dialog);
 let items = [], generation = 0, saving = false, cloudConnected = false;
 const list = dialog.querySelector('[data-review-list]');
 const start = dialog.querySelector('[data-review-start]');
+const close = dialog.querySelector('[data-review-close]');
 const error = dialog.querySelector('[data-review-error]');
+
+function notify(text, duration = 3500) {
+  const toast = document.querySelector('#toast');
+  toast.textContent = text;
+  toast.classList.add('show');
+  clearTimeout(toast.timer);
+  toast.timer = setTimeout(() => toast.classList.remove('show'), duration);
+}
 
 function totals() {
   let upload = 0, omitted = 0, backups = 0, unknown = false;
@@ -55,6 +64,7 @@ function totals() {
   const scanning = items.some(item => item.goal !== 'browse' && !item.estimate && !item.error);
   dialog.querySelector('[data-review-total]').textContent = !backups ? 'No automatic backup' : scanning ? 'Estimating upload…' :
     `${unknown ? 'Incomplete estimate · measured' : 'Upload: up to'} ${bytes(upload)} before deduplication.${omitted ? ` ${omitted.toLocaleString()} other files won’t be backed up.` : ''}${cloudConnected ? '' : ' Uploads wait until Cloud is connected.'}`;
+  close.textContent = saving ? 'Continue in background' : 'Cancel';
   start.textContent = saving ? 'Saving…' : backups ? 'Start backup' : 'Add to library';
   start.disabled = saving || !items.length || scanning || items.some(item => item.error && item.goal !== 'browse');
 }
@@ -67,7 +77,11 @@ function renderItem(item) {
   totals();
 }
 export async function reviewFolders(paths, { goal, scope } = {}) {
-  if (saving || !paths.length) return;
+  if (!paths.length) return;
+  if (saving) {
+    notify('Folder changes are still being applied.');
+    return;
+  }
   const mine = ++generation;
   items = [];
   dialog.querySelector('h3').textContent = goal !== undefined ? 'Review backup' : paths.length === 1 ? 'Review folder' : `Review ${paths.length} folders`;
@@ -115,9 +129,11 @@ list.addEventListener('change', event => {
   item.scope = row.querySelector('[data-review-scope]').value;
   totals();
 });
-dialog.querySelectorAll('[data-review-close]').forEach(button => button.onclick = () => { if (!saving) dialog.close(); });
-dialog.addEventListener('cancel', event => { if (saving) event.preventDefault(); });
-dialog.addEventListener('close', () => { generation++; });
+close.onclick = () => dialog.close();
+dialog.addEventListener('close', () => {
+  generation++;
+  if (saving) notify('Applying folder changes in the background.');
+});
 start.onclick = async () => {
   if (saving || start.disabled) return;
   const stopped=items.filter(item=>item.wasProtected&&item.goal==='browse'&&!item.applied);
@@ -125,17 +141,26 @@ start.onclick = async () => {
   const incomplete = items.some(item => item.goal !== 'browse' && (item.estimate?.unreadable || item.estimate?.truncated));
   if (incomplete && !confirm('The scan is incomplete. Upload/storage may exceed the measured amount, and backup may remain incomplete until selected files can be read. Start backup?')) return;
   saving = true;
+  error.textContent = '';
   dialog.querySelectorAll('select').forEach(select => select.disabled = true);
   totals();
+  close.focus();
   try {
-    for (const item of items) { if (!item.applied) { await setFolderGoal(item.path,item.scope,item.goal); item.applied = true; } }
+    for (const item of items) {
+      if (item.applied) continue;
+      await setFolderGoal(item.path,item.scope,item.goal);
+      item.applied = true;
+    }
     document.querySelector('#filesFrame')?.contentWindow?.mochimonoClientBridge?.followLocalIndex?.(items.map(item => item.path));
-    dialog.close();
-    const toast = document.querySelector('#toast');
-    toast.textContent = items.some(item => item.goal !== 'browse') ? 'Backup scheduled' : items.length === 1 ? 'Folder added to library' : 'Folders added to library';
-    toast.classList.add('show');
-    clearTimeout(toast.timer);
-    toast.timer = setTimeout(() => toast.classList.remove('show'), 3500);
-  } catch (failure) { error.textContent = failure.message; }
-  finally { saving = false; dialog.querySelectorAll('select').forEach(select => select.disabled = false); totals(); sourcesChanged(); }
+    if (dialog.open) dialog.close();
+    notify(items.some(item => item.goal !== 'browse') ? 'Backup scheduled' : items.length === 1 ? 'Folder added to library' : 'Folders added to library');
+  } catch (failure) {
+    if (dialog.open) error.textContent = failure.message;
+    else notify(`Couldn’t finish applying folder changes: ${failure.message}`, 8000);
+  } finally {
+    saving = false;
+    dialog.querySelectorAll('select').forEach(select => select.disabled = false);
+    totals();
+    sourcesChanged();
+  }
 };

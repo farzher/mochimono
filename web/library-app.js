@@ -1,4 +1,4 @@
-import { buildSearchText, fileKind as kind, isVisualMedia, matchesDetails, matchesSmart, normalizeText, queryTerms } from './search-query.js';
+import { buildSearchText, defaultFileType, fileKind, isVisualMedia, matchesDetails, matchesSmart, normalizeText, queryTerms } from './search-query.js';
 import { sortRandom } from './random-sort.js';
 import { installRailHover, nameRailEntries, nameRailLabel } from './rail-hover.js';
 import { preferDate } from './local-date.js';
@@ -28,6 +28,15 @@ const PAGE = 160;
 const SCROLL_PAGE = 64;
 const JUMP_WINDOW = PAGE * 3;
 const filenameOrder = new Intl.Collator(undefined, { numeric:true, sensitivity:'base', ignorePunctuation:true });
+// Catalog hashes are lowercase hex, so ties need no locale collation.
+const compareHashes = (a, b) => a.hash < b.hash ? -1 : a.hash > b.hash ? 1 : 0;
+const fileKinds = new WeakMap();
+
+function kind(file) {
+  let value = fileKinds.get(file);
+  if (value === undefined) fileKinds.set(file, value = fileKind(file));
+  return value;
+}
 
 let searchTimer = 0;
 let resettingHome = false;
@@ -49,7 +58,8 @@ let searchIndexDirty = true;
 let locationSearch = new Map();
 let renderOffset = 0;
 let renderEnd = 0;
-let type = '';
+const typeFilter = $('#typeFilter');
+let type = typeFilter.value;
 let importId = '';
 let collectionHashes = null;
 let locationFilter = '';
@@ -118,7 +128,7 @@ function formatBytes(bytes) {
   let value = Number(bytes) || 0;
   let unit = 0;
   while (value >= 1000 && unit < units.length - 1) { value /= 1000; unit++; }
-  return `${value < 10 && unit ? value.toFixed(2) : value.toFixed(unit ? 1 : 0)} ${units[unit]}`;
+  return `${Number(value.toFixed(value < 10 && unit ? 2 : unit ? 1 : 0))} ${units[unit]}`;
 }
 
 function escapeHtml(value) {
@@ -192,8 +202,10 @@ function viewerMedia(file, rapid = false) {
   return `<div class="viewer-file-icon">${preview(file)}</div>`;
 }
 
-function rememberFileDate(file) {
+function rememberFileMetadata(file) {
   fileDates.set(file.hash, { fileDate: file.fileDate || file.createdAt, addedAt: file.addedAt || file.createdAt });
+  // Classify during ingestion, which already yields between catalog batches.
+  kind(file);
   return file;
 }
 
@@ -205,7 +217,7 @@ function normalizeFile(file) {
   const exactImportIds = Array.isArray(file.exactImportIds) ? file.exactImportIds.map(Number).filter(Boolean) : String(file.exactImportIds || '').split(',').map(Number).filter(Boolean);
   const fileDate = new Date(file.fileDate || file.createdAt || 0);
   const addedDate = new Date(file.addedAt || file.createdAt || 0);
-  return rememberFileDate({
+  return rememberFileMetadata({
     ...file,
     size: Number(file.size) || 0,
     width: Number(file.width) || 0,
@@ -223,7 +235,7 @@ function adoptCachedFile(file) {
   if (file?.dateSource === 'filesystem.unknown') return normalizeFile(file);
   if (!file || !Array.isArray(file.importIds) || !Array.isArray(file.exactImportIds) ||
       !Number.isFinite(Number(file.dateMs)) || !Number.isFinite(Number(file.addedMs))) return normalizeFile(file || {});
-  return rememberFileDate(file);
+  return rememberFileMetadata(file);
 }
 
 function rebuildSearchIndex() {
@@ -239,7 +251,8 @@ function ensureSearchIndex() {
 }
 
 function rebuildIndexes() {
-  catalogIndex = new Map(catalog.map((file, index) => [file.hash, index]));
+  catalogIndex = new Map();
+  for (let index = 0; index < catalog.length; index++) catalogIndex.set(catalog[index].hash, index);
   sourceNames = new Map(imports.map(item => [Number(item.id), String(item.sourceName || '')]));
   searchIndexDirty = true;
   if (String($('#search')?.value || '').trim()) rebuildSearchIndex();
@@ -293,7 +306,7 @@ const dayLabel = file => timelineMs(file) ? timelineDate(file).toLocaleDateStrin
 function gridModel() {
   return {
     version:catalogVersion,
-    home:!exactFolderFiles && !sourcePath && !folderImportId && !importId && !type && !locationFilter &&
+    home:!exactFolderFiles && !sourcePath && !folderImportId && !importId && type === defaultFileType('grid') && !locationFilter &&
       !protectionFilter && !collectionHashes && sort === 'date-desc' && !$('#search').value.trim(),
     sort:exactFolderFiles && !['date-desc', 'date-added', 'size-desc', 'name-asc', 'random'].includes(sort) ? 'date-desc' : sort,
     exactFolder:exactFolderFiles ? document.documentElement.dataset.exactFolder : '',
@@ -566,10 +579,10 @@ function renderFiles(preserve = false) {
 
 function sortFiles(items) {
   if (sort === 'random') return sortRandom(items);
-  if (sort === 'name-asc') return items.sort((a, b) => filenameOrder.compare(a.filename, b.filename) || a.hash.localeCompare(b.hash));
-  if (sort === 'date-added') return items.sort((a, b) => timelineMs(b) - timelineMs(a) || a.hash.localeCompare(b.hash));
+  if (sort === 'name-asc') return items.sort((a, b) => filenameOrder.compare(a.filename, b.filename) || compareHashes(a, b));
+  if (sort === 'date-added') return items.sort((a, b) => (b.addedMs || b.dateMs || 0) - (a.addedMs || a.dateMs || 0) || compareHashes(a, b));
   if (sort === 'size-desc') return items.sort((a, b) => b.size - a.size || a.filename.localeCompare(b.filename));
-  return items.sort((a, b) => b.dateMs - a.dateMs || a.hash.localeCompare(b.hash));
+  return items.sort((a, b) => b.dateMs - a.dateMs || compareHashes(a, b));
 }
 
 function applyFilters(reset = true, preserve = false, keepHash = '') {
@@ -605,8 +618,9 @@ function applyFilters(reset = true, preserve = false, keepHash = '') {
     if (folderHashes && !folderHashes.has(file.hash)) return false;
     return !terms.length || terms.every(term => (searchIndex.get(file.hash) || '').includes(term));
   }));
-  filtered = view === 'grid' ? browseFiles.filter(file => isVisualMedia(kind(file))) : browseFiles;
-  filteredIndex = new Map(filtered.map((file, index) => [file.hash, index]));
+  filtered = browseFiles;
+  filteredIndex = new Map();
+  for (let index = 0; index < filtered.length; index++) filteredIndex.set(filtered[index].hash, index);
 
   if (reset) {
     renderOffset = 0;
@@ -783,11 +797,23 @@ function scrubFromPointer(event, final = false) {
 
 async function loadStats() {
   if (CLIENT) return;
-  const stats = await request('/api/stats');
-  const used = stats.storedMediaBytes ?? stats.bytes;
-  const percent = stats.capacityBytes ? Math.min(100, used / stats.capacityBytes * 100) : 0;
-  const capacity = stats.quotaBytes ? `${formatBytes(stats.quotaBytes)} limit` : `${formatBytes(stats.capacityBytes)} total`;
-  $('#stats').innerHTML = `<span>${formatBytes(used)} used <small>· ${capacity} · ${formatBytes(stats.freeBytes)} available</small></span><i><b style="width:${used ? `max(2px, ${percent}%)` : '0'}"></b></i>`;
+  const header = $('#stats');
+  header.hidden = false;
+  if (!header.textContent) header.innerHTML = '<span>Loading storage…</span>';
+  try {
+    const stats = await request('/api/stats', { signal:AbortSignal.timeout(10_000) });
+    const used = stats.storedMediaBytes ?? stats.bytes;
+    const percent = stats.capacityBytes ? Math.min(100, used / stats.capacityBytes * 100) : 0;
+    const capacity = formatBytes(stats.capacityBytes);
+    const count = Number(stats.objects);
+    const usage = stats.quotaBytes ? `${formatBytes(used)} / ${capacity} used` : `${formatBytes(used)} used`;
+    header.title = `${formatBytes(stats.freeBytes)} available · ${capacity} ${stats.quotaBytes ? 'limit' : 'total disk capacity'}`;
+    header.innerHTML = `<span>${count.toLocaleString()} ${count === 1 ? 'file' : 'files'}</span><span>${usage}</span><i aria-hidden="true"><b style="width:${used ? `max(2px, ${percent}%)` : '0'}"></b></i>`;
+  } catch (error) {
+    header.removeAttribute('title');
+    header.innerHTML = '<span>Usage unavailable</span>';
+    console.warn('Could not load server usage.', error);
+  }
 }
 
 const catalogRequest = (path, timeout = 20_000) => request(path, { signal:AbortSignal.timeout(timeout) });
@@ -842,7 +868,7 @@ function syncCatalog(force = false) {
 
 async function refreshCatalog(force) {
   if (!CLIENT && !catalog.length) {
-    const first = await browsePage(`first=1&limit=160${view === 'grid' ? '&media=1' : ''}`);
+    const first = await browsePage('first=1&limit=160');
     if (first.files.length && !catalog.length) {
       installSnapshot({ files:first.files, imports });
       finishBoot();
@@ -913,6 +939,7 @@ async function openFolder(nextImportId = '', nextPath = '') {
 function setView(next) {
   if (view === next) return;
   view = next;
+  if (!new URLSearchParams(location.search).has('type')) typeFilter.value = type = defaultFileType(view);
   lastRailKey = '';
   if (view === 'list') window.mochimonoStableGrid?.release?.();
   $('#mediaSizeControl').hidden = view !== 'grid';
@@ -1181,7 +1208,7 @@ function paintCatalogUpdates() {
     return;
   }
   if (window.mochimonoStableGrid?.count?.() &&
-      (window.mochimonoStableGrid.scrubbing() || window.mochimonoGridInteraction?.rapid?.())) {
+      (window.mochimonoStableGrid.scrubbing() || window.mochimonoGridInteraction?.rapid?.() || window.mochimonoGridInteraction?.active?.())) {
     catalogPaintTimer = setTimeout(paintCatalogUpdates, 120);
     return;
   }
@@ -1430,12 +1457,12 @@ async function boot() {
     login.hidden = true;
     app.hidden = false;
     logout.hidden = false;
+    void loadStats();
 
     if (!catalog.length) filesElement.innerHTML = '<div class="empty" role="status">Loading…</div>';
     await syncCatalog(false);
     if (generation !== bootGeneration) return;
     finishBoot();
-    loadStats().catch(() => {});
     loadDrives().catch(() => {});
   } catch (error) {
     if (error.unauthorized) {
@@ -1444,6 +1471,7 @@ async function boot() {
       login.hidden = false;
       app.hidden = true;
       logout.hidden = true;
+      $('#stats').hidden = true;
       login.querySelector('input[name="username"]').focus();
       return;
     }
@@ -1470,7 +1498,7 @@ $('#source').addEventListener('change', event => {
   importId = event.target.value;
   applyFilters(true);
 });
-$('#typeFilter').addEventListener('change', event => { type = event.target.value; applyFilters(true); });
+typeFilter.addEventListener('change', event => { type = event.target.value; applyFilters(true); });
 $('#protectionFilter')?.addEventListener('change', event => { protectionFilter=event.target.value; applyFilters(true); });
 $('#sort').addEventListener('change', event => { sort = event.target.value; applyFilters(true); });
 $('#mediaSize').addEventListener('input', event => {

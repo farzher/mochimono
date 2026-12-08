@@ -1,9 +1,11 @@
-import { setFolderActivity, setFolderStatus } from './folder-status.js';
+import { folderScanDetail, folderThumbnailProgress, folderUploadProgress, setFolderActivity, setFolderStatus } from './folder-status.js';
 
 const $ = selector => document.querySelector(selector);
 const $$ = selector => [...document.querySelectorAll(selector)];
 
 const activityCard = $('#activityCard');
+const foldersList = $('#folders');
+const storageFilesTotal = $('#storageFilesTotal');
 const backupDialog = $('#backupDialog');
 const restoreDialog = $('#restoreDialog');
 const VERIFY_STALE_MS = 180 * 24 * 60 * 60 * 1000;
@@ -142,7 +144,7 @@ function folderRow(folder) {
       <div class="source-meta"><span class="source-stats" data-folder-stats></span><span class="source-scope">Media</span><button type="button" class="source-ignored" data-edit-ignored aria-haspopup="dialog" title="Edit ignored paths" hidden></button></div>
     </div>
     <div class="source-controls">
-      <div><span class="item-state" data-folder-status>Checking…</span><span class="source-coverage" data-folder-coverage hidden></span><div class="progress-bar" data-folder-progress aria-hidden="true" hidden><i></i></div></div>
+      <div><div class="source-status-line"><span class="item-state" data-folder-status>Checking…</span><span class="source-coverage" data-folder-coverage hidden></span></div><div class="progress-bar" data-folder-progress aria-hidden="true" hidden><i></i></div></div>
       <button type="button" class="action-link source-manage" data-source-settings aria-haspopup="dialog" aria-label="Manage ${esc(name)}">Manage</button>
     </div>
   </article>`;
@@ -246,36 +248,60 @@ function renderSourceStats(row, folder) {
     ? `${count.toLocaleString()} ${count === 1 ? 'file' : 'files'} · ${bytes(folder.bytes)}` : '';
 }
 
+function renderStorageFilesTotal() {
+  let count = 0, size = 0, known = 0;
+  for (const row of foldersList.children) {
+    if (row.hasAttribute('data-browser-folder')) {
+      if (!row.dataset.sourceFiles) continue;
+      count += Number(row.dataset.sourceFiles);
+      size += Number(row.dataset.sourceBytes) || 0;
+    } else {
+      const path = row.dataset.folderPath;
+      if (!path) continue;
+      const stats = folderStatsByPath.get(path.replace(/[\\/]+$/, '').toLowerCase());
+      if (!stats || !(stats.lastIndexed || stats.lastSynced || stats.files)) continue;
+      count += stats.files;
+      size += Number(stats.bytes) || 0;
+    }
+    known++;
+  }
+  storageFilesTotal.hidden = !known;
+  const text = known ? `${count.toLocaleString()} ${count === 1 ? 'file' : 'files'} · ${bytes(size)}` : '';
+  if (storageFilesTotal.textContent !== text) storageFilesTotal.textContent = text;
+}
+
+new MutationObserver(renderStorageFilesTotal).observe(foldersList, { childList:true });
+
 function nativeFolderActivity(stats) {
   if (!stats || stats.available === false) return null;
-  if (stats.waitingForIdle) return { label:'Waiting for idle', waiting:true };
+  if (stats.retryAt) return { label:'Backup retry queued', detail:stats.lastError || `Retry in ${duration((stats.retryAt - Date.now()) / 1000)}`, waiting:true };
+  if (stats.waitingForIdle) return { label:'Waiting for idle', detail:stats.backupBlock, waiting:true };
+  const thumbnails = folderThumbnailProgress(stats);
   const p = stats.progress;
-  if (p) {
+  const smallUpdate = thumbnails && p?.phase === 'Updating' && p.scanned < 50;
+  if (p && !smallUpdate) {
     const phase = p.phase || 'Starting…';
     const label = phase === 'Finding files' || phase === 'Scanning' ? 'Indexing' : phase;
-    if (!p.indeterminate && p.totalBytes > 0 && ['Hashing', 'Uploading'].includes(phase)) {
+    const upload = folderUploadProgress(p, bytes, duration);
+    if (upload && (p.upload.active || phase === 'Uploading to Cloud')) return upload;
+    if (phase === 'Scanning') return { label, detail:folderScanDetail(p, duration) };
+    if (!p.indeterminate && p.totalBytes > 0 && phase === 'Hashing') {
       const done = p.doneBytes || 0;
-      return { label, detail:`${bytes(done)} / ${bytes(p.totalBytes)}`, fraction:done / p.totalBytes };
+      return { label, detail:[`${bytes(done)} / ${bytes(p.totalBytes)}`, stats.backupBlock].filter(Boolean).join(' · '), fraction:done / p.totalBytes };
     }
-    const checked = phase === 'Finalizing index' ? p.checked : phase === 'Hashing content' ? p.hashed : null;
+    const checked = ['Finalizing index', 'Saving backup records'].includes(phase) ? p.checked : phase === 'Hashing content' ? p.hashed : null;
     if (!p.indeterminate && p.total > 0 && checked != null) {
       return { label, detail:`${checked.toLocaleString()} / ${p.total.toLocaleString()} files`, fraction:checked / p.total };
     }
-    const detail = p.scanned != null && ['Indexing', 'Checking files', 'Updating'].includes(label)
+    const detail = p.scanned > 0 && ['Indexing', 'Checking files', 'Updating'].includes(label)
       ? `${p.scanned.toLocaleString()} ${label === 'Indexing' ? 'found' : 'checked'}` : '';
-    return { label, detail };
+    return { label, detail:[detail, stats.backupBlock].filter(Boolean).join(' · ') };
   }
   if (stats.lastError) return null;
-  if (stats.pending) return { label:stats.protected === false ? 'Indexing queued' : 'Queued', waiting:true };
-  if (stats.previewWarming) {
-    if (stats.previewWaiting) return { label:'Waiting to generate previews', waiting:true };
-    if (stats.previewPhase === 'checking' || stats.previewPhase === 'discovering') return { label:'Checking previews' };
-    const total = stats.previewTotalKnown ? stats.previewTotal : 0;
-    const ready = Math.min(stats.previewReady, total);
-    return total > 0
-      ? { label:'Generating previews', detail:`${ready.toLocaleString()} / ${total.toLocaleString()} ready`, fraction:ready / total }
-      : { label:'Generating previews' };
+  if (stats.pending && (!thumbnails || stats.diagnostics?.fullCheckQueued)) {
+    return { label:stats.protected === false ? 'Indexing queued' : 'Backup queued', detail:stats.backupBlock, waiting:true };
   }
+  if (thumbnails) return thumbnails;
   if (stats.hashPending > 0) return { label:stats.hashWaiting ? 'Waiting for idle' : 'Hashing queued', waiting:true };
   return null;
 }
@@ -307,6 +333,7 @@ function renderFolders(folders) {
 }
 
 function renderFolderStatuses(summary) {
+  renderStorageFilesTotal();
   protectionSummary=summary;
   const sources=summary?.sources || [];
   for(const row of $('#folders').querySelectorAll('[data-folder-path]')){
@@ -331,7 +358,13 @@ function renderFolderStatuses(summary) {
       continue;
     }
     if (stats?.lastError) {
-      setFolderStatus(row, 'Scan incomplete', 'warning');
+      setFolderStatus(row, 'Backup incomplete', 'warning');
+      detail.textContent = stats.lastError;
+      detail.hidden = false;
+      continue;
+    }
+    if (!stats?.lastSynced && stats?.backupBlock) {
+      setFolderStatus(row, stats.backupBlock, 'warning');
       continue;
     }
     if (!summary) {
@@ -407,7 +440,10 @@ async function refreshLibrary() {
 function finishedToast(job) {
   if (job.status === 'canceled') return 'Canceled';
   if (job.status !== 'done') return job.error;
-  if (job.type === 'sync') return /^(?:Check|Update) /.test(String(job.label || '')) ? 'Indexed' : 'Synced';
+  if (job.type === 'sync') {
+    if (job.result?.errors) return `${job.result.errors.toLocaleString()} files could not be checked`;
+    return job.result?.localOnly || /^(?:Check|Update|Index) /.test(String(job.label || '')) ? 'Indexed' : 'Synced to Cloud';
+  }
   if (job.type === 'restore') {
     if (job.label !== 'Friend restore from folder') return 'Restored';
     const { restored = 0, missing = 0, catalogError, pathErrors } = job.result || {};

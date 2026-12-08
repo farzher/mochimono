@@ -12,6 +12,8 @@ const join = (path, name) => path ? `${path}/${name}` : name;
 
 let sources = [];
 let frame = 0;
+let refreshTimer = 0;
+let refreshPending = false;
 let pending = null;
 let failed = null;
 
@@ -27,26 +29,40 @@ function writeFolder(mode) {
 }
 
 function rootCards(files) {
-  const local = new Map(sources.map(source => [pathKey(source.root), source]));
+  const local = new Map(sources.map(source => [pathKey(source.root), { source, name:nameOf(source.root) }]));
+  const rootsByPath = new Map();
   const imports = library().sources();
   const origins = new Map(imports.map(source => [Number(source.id), source.sourceName]));
   const folders = new Map();
   const recorded = new Map();
   const covered = new Set();
+
+  function addLocal(path, file) {
+    let root = rootsByPath.get(path);
+    if (root === undefined) {
+      root = local.get(pathKey(path)) || null;
+      rootsByPath.set(path, root);
+    }
+    if (!root) return false;
+    collectFolder(folders, root.source, root.name, file);
+    return true;
+  }
+
   for (const file of files) {
-    for (const path of [file.rootPath, ...(file.localRoots || [])]) {
-      const source = local.get(pathKey(path));
-      if (!source) continue;
-      covered.add(file.hash);
-      collectFolder(folders, source.root, nameOf(source.root), file);
+    if (local.size) {
+      let found = addLocal(file.rootPath, file);
+      for (const path of file.localRoots || []) {
+        if (path !== file.rootPath && addLocal(path, file)) found = true;
+      }
+      if (found && origins.size) covered.add(file.hash);
     }
     for (const id of file.importIds) {
       const name = origins.get(id);
       if (name) collectFolder(recorded, name, name, file);
     }
   }
-  const entries = [...folders].map(([root, folder]) => {
-    const source = local.get(pathKey(root));
+  const entries = [...folders].map(([source, folder]) => {
+    const root = source.root;
     return { ...folder, key:`root:${root}`, title:root,
       ignore:CLIENT ? () => source : null,
       open:() => {
@@ -57,7 +73,15 @@ function rootCards(files) {
     };
   });
   for (const [name, folder] of recorded) {
-    if ([...folder.hashes].every(hash => covered.has(hash))) continue;
+    let allCovered = folder.hashes.size <= covered.size;
+    if (allCovered) {
+      for (const hash of folder.hashes) {
+        if (covered.has(hash)) continue;
+        allCovered = false;
+        break;
+      }
+    }
+    if (allCovered) continue;
     const matches = imports.filter(source => source.sourceName === name);
     const id = String(matches[0].id);
     entries.push({ ...folder, name:`${name} · Recorded`, key:`recorded:${name}`,
@@ -70,7 +94,9 @@ function rootCards(files) {
 
 function refresh() {
   cancelAnimationFrame(frame);
-  frame = 0;
+  clearTimeout(refreshTimer);
+  frame = refreshTimer = 0;
+  refreshPending = false;
   if (!library() || exactView()) return;
   const local = scope()?.current() ? scope() : null;
   const { importId, sourceName, path } = library().folderState();
@@ -104,8 +130,27 @@ function refresh() {
 }
 
 function scheduleRefresh() {
-  if (!frame) frame = requestAnimationFrame(refresh);
+  refreshPending = true;
+  // Folder navigation moves focus on the next frame. Only the full-library
+  // root summary needs to run outside that frame and wait for scrolling.
+  if (pending || failed || scope()?.current() || library()?.folderState().importId) {
+    clearTimeout(refreshTimer);
+    refreshTimer = 0;
+    if (!frame) frame = requestAnimationFrame(refresh);
+    return;
+  }
+  cancelAnimationFrame(frame);
+  frame = 0;
+  if (refreshTimer) return;
+  refreshTimer = setTimeout(() => {
+    refreshTimer = 0;
+    if (!window.mochimonoGridInteraction?.active?.()) refresh();
+  }, 0);
 }
+
+window.addEventListener('mochimono:grid-interaction-end', () => {
+  if (refreshPending) scheduleRefresh();
+});
 
 async function openFolder(importId, path = '', mode = 'push') {
   const request = pending = { importId, path, mode };

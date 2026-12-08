@@ -100,8 +100,8 @@ body .files-pane, body.client-library-active .files-pane, body.client-library-ac
 /* Library: search and view controls are available, never competing with media. */
 body .shell { width: var(--chrome-width); padding: 24px 0 64px; }
 body .topbar { min-height: 48px; margin-bottom: 24px; padding-bottom: 0; border: 0; }
-body .storage-head { width: 150px; color: var(--muted); }
-body .storage-head span { font-size: 11px; font-weight: 500; }
+body .storage-head { color: var(--text); }
+body .storage-head span { font-size: 12px; font-weight: 500; }
 body .storage-head i { height: 2px; background: var(--surface3); }
 body .storage-head b { background: var(--accent); }
 body :is(.commandbar, .library-meta, .browse-folders, #files.list) { width: 100%; margin-inline: auto; }

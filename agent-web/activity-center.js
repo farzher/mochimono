@@ -1,5 +1,5 @@
 import './navigation-ux.js';
-import { browserFolderProgress } from './folder-status.js';
+import { browserFolderProgress, folderScanDetail, folderThumbnailProgress, folderUploadProgress } from './folder-status.js';
 import { showThumbnailFailures } from './thumbnail-failures.js';
 
 const host = document.querySelector('.client-head-actions');
@@ -17,7 +17,8 @@ if (host) {
   let work = {jobs:[]};
   let workPending = null;
   let workTimer = 0;
-  let lastSnapshot = null;
+  let lastSnapshot = {state:null,stats:null};
+  let dialogTimer = 0;
   let lastRefreshAt = 0;
   let interactionUntil = 0;
   let recentOpen = sessionStorage.getItem(RECENT_OPEN_KEY) === '1';
@@ -44,6 +45,7 @@ if (host) {
     .activity-row{display:grid;grid-template-columns:42px minmax(0,1fr) auto;gap:12px;align-items:center;min-width:0;padding:12px 13px;border:0;border-radius:14px;background:#141214;box-shadow:inset 0 0 0 1px #272327}.activity-row.running{background:#181315;box-shadow:inset 3px 0 0 #d98f89,inset 0 0 0 1px #30272a}.activity-row.error{box-shadow:inset 3px 0 0 #bc6e76,inset 0 0 0 1px #38272b}.activity-task-icon{width:40px;height:40px;display:grid;place-items:center;border-radius:11px;background:#211e22;color:#b8afab}.activity-row.running .activity-task-icon{background:#2a2023;color:#e3aaa5}.activity-task-icon svg{width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}.activity-row-main{min-width:0}.activity-row-head{min-width:0}.activity-row-head strong{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#e9e0dc;font-size:14.5px;font-weight:790;letter-spacing:-.012em}.activity-detail{margin-top:3px;white-space:normal;line-height:1.5;color:#958c88;font-size:11.5px;font-weight:560;font-variant-numeric:tabular-nums}.activity-progress{height:7px;margin-top:10px;overflow:hidden;border-radius:99px;background:#2a262a}.activity-progress i{display:block;height:100%;min-width:3px;border-radius:inherit;background:#df938d;transition:width .3s ease}.activity-progress.indeterminate i{width:34%;animation:activity-slide 1.25s ease-in-out infinite}.activity-side{display:flex;align-items:center;gap:7px;color:#8a817e;font-size:11px;font-weight:700;white-space:nowrap}.activity-percent{color:#cfc4c0;font-variant-numeric:tabular-nums}.activity-cancel{width:30px;height:30px;border:0;border-radius:8px;background:#211e22;color:#9c918d;padding:0;font-size:0}.activity-cancel:hover{background:#302b30;color:#f0e7e3}.activity-cancel:after{content:'×';font-size:17px}.activity-empty{padding:14px 2px;color:#827a77;font-size:12px}
     .activity-recent{margin-top:20px;padding-top:4px;border-top:1px solid #292529}.activity-recent .activity-list,.activity-recent .activity-empty{display:none}.activity-recent.open .activity-list,.activity-recent.open .activity-empty{display:grid}.activity-recent .activity-section-head{width:100%;margin:0;padding:8px 2px 2px;border:0;background:none;color:var(--muted);text-align:left;cursor:pointer}.activity-recent .activity-section-head:hover{color:#eee5e1}.activity-recent .activity-section-head:after{content:'›';margin-left:auto;font-size:19px;color:#8f8582;transform:rotate(90deg);transition:transform .15s}.activity-recent.open .activity-section-head:after{transform:rotate(-90deg)}.activity-recent.open .activity-list,.activity-recent.open .activity-empty{margin-top:8px}.activity-recent .activity-row{grid-template-columns:34px minmax(0,1fr) auto;padding:9px 11px;border-radius:11px;background:#111012}.activity-recent .activity-task-icon{width:32px;height:32px;border-radius:9px}.activity-recent .activity-task-icon svg{width:18px;height:18px}.activity-recent .activity-row-head strong{font-size:13px}.activity-recent .activity-detail,.activity-recent .activity-progress{display:none}
     .activity-current{margin-top:6px;color:#736a69;font-size:10px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.activity-detail{font-variant-numeric:tabular-nums}.activity-row.running .activity-row-main{min-height:54px}.activity-overview.working strong{font-size:20px}
+    .activity-transfer{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:3px 12px;margin-top:8px;padding:7px 9px;border-radius:8px;background:var(--surface2);color:var(--muted);font-size:11px;font-variant-numeric:tabular-nums}.activity-transfer strong{grid-column:1/-1;color:var(--text);font-size:11px}.activity-transfer span:last-child{text-align:right}.activity-recent .activity-row.error .activity-detail{display:block}
     @keyframes activity-pulse{0%,100%{transform:scale(.72);opacity:.55}50%{transform:scale(1.2);opacity:1}}@keyframes activity-spin{to{transform:rotate(360deg)}}@keyframes activity-slide{0%{transform:translateX(-115%)}50%{transform:translateX(105%)}100%{transform:translateX(315%)}}
     @media(max-width:700px){.activity-button{padding:0 7px}.activity-button .activity-label{display:none}.activity-count{font-size:0}.activity-count:after{content:attr(data-compact);font-size:11px}.activity-body{padding:14px}.activity-setting{align-items:stretch;flex-direction:column}.activity-mode-buttons{display:grid;grid-template-columns:repeat(3,1fr)}.activity-mode-buttons button{min-width:0}.activity-row{grid-template-columns:38px minmax(0,1fr) auto;padding:11px}.activity-task-icon{width:36px;height:36px}}
     @media(prefers-reduced-motion:reduce){.activity-gauge,.activity-progress i,.activity-orb i{animation:none!important;transition:none!important}}
@@ -101,8 +103,8 @@ if (host) {
     if(/^Friend /.test(label))return {kind:'Friend Drive',title:label.replace(/^Friend (update|verify|restore) /,(_,verb)=>`${verb[0].toUpperCase()+verb.slice(1)} · `)};
     if(job?.type==='hash')return {kind:'Hash',title:label.replace(/^Hash /,'')};
     if(job?.type==='sync'){
-      const index=/^(Check|Update) /.test(label);
-      return {kind:index?'Index':'Sync',title:label.replace(/^(Sync|Check|Update) /,'')};
+      const index=/^(Check|Update|Index) /.test(label)||job.result?.localOnly||Boolean(job.progress?.backupBlock);
+      return {kind:index?'Index':'Sync',title:label.replace(/^(Sync|Check|Update|Index) /,'')};
     }
     if(job?.type==='protection')return {kind:'Backup',title:/^Automatic protection$/i.test(label)?'Protect files':label.replace(/^Update /,'')};
     if(job?.type==='backup')return {kind:'Backup',title:label.replace(/^Update /,'')};
@@ -118,6 +120,7 @@ if (host) {
     if(!title)return kind;
     if(kind==='Thumbnail')return title==='Library'?'Thumbnails':`Thumbnails · ${title}`;
     if(kind==='Index')return `${item.status==='running'?'Indexing':item.status==='done'?'Indexed':'Index'} · ${title}`;
+    if(kind==='Sync')return `Cloud backup · ${title}`;
     if(kind==='Friend Drive')return title;
     if(kind==='Work')return title;
     return new RegExp(`^${kind}\\b`,'i').test(title)?title:`${kind} ${title}`;
@@ -145,6 +148,9 @@ if (host) {
 
   function progress(job){
     const p=job?.progress||{};
+    const upload=folderUploadProgress(p,bytes,duration);
+    if(p.phase==='Uploading to Cloud'&&upload)return {percent:upload.fraction==null?null:upload.fraction*100,detail:'',indeterminate:upload.fraction==null,upload};
+    if(p.phase==='Scanning'&&p.scanned!=null)return {percent:null,detail:folderScanDetail(p,duration),indeterminate:true};
     const totalBytes=Number(p.totalBytes)||0;
     const doneBytes=Math.min(totalBytes,Number(p.doneBytes)||Number(p.copiedBytes)||0);
     const total=Number(p.total)||0;
@@ -166,7 +172,8 @@ if (host) {
     else if(p.filesPerSecond>0)detail.push(`${Number(p.filesPerSecond).toLocaleString()} files/s`);
     if(p.elapsedSeconds>0)detail.push(duration(p.elapsedSeconds));
     if(p.etaSeconds>0)detail.push(`${duration(p.etaSeconds)} left`);
-    return {percent,detail:detail.join(' · '),current:p.current||'',indeterminate:Boolean(p.indeterminate)||percent==null};
+    if(p.backupBlock)detail.push(p.backupBlock);
+    return {percent,detail:detail.join(' · '),indeterminate:Boolean(p.indeterminate)||percent==null,upload};
   }
 
   function folderItems(state, stats){
@@ -193,8 +200,11 @@ if (host) {
         });
       } else if(!globalHere&&(folder.protected===false
         ? diagnostics.fullCheckQueued||diagnostics.incrementalQueued||diagnostics.pendingChanges
-        : folder.pending)){
-        queued.push({id:`folder:${key}`,source:'folder',kind:folder.protected===false?'Index':'Sync',title:name,path,status:folder.available===false?'blocked':'queued',detail:folder.available===false?'Drive offline':folder.retryAt?'Waiting to retry':folder.waitingForIdle?'Waiting until your PC is idle':'Waiting to start'});
+        : folder.pending || (!folder.lastSynced && (folder.backupBlock || folder.lastError)))){
+        const reason=folder.available===false?'Source unavailable':folder.backupBlock;
+        const retry=folder.retryAt?`Retry in ${duration((folder.retryAt-Date.now())/1000)}`:'';
+        queued.push({id:`folder:${key}`,source:'folder',kind:folder.protected===false?'Index':'Sync',title:name,path,status:reason?'blocked':'queued',
+          detail:[reason,folder.lastError,retry||(!reason&&(folder.waitingForIdle?'Waiting for idle':folder.pending?'Waiting to start':''))].filter(Boolean).join(' · ')});
       }
       if(folder.hashPending>0&&!folder.hashing)queued.push({id:`hash:${key}`,source:'folder',kind:'Hash',title:name,path,phase:folder.hashWaitReason||(folder.available===false?'Drive offline':folder.hashWaiting?'Waiting for idle':'Waiting to start'),remaining:Number(folder.hashPending),status:folder.available===false?'blocked':'queued',detail:`${Number(folder.hashPending).toLocaleString()} files · ${folder.hashWaitReason||(folder.available===false?'Drive offline':folder.hashWaiting?'Waiting until your PC is idle':'Waiting to start')}`});
       if(folder.lastIndexed)recent.push({id:`recent-index:${key}:${folder.lastIndexed}`,source:'folder',kind:'Index',title:name,status:'done',finishedAt:folder.lastIndexed,detail:`${Number(folder.files||0).toLocaleString()} files indexed`});
@@ -205,35 +215,15 @@ if (host) {
   function thumbnailItems(state, stats){
     const active=[],queued=[];
     for(const folder of stats?.folders||[]){
-      if(!folder.previewWarming&&!folder.previewQueueActive&&!folder.previewQueueBackground)continue;
+      const thumbnails=folderThumbnailProgress(folder);
+      if(!thumbnails)continue;
       const name=baseName(folder.path)||folder.path||'Folder';
-      const total=Number(folder.previewTotal)||0;
-      const checking=['checking','discovering'].includes(folder.previewPhase);
-      const activeCount=Number(folder.previewQueueActive)||0;
-      const queuedCount=Number(folder.previewQueueBackground)||0;
-      const generated=Number(folder.previewGenerated)||0;
-      const verified=Number(folder.previewReady??folder.previewProcessed)||0;
-      const waiting=Boolean(folder.previewWaiting);
-      const driveBlocked=Boolean(folder.previewDriveBlocked);
-      // Queue length is a bounded batch, never the size of the folder.
-      const progressTotal=folder.previewTotalKnown?total:0;
-      const done=verified;
-      const unit='ready';
-      const unavailable=folder.previewPhase==='unavailable'||folder.available===false;
-      const blocked=folder.previewPhase==='waiting';
-      const phase=unavailable?'Drive offline':blocked?'Waiting to retry':waiting?'Waiting for idle':driveBlocked?'Waiting for drive':activeCount||queuedCount?'Generating':checking?'Checking thumbnails':'Generating';
-      const status=unavailable||blocked?'blocked':waiting||driveBlocked?'queued':'running';
-      const detail=[phase];
-      if(progressTotal)detail.push(`${Math.min(done,progressTotal).toLocaleString()} / ${progressTotal.toLocaleString()} ${unit}`);
-      else {
-        if(generated)detail.push(`${generated.toLocaleString()} generated`);
-        if(verified)detail.push(`${verified.toLocaleString()} verified`);
-      }
-      if(activeCount)detail.push(`${activeCount} generating`);
-      if(queuedCount)detail.push(`${queuedCount.toLocaleString()} queued`);
-      if(folder.previewFailed)detail.push(`${Number(folder.previewFailed).toLocaleString()} failed`);
-      const indeterminate=!progressTotal;
-      const item={id:`thumbs:${String(folder.path||'').toLowerCase()}`,source:'preview',kind:'Thumbnail',type:'thumbnail',title:name,label:`Thumbnails ${name}`,path:folder.path,status,cancelable:false,detail:detail.join(' · '),percent:indeterminate?null:done/progressTotal*100,phase,progress:{path:folder.path,phase,checked:done,total:progressTotal,unit,indeterminate}};
+      const {label:phase,status,ready,total,fraction}=thumbnails;
+      const detail=[phase,total?`${thumbnails.detail} ready`:thumbnails.detail];
+      if(thumbnails.active)detail.push(`${thumbnails.active} generating`);
+      if(thumbnails.queued)detail.push(`${thumbnails.queued.toLocaleString()} queued`);
+      if(thumbnails.failed)detail.push(`${thumbnails.failed.toLocaleString()} failed`);
+      const item={id:`thumbs:${String(folder.path||'').toLowerCase()}`,source:'preview',kind:'Thumbnail',type:'thumbnail',title:name,label:`Thumbnails ${name}`,path:folder.path,status,cancelable:false,detail:detail.filter(Boolean).join(' · '),percent:fraction==null?null:fraction*100,phase,progress:{path:folder.path,phase,checked:ready,total,unit:'ready',indeterminate:fraction==null}};
       (status==='running'?active:queued).push(item);
     }
 
@@ -286,7 +276,12 @@ if (host) {
   function buildModel(state,stats,work){
     rememberAgent(state?.job);
     const active=[],queued=[],recent=[];
-    if(state?.job?.status==='running')active.push(jobItem(state.job,'agent',true));
+    if(state?.job?.status==='running'){
+      const current=jobItem(state.job,'agent',true);
+      const paused=state.job.background&&state.background?.allowed===false;
+      if(paused)queued.push({...current,status:'blocked',progress:null,detail:'Waiting for idle'});
+      else active.push(current);
+    }
     for(const item of state?.job?.queue||[])queued.push(jobItem(item,'agent-queue'));
     const folders=folderItems(state,stats), thumbs=thumbnailItems(state,stats), browser=browserItems(), squish=squishItems(work);
     active.push(...folders.active,...thumbs.active,...browser.active,...squish.active);
@@ -317,33 +312,34 @@ if (host) {
     body.addEventListener('scroll',markInteraction,{passive:true});
     dialog.querySelector('[data-close]').onclick=()=>dialog.close();
     body.querySelector('[data-missing-previews]').onclick=showThumbnailFailures;
-    dialog.addEventListener('close',()=>{button.classList.remove('active');button.setAttribute('aria-expanded','false');schedule(0);});
+    dialog.addEventListener('close',()=>{clearInterval(dialogTimer);button.classList.remove('active');button.setAttribute('aria-expanded','false');schedule(0);});
     dialog.addEventListener('click',handleAction,true);
     return dialog;
   }
 
   function row(item,recent=false){
-    let percent=item.percent??null, detail=item.detail||'', indeterminate=percent==null;
-    if(item.progress){const p=progress(item);percent=item.percent??p.percent;detail=item.detail||p.detail;indeterminate=p.indeterminate;}
+    let percent=item.percent??null, detail=item.detail||'', indeterminate=percent==null, upload;
+    if(item.progress){const p=progress(item);percent=item.percent??p.percent;detail=item.detail||p.detail;indeterminate=p.indeterminate;upload=p.upload;}
     if(item.phase&&!detail)detail=item.phase;
     const when=item.status==='running'?item.startedAt:item.status==='queued'?item.queuedAt:item.finishedAt;
     const statusClass=item.status==='error'?'error':item.status==='running'?'running':'';
     const cancel=item.cancelable&&!recent?`<button class="activity-cancel" data-cancel="${esc(item.id)}" aria-label="Cancel"></button>`:'';
     const bar=!recent&&(item.status==='running'||!indeterminate)?`<div class="activity-progress ${indeterminate?'indeterminate':''}"><i style="width:${indeterminate?'34%':`${Math.max(1,pct(percent))}%`}"></i></div>`:'';
-    const concise=item.progress?detail:compactDetail(item,detail);
+    const concise=item.error||(item.progress||item.source==='folder'?detail:compactDetail(item,detail));
+    const transfer=!recent&&upload?`<div class="activity-transfer"><strong>${esc(upload.label)}</strong><span>${esc(upload.amount)}</span><span>${esc(upload.timing)}</span></div>`:'';
     const current=item.progress?.current||'';
     const sidePercent=!recent&&!indeterminate?`<span class="activity-percent">${Math.floor(pct(percent))}%</span>`:'';
     const sideTime=recent&&when?`<time>${esc(age(when))}</time>`:'';
     const kind=item.kind||'Work';
-    return `<div class="activity-row ${statusClass}" data-activity-id="${esc(item.id)}"><div class="activity-task-icon" aria-hidden="true">${taskIcon(kind)}</div><div class="activity-row-main"><div class="activity-row-head"><strong>${esc(taskTitle(item))}</strong></div>${concise?`<div class="activity-detail">${esc(concise)}</div>`:''}${current&&!recent?`<div class="activity-current" title="${esc(current)}">${esc(current)}</div>`:''}${bar}</div><div class="activity-side">${sidePercent}${sideTime}${cancel}</div></div>`;
+    return `<div class="activity-row ${statusClass}" data-activity-id="${esc(item.id)}"><div class="activity-task-icon" aria-hidden="true">${taskIcon(kind)}</div><div class="activity-row-main"><div class="activity-row-head"><strong>${esc(taskTitle(item))}</strong></div>${concise?`<div class="activity-detail">${esc(concise)}</div>`:''}${current&&!recent?`<div class="activity-current" title="${esc(current)}">${esc(current)}</div>`:''}${transfer}${bar}</div><div class="activity-side">${sidePercent}${sideTime}${cancel}</div></div>`;
   }
 
   function overview(model){
     const active=model.active.length, queued=model.queued.length;
-    if(active){const primary=model.active[0];return {className:'working',title:primary.progress?.phase||primary.phase||taskTitle(primary),detail:`${active} active${queued?` · ${queued} waiting`:''}`};}
+    if(active){const primary=model.active[0];const phase=primary.progress?.phase||primary.phase;return {className:'working',title:phase==='Scanning'?'Indexing':phase||taskTitle(primary),detail:`${active} active${queued?` · ${queued} waiting`:''}`};}
     if(queued)return {className:'waiting',title:'Waiting',detail:`${queued} queued`};
     if(model.blocked?.length)return {className:'waiting',title:'Paused',detail:`${model.blocked.length} blocked`};
-    return {className:'',title:'Caught up',detail:'Nothing running'};
+    return {className:'',title:'Nothing running',detail:''};
   }
 
   function buttonProgress(model){
@@ -374,10 +370,12 @@ if (host) {
         node.className=next.className;
         node.querySelector('.activity-row-head strong').textContent=next.querySelector('.activity-row-head strong').textContent;
         const main=node.querySelector('.activity-row-main');
-        for(const selector of ['.activity-detail','.activity-current']){
+        let previousChild=main.firstElementChild;
+        for(const selector of ['.activity-detail','.activity-current','.activity-transfer']){
           const before=node.querySelector(selector),after=next.querySelector(selector);
-          if(before&&after){before.textContent=after.textContent;before.title=after.title;}
-          else if(after)main.insertBefore(after,main.querySelector('.activity-progress'));
+          if(before&&after){if(before.innerHTML!==after.innerHTML)before.innerHTML=after.innerHTML;before.title=after.title;}
+          else if(after)previousChild.after(after);
+          if(after)previousChild=before||after;
           else before?.remove();
         }
         const bar=node.querySelector('.activity-progress'),nextBar=next.querySelector('.activity-progress');
@@ -446,7 +444,7 @@ if (host) {
       return;
     }
     const cancel=event.target.closest('[data-cancel]'); if(!cancel)return;
-    const item=[...(lastModel?.active||[]),...(lastModel?.queued||[])].find(entry=>entry.id===cancel.dataset.cancel); if(!item)return;
+    const item=[...(lastModel?.active||[]),...(lastModel?.queued||[]),...(lastModel?.blocked||[])].find(entry=>entry.id===cancel.dataset.cancel); if(!item)return;
     cancel.disabled=true;
     try{
       if(item.source==='squish')await request(`/api/work/${item.rawId}/cancel`,{method:'POST'});
@@ -523,16 +521,17 @@ if (host) {
     lastRefreshAt = Date.now();
     try {
       attachBrowserFolderEvents();
-      const [state, stats] = await Promise.all([request('/api/state?local=1'), request('/api/folder-stats')]);
-      lastSnapshot = { state, stats };
-      renderSnapshot();
-      sendFolderProgress(stats);
+      const signal=AbortSignal.timeout(6000);
+      await Promise.allSettled([
+        request('/api/state?local=1',{signal}).then(state=>{lastSnapshot.state=state;renderSnapshot();},error=>{button.title=error.message;}),
+        request('/api/folder-stats',{signal}).then(stats=>{lastSnapshot.stats=stats;renderSnapshot();sendFolderProgress(stats);},()=>{})
+      ]);
     } catch (error) { button.title = error.message; }
     finally { busy = false; }
   }
 
   function schedule(delay=0){clearTimeout(timer);timer=setTimeout(refresh,Math.max(0,delay));}
-  button.onclick=()=>{const box=ensureDialog();button.classList.add('active');if(!box.open)box.showModal();button.setAttribute('aria-expanded','true');render(lastModel||{state:{background:{mode:'idle'}},active:[],queued:[],recent:savedRecent()});schedule(0);refreshWork();};
+  button.onclick=()=>{const box=ensureDialog();button.classList.add('active');if(!box.open)box.showModal();button.setAttribute('aria-expanded','true');render(lastModel||{state:{background:{mode:'idle'}},active:[],queued:[],recent:savedRecent()});schedule(0);refreshWork();clearInterval(dialogTimer);dialogTimer=setInterval(()=>{if(!document.hidden)renderSnapshot();},2000);};
   document.addEventListener('visibilitychange',()=>{
     if (document.hidden) clearTimeout(workTimer);
     else if (dialog?.open || work.active || work.queued) refreshWork();

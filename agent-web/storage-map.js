@@ -224,5 +224,5 @@ storageMap.addEventListener('click', event => {
   const hash = event.target.closest('[data-copies]')?.dataset.copies;
   if (hash) window.mochimonoNavigationShell.open({file:hash,copies:'1'});
   const protection = event.target.closest('[data-map-filter]')?.dataset.mapFilter;
-  if (protection) window.mochimonoNavigationShell.open({protection});
+  if (protection) window.mochimonoNavigationShell.open({protection,type:'all'});
 });

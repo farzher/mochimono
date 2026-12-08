@@ -8,6 +8,7 @@ const TYPE_ALIASES = new Map([
 ]);
 
 export const isVisualMedia = kind => kind === 'image' || kind === 'video';
+export const defaultFileType = view => view === 'list' ? '' : 'media';
 
 export function extension(name) {
   return String(name || '').toLowerCase().match(/\.([^.]+)$/)?.[1] || '';

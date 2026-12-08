@@ -1,3 +1,5 @@
+import { defaultFileType } from './search-query.js';
+
 const CLIENT = document.documentElement.classList.contains('client-library');
 const search = document.querySelector('#search');
 const filterMenu = document.querySelector('.library-filter-menu');
@@ -18,6 +20,9 @@ function activeCount() {
     if (control.hidden || (control.id === 'source' && (CLIENT || document.documentElement.dataset.exactFolder))) continue;
     if (control.id === 'sort') {
       if (control.value && control.value !== 'date-desc') count++;
+    } else if (control.id === 'typeFilter') {
+      const view = document.querySelector('#views [data-view].active')?.dataset.view;
+      if (control.value !== defaultFileType(view)) count++;
     } else if (control.value) count++;
   }
   return count;
@@ -36,6 +41,7 @@ function sync() {
 for (const control of controls) control.addEventListener('change', sync);
 search?.addEventListener('input', sync);
 window.addEventListener('mochimono:filters-changed', sync);
+window.addEventListener('mochimono:view-changed', sync);
 window.addEventListener('popstate', sync);
 
 function closePopovers() {

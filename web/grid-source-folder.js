@@ -7,7 +7,7 @@ shortcut.className = 'grid-source-shortcut';
 shortcut.innerHTML = '<svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 6h5l1.5-2h3l1.5 2h3v9H3z"/></svg><span class="grid-source-name"></span><span class="grid-source-count" aria-hidden="true"></span>';
 const label = shortcut.querySelector('.grid-source-name');
 const count = shortcut.querySelector('.grid-source-count');
-const tile = '.stable-grid-row > .media-card[data-hash]';
+const tile = '.stable-grid-row > .file-card[data-hash]';
 let active;
 
 function clear() {

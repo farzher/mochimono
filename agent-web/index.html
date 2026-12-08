@@ -25,7 +25,11 @@
   </main>
 
   <main id="storagePane" class="dashboard" hidden>
-    <section class="dashboard-section storage-folders-section" aria-label="Folders">
+    <section class="dashboard-section storage-folders-section" aria-labelledby="storageSourcesTitle">
+      <div class="storage-section-heading storage-folders-heading">
+        <h3 id="storageSourcesTitle">Sources</h3>
+        <span id="storageFilesTotal" title="Indexed files across source folders, before deduplication" hidden></span>
+      </div>
       <div id="folders" class="item-list">
         <p class="muted">Loading folders…</p>
         <button type="button" id="showFolderAdd" class="source-add-card">
