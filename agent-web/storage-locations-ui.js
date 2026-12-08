@@ -201,8 +201,8 @@ if (storagePane && sourceSection && backupSection) {
     const kind = { cloud:'Cloud storage', backup:'Backup drive', friend:'Friend drive', local:'Local cache' }[location.type];
     const caption = [protection?.place, location.online ? secondary(location) : location.path || location.server || location.peerName].filter(Boolean).join(' · ') || kind;
     const keyNeeded = location.target?.keySaved === false || (protection?.encrypted && protection.recoveryReady !== true);
-    const warnings = [location.statsUnavailable && 'Usage unavailable', keyNeeded && 'Save recovery key', protection?.reliability === 'low' && 'Does not count toward goals'].filter(Boolean);
-    const hasSpace = location.online && (u.free > 0 || Number(location.capacityBytes) > 0);
+    const warnings = [location.statsStale ? 'Last known usage' : location.statsUnavailable && 'Usage unavailable', keyNeeded && 'Save recovery key', protection?.reliability === 'low' && 'Does not count toward goals'].filter(Boolean);
+    const hasSpace = (location.online || location.statsStale) && (u.free > 0 || Number(location.capacityBytes) > 0);
     const showUsage = hasSpace || u.used > 0;
     const cloudLimit = location.type === 'cloud' && location.quotaBytes ? bytes(location.quotaBytes) : '';
     const free = bytes(u.free);
@@ -211,9 +211,13 @@ if (storagePane && sourceSection && backupSection) {
       ${cardHeading(location.type, title(location), caption)}
       ${showUsage ? `<span class="managed-storage-usage"><span><strong>${bytes(u.used)} used${cloudLimit ? ` · ${cloudLimit} limit` : ''}</strong>${hasSpace && free !== cloudLimit ? `<span>${free} ${location.type === 'cloud' ? 'available' : 'free'}</span>` : ''}</span>
         ${hasSpace ? `<span class="managed-storage-meter" aria-hidden="true"><i style="width:${u.percent}%"></i></span>` : ''}</span>` : ''}
-      ${location.type === 'cloud' ? `<span class="managed-storage-usage" data-cloud-transfer hidden>
-        <span><strong>Upload</strong><span data-transfer-detail></span></span>
-        <span class="managed-storage-meter" data-transfer-meter aria-hidden="true" hidden><i></i></span>
+      ${location.type === 'cloud' ? `<span class="managed-upload" data-cloud-transfer hidden>
+        <span class="managed-upload-head">
+          <strong><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 13V3m-4 4 4-4 4 4"/></svg>Uploading</strong>
+          <span class="managed-upload-detail" data-transfer-detail></span>
+        </span>
+        <span class="managed-upload-track" data-transfer-meter aria-hidden="true"><i></i></span>
+        <span class="managed-upload-note" data-transfer-note></span>
       </span>` : ''}
       <span class="managed-storage-footer"><span class="managed-storage-status"><span class="${location.online ? 'online' : 'offline'}">${status}</span>${warnings.map(warning => `<span class="warning">${warning}</span>`).join('')}</span><span class="storage-chevron" aria-hidden="true">›</span></span>
     </button>`;
@@ -223,14 +227,17 @@ if (storagePane && sourceSection && backupSection) {
     if (!node) return;
     const progress = transferJob?.status === 'running' ? transferJob.progress : null;
     const transfer = folderUploadProgress(progress, bytes, duration);
-    node.hidden = !transfer;
-    if (!transfer) return;
-    const detail = node.querySelector('[data-transfer-detail]');
-    const text = [transfer.amount, transfer.timing].filter(Boolean).join(' · ');
-    if (detail.textContent !== text) detail.textContent = text;
+    node.hidden = !transfer || (!progress.upload.active && !transfer.moving);
+    if (node.hidden) return;
+    for (const [field, text] of [['detail', [transfer.amount, transfer.rate].filter(Boolean).join(' · ')], ['note', transfer.warning]]) {
+      const element = node.querySelector(`[data-transfer-${field}]`);
+      if (element.textContent !== text) element.textContent = text;
+    }
+    node.toggleAttribute('data-moving', transfer.moving);
+    node.toggleAttribute('data-indeterminate', transfer.fraction == null);
     const meter = node.querySelector('[data-transfer-meter]');
-    meter.hidden = transfer.fraction == null;
-    if (!meter.hidden) meter.firstElementChild.style.width = `${transfer.fraction * 100}%`;
+    if (transfer.fraction != null) meter.style.setProperty('--transfer-progress', `${transfer.fraction * 100}%`);
+    else meter.style.removeProperty('--transfer-progress');
   }
   function render() {
     const cards = locations.map(card).join('');
@@ -546,9 +553,10 @@ if (storagePane && sourceSection && backupSection) {
   }
 
   function cloudLocation(state) {
-    const stats = state?.server?.online ? state.server.stats : null;
-    const location = { id:'cloud', type:'cloud', name:'Cloud', online:Boolean(state?.server?.online),
-      statsUnavailable:state?.server?.statsUnavailable, server:state?.settings?.server || localSettings?.server || '' };
+    const stats = state?.server?.stats;
+    const location = { id:'cloud', type:'cloud', name:'Cloud', online:Boolean(!cloudStatusFailed && state?.server?.online),
+      statsStale:Boolean(stats && (cloudStatusFailed || state.server.statsStale)),
+      statsUnavailable:!cloudStatusFailed && state?.server?.statsUnavailable, server:state?.settings?.server || localSettings?.server || '' };
     return stats ? { ...location, capacityBytes:Number(stats.capacityBytes) || 0, freeBytes:Number(stats.freeBytes) || 0,
       quotaBytes:Number(stats.quotaBytes) || 0, mochimonoBytes:Number(stats.storedMediaBytes ?? stats.bytes) || 0 } : location;
   }
@@ -609,7 +617,7 @@ if (storagePane && sourceSection && backupSection) {
       await Promise.allSettled([
         update(main('/api/state', options).catch(() => null), state => {
           cloudStatusFailed = !state;
-          cloudState = state || (cloudState && { settings:cloudState.settings });
+          if (state) cloudState = state;
         }),
         update(main('/api/backups', options), data => { backups = data.backups || []; }),
         update(local('/local/storage-locations', options), data => { rawLocations = data.locations || []; }),
@@ -682,8 +690,12 @@ if (storagePane && sourceSection && backupSection) {
     if (settings) localSettings = settings;
     transferJob = event.detail?.state?.job;
     if (storagePane.hidden) return;
-    if (connectionChanged && !cloudState?.settings) renderLocations();
-    else renderCloudTransfer();
+    if (connectionChanged && (settings.server !== cloudState?.settings?.server || settings.hasToken !== cloudState?.settings?.hasToken)) {
+      cloudState = null;
+      cloudStatusFailed = false;
+      renderLocations();
+      schedule(0);
+    } else renderCloudTransfer();
   });
   new MutationObserver(() => { if (!storagePane.hidden) schedule(0); }).observe(storagePane, { attributes:true, attributeFilter:['hidden'] });
   window.addEventListener('mochimono:friend-storage-changed', () => { if (!storagePane.hidden) schedule(100); });

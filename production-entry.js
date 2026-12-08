@@ -27,14 +27,15 @@ const handleFriendSignaling = process.env.MOCHIMONO_FRIEND_SIGNALING === '1'
 const unsafe = req => !['GET', 'HEAD', 'OPTIONS'].includes(req.method);
 const body = req => readJson(req, 8192);
 const hopHeaders = ['connection','keep-alive','proxy-connection','proxy-authenticate','proxy-authorization','upgrade','trailer','transfer-encoding','te'];
-const watchLatency = new Set(['/api/objects/check', '/api/stats', '/api/catalog', '/api/protection/summary']);
+const watchLatency = new Set(['/api/health', '/api/objects/check', '/api/stats', '/api/sources', '/api/catalog',
+  '/api/protection/summary', '/api/protection/storage-map', '/api/protection/plan']);
 function endToEnd(headers) {
   const copy = { ...headers };
   for (const name of [...hopHeaders, ...String(headers.connection || '').toLowerCase().split(',').map(value => value.trim())]) delete copy[name];
   return copy;
 }
 
-function proxy(req, res, url, worker, confirmedPurge) {
+function proxy(req, res, url, worker, confirmedPurge, timing) {
   const headers = endToEnd(req.headers);
   // Preserve message framing independently of Connection's hop-by-hop list.
   if (req.headers['content-length'] !== undefined) headers['content-length'] = req.headers['content-length'];
@@ -48,6 +49,7 @@ function proxy(req, res, url, worker, confirmedPurge) {
   // The worker is on a local Unix socket. Don't reuse a socket that could
   // expire between requests or replay an upload after a reset.
   const upstream = http.request({ socketPath:worker.socket, agent:false, method:req.method, path:url.pathname + url.search, headers }, response => {
+    if (timing) timing.headersAt = Date.now();
     if (response.statusCode >= 500 && !res.destroyed) logFailure(`worker returned HTTP ${response.statusCode}`);
     const reply = endToEnd(response.headers);
     delete reply['set-cookie'];
@@ -139,17 +141,19 @@ const server = http.createServer({ headersTimeout:15_000, requestTimeout:30 * 60
       const read = req.method === 'GET' || req.method === 'HEAD';
       const events = read && path === '/api/thumbs/events';
       const media = read && /^\/api\/(?:(?:thumbs|objects)\/[a-f0-9]{64}|renditions\/[a-f0-9]{64}\/file)$/.test(path);
-      if (watchLatency.has(path)) {
-        const receivedAt = Date.now();
-        res.once('close', () => {
-          const elapsed = Date.now() - receivedAt;
-          if (elapsed < 5000) return;
-          console.warn(`Library ${req.method} ${path}: ${res.writableFinished ? `HTTP ${res.statusCode}` : 'client disconnected'} after ${elapsed} ms`);
-        });
-      }
+      const timing = watchLatency.has(path) ? { receivedAt:Date.now() } : null;
+      if (timing) res.once('close', () => {
+        const finished = Date.now();
+        const elapsed = finished - timing.receivedAt;
+        if (elapsed < 5000) return;
+        const acquire = (timing.acquiredAt || finished) - timing.receivedAt;
+        const upstream = timing.acquiredAt ? `, upstream headers ${timing.headersAt ? timing.headersAt - timing.acquiredAt + ' ms' : 'not received'}` : '';
+        console.warn(`Library ${req.method} ${path}: ${res.writableFinished ? `HTTP ${res.statusCode}` : 'client disconnected'} after ${elapsed} ms (acquire ${acquire} ms${upstream})`);
+      });
       const worker = await libraries.acquire(() => accounts.assertCurrent(account), { events, media });
+      if (timing) timing.acquiredAt = Date.now();
       if (res.destroyed) { worker.release(); return; }
-      try { proxy(req, res, url, worker, purge); }
+      try { proxy(req, res, url, worker, purge, timing); }
       catch (error) { worker.release(); throw error; }
       return;
     }

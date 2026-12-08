@@ -395,7 +395,7 @@ function snapshotIntents(scope = '', params = []) {
     FROM protection_intents intent
     WHERE NOT EXISTS(SELECT 1 FROM ignored_hashes ignored WHERE ignored.hash=intent.object_hash)
       AND NOT EXISTS(SELECT 1 FROM protection_trash trash WHERE trash.object_hash=intent.object_hash)${scope}
-    ORDER BY device_name,root_path,relative_path
+    ${scope ? '' : 'ORDER BY device_name,root_path,relative_path'}
   `).all(...params);
 }
 
@@ -425,20 +425,26 @@ function protectionSnapshot(simulated = false, readOnly = false, hashes = null, 
     levelsByHash.set(row.hash,row.level);
   }
 
-  const inherited = new Map();
-  for (const row of db.prepare(`SELECT object_hash AS hash,import_id AS importId,original_path AS relativePath FROM sources WHERE 1=1${scope('object_hash')}`).iterate(...params)) {
-    const current=inherited.get(row.hash), level=goals.level(row);
-    if(!current||rank(level)>rank(current))inherited.set(row.hash,level);
-  }
-  for (const row of db.prepare(`SELECT object_hash AS hash,level FROM retained_protection WHERE 1=1${scope('object_hash')}`).iterate(...params)) inherited.set(row.hash,row.level);
-  for(const [hash,level] of inherited)if(!overridden.has(hash))levelsByHash.set(hash,level);
-
   const intentLevelByHash=new Map();
   for(const intent of intents){
     if(!validHash(intent.hash))continue;
     const level=goals.level(intent);
     const current=intentLevelByHash.get(intent.hash);
     if(!current||rank(level)>rank(current))intentLevelByHash.set(intent.hash,level);
+  }
+  // Legacy source paths and retained goals only matter without a current intent or override.
+  const fallback = hashes?.filter(hash => !intentLevelByHash.has(hash) && !overridden.has(hash));
+  if (!fallback || fallback.length) {
+    const filter = fallback ? ' WHERE object_hash IN (SELECT value FROM json_each(?))' : '';
+    const args = fallback ? [JSON.stringify(fallback)] : [];
+    for (const row of db.prepare(`SELECT object_hash AS hash,import_id AS importId,original_path AS relativePath FROM sources${filter}`).iterate(...args)) {
+      if (intentLevelByHash.has(row.hash) || overridden.has(row.hash)) continue;
+      const previous = levelsByHash.get(row.hash), level = goals.level(row);
+      if (!previous || rank(level) > rank(previous)) levelsByHash.set(row.hash, level);
+    }
+    for (const row of db.prepare(`SELECT object_hash AS hash,level FROM retained_protection${filter}`).iterate(...args)) {
+      if (!intentLevelByHash.has(row.hash) && !overridden.has(row.hash)) levelsByHash.set(row.hash, row.level);
+    }
   }
   for(const [hash,level] of intentLevelByHash)if(!overridden.has(hash))levelsByHash.set(hash,level);
 
@@ -539,6 +545,7 @@ function protectionSummary() {
 }
 
 async function buildProtectionSummary() {
+  const started = Date.now();
   await yieldToRequests();
   const primary = primaryLocation();
   const revision = protectionRevision;
@@ -556,25 +563,35 @@ async function buildProtectionSummary() {
   for (const row of db.prepare('SELECT object_hash AS hash,level FROM object_protection').iterate()) {
     if (current.has(row.hash)) levelsByHash.set(row.hash, row.level);
   }
+  const preparedAt = Date.now();
+  const readObjects = db.prepare(`SELECT o.hash,o.size,l.object_hash IS NOT NULL AS remoteOnly
+    FROM objects o LEFT JOIN object_lifecycle l ON l.object_hash=o.hash
+    WHERE o.state='active' AND o.hash > ? ORDER BY o.hash LIMIT 1000`);
   const remote = [];
-  const wanted = [];
-  let unlinkedFiles = 0, unlinkedBytes = 0;
-  for (const row of db.prepare(`SELECT o.hash,o.size,l.object_hash IS NOT NULL AS remoteOnly
-    FROM objects o LEFT JOIN object_lifecycle l ON l.object_hash=o.hash WHERE o.state='active'`).iterate()) {
-    if (current.has(row.hash)) wanted.push(row.hash);
-    else if (row.remoteOnly) { remote.push(row); wanted.push(row.hash); }
-    else { unlinkedFiles++; unlinkedBytes += row.size; }
-  }
   const states = new Map();
-  for (let offset = 0; offset < wanted.length; offset += 1000) {
-    // Yield between pages so a large summary doesn't hold up backup requests.
+  let unlinkedFiles = 0, unlinkedBytes = 0;
+  let after = '';
+  for (;;) {
+    // Bound both the catalog scan and copy evaluation between yields.
     await yieldToRequests();
-    const page = protectionSnapshot(devPreview, true, wanted.slice(offset, offset + 1000), primary, goals);
-    for (const [hash,state] of page.states) {
-      states.set(hash, state.meets);
-      levelsByHash.set(hash, state.level);
+    const objects = readObjects.all(after);
+    const wanted = [];
+    for (const row of objects) {
+      if (current.has(row.hash)) wanted.push(row.hash);
+      else if (row.remoteOnly) { remote.push(row); wanted.push(row.hash); }
+      else { unlinkedFiles++; unlinkedBytes += row.size; }
     }
+    if (wanted.length) {
+      const page = protectionSnapshot(devPreview, true, wanted, primary, goals);
+      for (const [hash,state] of page.states) {
+        states.set(hash, state.meets);
+        levelsByHash.set(hash, state.level);
+      }
+    }
+    if (objects.length < 1000) break;
+    after = objects.at(-1).hash;
   }
+  const evaluatedAt = Date.now();
   const levels=Object.fromEntries(LEVELS.map(level=>[level,{files:0,bytes:0,needsProtection:0,protectedFiles:0}]));
   const imports=new Map();
   const sources=new Map();
@@ -673,7 +690,9 @@ async function buildProtectionSummary() {
     remoteOnlyNeedsProtection,
     levels,imports:[...imports.values()].filter(item=>item.importId||item.files),sources:[...sources.values()].map(source => ({...source,publishing:publishing.has(source.deviceName)})),trash,generatedAt:now()
   };
-  if (revision === protectionRevision) summaryCache = { value:summary, at:Date.now() };
+  const finished = Date.now();
+  if (finished - started >= 5000) console.warn(`Protection summary (${intents.length} intents, ${states.size} evaluated objects): prepare ${preparedAt - started} ms, scan/evaluate ${evaluatedAt - preparedAt} ms, aggregate ${finished - evaluatedAt} ms`);
+  if (revision === protectionRevision) summaryCache = { value:summary, at:finished };
   return summary;
 }
 
@@ -1006,9 +1025,10 @@ export async function handleProtectionServer(req, res, url) {
         }
       }
     }
+    // Drive the join from the request batch, not the entire import.
     const matchingSources = sources && candidates.length ? db.prepare(`
       SELECT CAST(ref.key AS INTEGER) AS item, s.object_hash AS hash
-      FROM json_each(?) ref JOIN sources s ON s.import_id=? AND s.original_path=json_extract(ref.value, '$.path')
+      FROM json_each(?) ref CROSS JOIN sources s ON s.import_id=? AND s.original_path=json_extract(ref.value, '$.path')
       WHERE s.object_hash=json_extract(ref.value, '$.hash') AND s.filename=json_extract(ref.value, '$.filename')
         AND s.mtime IS NULLIF(json_extract(ref.value, '$.mtime'), '')
     `).all(JSON.stringify(sources), importId) : [];

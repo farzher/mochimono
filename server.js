@@ -24,13 +24,18 @@ import { warmStorageIdentity } from './lib/storage-identity.js';
 
 const socketPath = process.env.MOCHIMONO_LIBRARY_SOCKET;
 const handleFriendSignaling = socketPath ? null : (await import('./friend-signaling-server.js')).handleFriendSignaling;
+const quotaStarted = Date.now();
 await initializeQuota(DATA_DIR);
+const quotaElapsed = Date.now() - quotaStarted;
+if (quotaElapsed >= 5000) console.warn(`Library quota initialization: ${quotaElapsed} ms`);
 const PORT = Number(process.env.PORT || 8642);
 const HOST = process.env.HOST || '127.0.0.1';
 const featureRoutes = [handleThumbnails, handleCollections, handleBackupPolicy, handleSourceScopeServer, handleCompressionServer, handleRepresentationPolicyServer, handleMetadata, handleIntegrity];
 let exportingCatalog = false;
 let activeUploads = 0;
 let lastUploadAt = 0;
+const countActiveObjects = db.prepare("SELECT COUNT(*) AS objects, COALESCE(SUM(size), 0) AS bytes FROM objects WHERE state = 'active'");
+let statsTotals, statsTotalsAt = 0, statsDiskPending;
 const upsertObject = db.prepare(`
   INSERT INTO objects(hash, size, mime, state, created_at) VALUES(?, ?, ?, 'active', ?)
   ON CONFLICT(hash) DO UPDATE SET size = excluded.size, mime = excluded.mime, state = 'active'
@@ -125,12 +130,26 @@ async function handleCoreApi(req, res, url) {
   if (req.method === 'GET' && url.pathname === '/api/health') return json(res, 200, { ok: true });
 
   if (req.method === 'GET' && url.pathname === '/api/stats') {
-    const objects = db.prepare("SELECT COUNT(*) AS count, COALESCE(SUM(size), 0) AS bytes FROM objects WHERE state = 'active'").get();
-    const storage = await statfs(DATA_DIR);
+    const started = Date.now();
+    const cached = statsTotals && started - statsTotalsAt < 10_000;
+    if (!cached) {
+      statsTotals = countActiveObjects.get();
+      statsTotalsAt = Date.now();
+    }
+    const totals = statsTotals;
+    const catalogReadAt = Date.now();
+    let storage;
+    try {
+      statsDiskPending ||= statfs(DATA_DIR).finally(() => { statsDiskPending = null; });
+      storage = await statsDiskPending;
+    } finally {
+      const finished = Date.now();
+      if (finished - started >= 5000) console.warn(`Stats: catalog ${catalogReadAt - started} ms${cached ? ' (cached)' : ''}, statfs ${finished - catalogReadAt} ms`);
+    }
+    if (res.destroyed) return;
     const quota = quotaStats();
     return json(res, 200, {
-      objects: Number(objects.count) || 0,
-      bytes: Number(objects.bytes) || 0,
+      ...totals,
       ...quota,
       capacityBytes: quota.quotaBytes ?? Number(storage.blocks) * Number(storage.bsize),
       freeBytes: Math.min(quota.quotaFreeBytes ?? Infinity, Number(storage.bavail) * Number(storage.bsize))

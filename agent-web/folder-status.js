@@ -14,17 +14,16 @@ export function browserFolderProgress({ state, phase, scanned, transferred, tota
   return { label:'Indexing', detail:scanned == null ? '' : scanned.toLocaleString() };
 }
 
-export function folderScanDetail(progress, duration) {
+export function folderScanDetail(progress, duration, observedAt = Date.now()) {
   const found = Number(progress.scanned) || 0;
-  const age = (Date.now() - progress.updatedAt) / 1000;
+  const age = (observedAt - progress.updatedAt) / 1000;
   return [found ? found.toLocaleString() : '',
     age >= 8 ? `No scan progress for ${duration(age)}` : '',
     progress.backupBlock].filter(Boolean).join(' · ');
 }
 
 function waitingForServer(progress) {
-  return ['Checking cloud connection', 'Preparing Cloud backup', 'Checking cloud copies', 'Saving backup records'].includes(progress.phase) &&
-    Date.now() - progress.updatedAt >= 8000;
+  return progress.serverWaitSince && Date.now() - progress.serverWaitSince >= 8000;
 }
 
 export function cloudBatchDetail(progress) {
@@ -53,9 +52,10 @@ export function folderUploadProgress(progress, bytes, duration) {
   const fraction = totalBytes > 0 ? Math.min(1, doneBytes / totalBytes) : null;
   const amount = fraction == null ? bytes(doneBytes) : `${bytes(doneBytes)} / ${bytes(totalBytes)}`;
   const warning = active && age >= 15 ? (confirming ? 'Waiting for server' : `No upload for ${duration(age)}`) : '';
-  const timing = warning || (age < 4 && speedBps > 0
-    ? `${bytes(speedBps)}/s${active && !confirming && fraction != null && etaSeconds >= 10 ? ` · ~${duration(etaSeconds)} left` : ''}` : '');
-  return { amount, timing, fraction };
+  const moving = doneBytes > 0 && age < 4 && !confirming;
+  const rate = moving && speedBps > 0 ? `${bytes(speedBps)}/s` : '';
+  const eta = rate && active && fraction != null && etaSeconds >= 10 ? `~${duration(etaSeconds)} left` : '';
+  return { amount, rate, eta, warning, moving, fraction, timing:warning || [rate, eta].filter(Boolean).join(' · ') };
 }
 
 export function folderThumbnailProgress(folder) {

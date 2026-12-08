@@ -19,7 +19,9 @@ if (host) {
   let workPending = null;
   let workTimer = 0;
   let lastSnapshot = {state:null,stats:null};
-  let dialogTimer = 0;
+  let lastStateAt = 0;
+  let folderStatsAt = 0;
+  let folderStatsPending = false;
   let lastRefreshAt = 0;
   let interactionUntil = 0;
   let recentOpen = sessionStorage.getItem(RECENT_OPEN_KEY) === '1';
@@ -121,7 +123,7 @@ if (host) {
     if(!title)return kind;
     if(kind==='Thumbnail')return title==='Library'?'Thumbnails':`Thumbnails · ${title}`;
     if(kind==='Index')return `${item.status==='running'?'Indexing':item.status==='done'?'Indexed':'Index'} · ${title}`;
-    if(kind==='Sync')return `Cloud backup · ${title}`;
+    if(kind==='Sync')return `${item.status==='running' && item.progress?.phase==='Scanning' ? 'Indexing' : 'Cloud backup'} · ${title}`;
     if(kind==='Friend Drive')return title;
     if(kind==='Work')return title;
     return new RegExp(`^${kind}\\b`,'i').test(title)?title:`${kind} ${title}`;
@@ -153,7 +155,7 @@ if (host) {
     const backup=cloudFolderActivity(p);
     if(backup)return {percent:backup.fraction*100,detail:`${backup.label} · ${backup.detail}`,indeterminate:false,upload};
     const batch=cloudBatchDetail(p);
-    if(p.phase==='Scanning'&&p.scanned!=null)return {percent:null,detail:folderScanDetail(p,duration),indeterminate:true};
+    if(p.phase==='Scanning'&&p.scanned!=null)return {percent:null,detail:folderScanDetail(p,duration,job.source==='agent'?lastStateAt:folderStatsAt),indeterminate:true};
     const totalBytes=Number(p.totalBytes)||0;
     const doneBytes=Math.min(totalBytes,Number(p.doneBytes)||Number(p.copiedBytes)||0);
     const total=Number(p.total)||0;
@@ -316,7 +318,7 @@ if (host) {
     body.addEventListener('scroll',markInteraction,{passive:true});
     dialog.querySelector('[data-close]').onclick=()=>dialog.close();
     body.querySelector('[data-missing-previews]').onclick=showThumbnailFailures;
-    dialog.addEventListener('close',()=>{clearInterval(dialogTimer);button.classList.remove('active');button.setAttribute('aria-expanded','false');schedule(0);});
+    dialog.addEventListener('close',()=>{button.classList.remove('active');button.setAttribute('aria-expanded','false');schedule(0);});
     dialog.addEventListener('click',handleAction,true);
     return dialog;
   }
@@ -499,7 +501,7 @@ if (host) {
   attachBrowserFolderEvents();
 
   function sendFolderProgress(stats) {
-    frame?.contentWindow?.postMessage({ type:'mochimono-folder-progress', folders:stats.folders || [] }, location.origin);
+    frame?.contentWindow?.postMessage({ type:'mochimono-folder-progress', folders:stats?.folders || [] }, location.origin);
   }
 
   function renderSnapshot() {
@@ -525,27 +527,34 @@ if (host) {
     lastRefreshAt = Date.now();
     try {
       attachBrowserFolderEvents();
-      const signal=AbortSignal.timeout(6000);
-      await Promise.allSettled([
-        request('/api/state?local=1',{signal}).then(state=>{lastSnapshot.state=state;renderSnapshot();},error=>{button.title=error.message;}),
-        request('/api/folder-stats',{signal}).then(stats=>{lastSnapshot.stats=stats;renderSnapshot();sendFolderProgress(stats);},()=>{})
-      ]);
+      if (!folderStatsPending && Date.now() - folderStatsAt >= 5000) {
+        folderStatsPending = true;
+        void request('/api/folder-stats', { signal:AbortSignal.timeout(6000) }).then(stats => {
+          folderStatsAt = Date.now();
+          lastSnapshot.stats = stats;
+          renderSnapshot();
+          sendFolderProgress(stats);
+        }).catch(() => {}).finally(() => { folderStatsPending = false; });
+      }
+      lastSnapshot.state = await request('/api/state?local=1', { signal:AbortSignal.timeout(6000) });
+      lastStateAt = Date.now();
+      renderSnapshot();
     } catch (error) { button.title = error.message; }
     finally {
       busy = false;
-      if (!timer && !document.hidden && storagePane && !storagePane.hidden) {
+      if (!timer && !document.hidden && (dialog?.open || (storagePane && !storagePane.hidden))) {
         schedule(lastSnapshot.state?.job?.status === 'running' ? 1500 : 5000);
       }
     }
   }
 
   function schedule(delay=0){clearTimeout(timer);timer=setTimeout(refresh,Math.max(0,delay));}
-  button.onclick=()=>{const box=ensureDialog();button.classList.add('active');if(!box.open)box.showModal();button.setAttribute('aria-expanded','true');render(lastModel||{state:{background:{mode:'idle'}},active:[],queued:[],recent:savedRecent()});schedule(0);refreshWork();clearInterval(dialogTimer);dialogTimer=setInterval(()=>{if(!document.hidden)renderSnapshot();},2000);};
+  button.onclick=()=>{const box=ensureDialog();button.classList.add('active');if(!box.open)box.showModal();button.setAttribute('aria-expanded','true');render(lastModel||{state:{background:{mode:'idle'}},active:[],queued:[],recent:savedRecent()});schedule(0);refreshWork();};
   document.addEventListener('visibilitychange',()=>{
     if (document.hidden) clearTimeout(workTimer);
     else {
       if (dialog?.open || work.active || work.queued) refreshWork();
-      if (storagePane && !storagePane.hidden) schedule(0);
+      if (dialog?.open || (storagePane && !storagePane.hidden)) schedule(0);
     }
   });
   if (storagePane) new MutationObserver(() => {
