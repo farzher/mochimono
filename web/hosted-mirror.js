@@ -13,30 +13,33 @@ export async function readHostedOutline(library, params) {
   if (!db) return null;
   const store = db.transaction('state').objectStore('state');
   const [state, outline] = await Promise.all([idbResult(store.get('mirror')), idbResult(store.get('outline'))]);
-  if (hostedLibrary() === library && state?.ready && outline?.key === stateKey(state) && outline.params === params) {
-    lastConfirmed = Date.now();
-    return outline.rows.map(unpackOutline);
+  if (hostedLibrary() !== library || outline?.params !== params) return null;
+  const current = Boolean(state?.ready && outline.key === stateKey(state));
+  if (current) lastConfirmed = Date.now();
+  if (current || (outline.key === null && Date.now() - outline.savedAt < 86_400_000)) {
+    return { files:outline.rows.map(unpackOutline), current };
   }
   return null;
 }
 
 let savedOutline;
-export async function saveHostedOutline(params, files) {
+export async function saveHostedOutline(params, files, local) {
   const query = new URLSearchParams(params);
   if (query.get('sort') !== 'date-desc' || [...query.keys()].some(key => !['sort', 'type', 'sensitive'].includes(key))) return;
   const library = hostedLibrary();
-  const key = stamp;
+  const key = local ? stamp : null;
   const id = `${key}/${params}`;
-  if (!key || savedOutline === id) return;
+  if (local && (!key || savedOutline === id)) return;
   const db = await hostedDb(library);
-  if (!db || stamp !== key || hostedLibrary() !== library) return;
+  if (!db || (local && stamp !== key) || hostedLibrary() !== library) return;
   const rows = [];
   for (let i = 0; i < files.length; i++) {
-    if (i && i % 4000 === 0) { await idle(); if (stamp !== key || hostedLibrary() !== library) return; }
+    if (i && i % 4000 === 0) { await idle(); if ((local ? stamp !== key : Boolean(stamp)) || hostedLibrary() !== library) return; }
     rows.push(packOutline(files[i]));
   }
+  if (!local && stamp) return;
   const tx = db.transaction('state', 'readwrite');
-  tx.objectStore('state').put({ key, params, rows }, 'outline');
+  tx.objectStore('state').put({ key, params, rows, savedAt:Date.now() }, 'outline');
   await idbDone(tx);
   savedOutline = id;
 }

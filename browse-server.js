@@ -1,6 +1,6 @@
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
-import { createGzip } from 'node:zlib';
+import { constants as zlib, createGzip } from 'node:zlib';
 import { setImmediate as yieldToRequests } from 'node:timers/promises';
 import { db, json } from './lib/server-context.js';
 import { THUMB_VERSION } from './thumbnail-server.js';
@@ -169,25 +169,12 @@ async function browse(req, res, params) {
   // Seek by immutable hash in short slices. In particular, don't repeatedly
   // scan and sort the library for Name or Capture date.
   const candidates = db.prepare(`SELECT hash FROM objects WHERE state='active' AND hash>? ORDER BY hash LIMIT ${OUTLINE_BATCH}`);
-  const paged = params.has('page');
-  const orderKey = params.get('sort') === 'size-desc' ? 'size' : 'created_at';
-  if (paged && !['date-desc', 'size-desc'].includes(params.get('sort'))) throw invalid('Invalid page order');
-  let cursor = null;
-  if (paged && params.has('after')) {
-    const hash = params.get('after'), key = params.get('key');
-    if (!validHash(hash) || !key || key.length > 64 || (orderKey === 'size' && !Number.isSafeInteger(Number(key)))) throw invalid('Invalid page cursor');
-    cursor = { hash, key:orderKey === 'size' ? Number(key) : key };
-  }
-  // Both legs seek in the existing (key DESC, hash ASC) active-object index,
-  // even when thousands of files have exactly the same timestamp or size.
+  const sort = params.get('sort');
+  const orderKey = sort === 'size-desc' ? 'size' : sort === 'date-desc' ? 'created_at' : null;
   const ordered = `SELECT hash, ${orderKey} AS key FROM objects WHERE state='active'`;
-  function pageCandidates() {
-    const rows = cursor ? db.prepare(`${ordered} AND ${orderKey}=? AND hash>? ORDER BY hash LIMIT 96`).all(cursor.key, cursor.hash) : [];
-    if (rows.length < 96) rows.push(...db.prepare(`${ordered} ${cursor ? `AND ${orderKey}<?` : ''} ORDER BY ${orderKey} DESC, hash LIMIT ?`)
-      .all(...(cursor ? [cursor.key] : []), 96 - rows.length));
-    cursor = rows.length === 96 ? rows.at(-1) : null;
-    return rows.map(row => row.hash);
-  }
+  const first = orderKey && db.prepare(`${ordered} ORDER BY ${orderKey} DESC, hash LIMIT ?`);
+  const tied = orderKey && db.prepare(`${ordered} AND ${orderKey}=? AND hash>? ORDER BY hash LIMIT ?`);
+  const older = orderKey && db.prepare(`${ordered} AND ${orderKey}<? ORDER BY ${orderKey} DESC, hash LIMIT ?`);
   const outline = db.prepare(`SELECT o.hash, o.mime, o.size, o.created_at AS createdAt,
     (SELECT json_array(MIN(s.filename), MIN(s.original_path),
       CASE WHEN MIN(COALESCE(ir.root_path,''))=MAX(COALESCE(ir.root_path,'')) THEN MIN(ir.root_path) END,
@@ -211,13 +198,14 @@ async function browse(req, res, params) {
       FROM sources s JOIN imports i ON i.id=s.import_id WHERE s.object_hash=o.hash) AS importIds
     FROM objects o ${metadataJoin} WHERE o.hash=?`) : null;
   async function* batches() {
-    let after = '';
+    let after = '', cursor, firstPaint = Boolean(orderKey);
     while (!res.destroyed) {
-      const hashes = paged ? pageCandidates() : candidates.all(after).map(row => row.hash);
-      if (!hashes.length) {
-        if (paged) yield JSON.stringify({ rows:[], cursor:null });
-        break;
-      }
+      const limit = firstPaint ? 96 : OUTLINE_BATCH;
+      const candidatesInOrder = orderKey ? (cursor ? tied.all(cursor.key, cursor.hash, limit) : first.all(limit)) : candidates.all(after);
+      if (cursor && candidatesInOrder.length < limit) candidatesInOrder.push(...older.all(cursor.key, limit - candidatesInOrder.length));
+      if (!candidatesInOrder.length) break;
+      if (orderKey) cursor = candidatesInOrder.at(-1);
+      const hashes = candidatesInOrder.map(row => row.hash);
       after = hashes.at(-1);
       const matches = [];
       for (const { source, ...row } of outline.all(JSON.stringify(hashes), ...args)) {
@@ -238,23 +226,26 @@ async function browse(req, res, params) {
         const state = states?.get(file.hash);
         if (!protection || matchesProtection(file, state, protection)) rows.push(packOutline(state ? { ...file, ...state } : file));
       }
-      if (paged && (rows.length || !cursor)) {
-        yield JSON.stringify({ rows, cursor });
-        return;
+      if (rows.length) {
+        if (firstPaint) {
+          const positions = new Map(hashes.map((hash, index) => [hash, index]));
+          rows.sort((a, b) => positions.get(a[0]) - positions.get(b[0]));
+        }
+        yield JSON.stringify(rows) + '\n';
+        firstPaint = false;
       }
-      if (rows.length) yield JSON.stringify(rows) + '\n';
-      if (!paged && hashes.length < OUTLINE_BATCH) break;
+      if (hashes.length < limit) break;
       await yieldToRequests();
     }
   }
   const gzip = /(?:^|,)\s*gzip\s*(?:,|$)/i.test(req.headers['accept-encoding'] || '');
   res.writeHead(200, {
-    'content-type':paged ? 'application/json' : 'application/x-ndjson', 'cache-control':'no-store',
+    'content-type':'application/x-ndjson', 'cache-control':'no-store', 'x-accel-buffering':'no',
     'server-timing':`outline_prepare;dur=${Date.now() - started}`,
     ...(gzip ? { 'content-encoding':'gzip' } : {})
   });
   const stream = Readable.from(batches());
-  if (gzip) await pipeline(stream, createGzip({ level:1 }), res);
+  if (gzip) await pipeline(stream, createGzip({ level:1, flush:zlib.Z_SYNC_FLUSH }), res);
   else await pipeline(stream, res);
 }
 

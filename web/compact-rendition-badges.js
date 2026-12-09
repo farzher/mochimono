@@ -1,4 +1,5 @@
 const files = document.querySelector('#files');
+const client = document.documentElement.classList.contains('client-library');
 
 if (files) {
   const style = document.createElement('style');
@@ -23,7 +24,7 @@ if (files) {
 
   function decorate() {
     for (const item of files.querySelectorAll('[data-hash]')) {
-      const exists = known.get(item.dataset.hash) === true;
+      const exists = client ? known.get(item.dataset.hash) === true : Boolean(window.mochimonoLibrary?.file(item.dataset.hash)?.compactHash);
       const status = item.querySelector(':scope > .file-row-status') || item;
       let badge = status.querySelector(':scope > .compact-rendition-badge');
       if (!exists) {
@@ -42,6 +43,7 @@ if (files) {
 
   async function refresh(force = false) {
     if (running || document.hidden) return;
+    if (!client) return decorate();
     const hashes = [...new Set([...files.querySelectorAll('[data-hash]')].map(item => item.dataset.hash).filter(hash => /^[a-f0-9]{64}$/.test(hash)))].slice(0, 2000);
     if (!hashes.length) return;
     const missing = force ? hashes : hashes.filter(hash => !known.has(hash));
@@ -66,6 +68,6 @@ if (files) {
   window.addEventListener('mochimono:work-changed', () => { known.clear(); schedule(true); });
   window.addEventListener('scroll', () => schedule(false), { passive:true });
   document.addEventListener('visibilitychange', () => { if (!document.hidden) schedule(false); });
-  setInterval(() => { if (!document.hidden) schedule(false); }, 5000);
+  if (client) setInterval(() => { if (!document.hidden) schedule(false); }, 5000);
   schedule(false);
 }

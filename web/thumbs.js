@@ -814,7 +814,7 @@ async function checkBatch(hashes, background, localOnly) {
         if (!background) state.previewRequested = true;
         if (!promoted) state.nextCheck = now + EVENT_RECHECK_DELAY;
       }
-      setFailedVisual(hash, false);
+      setFailedVisual(hash, !CLIENT);
     }
     settleHashWaiters(hash);
   }

@@ -160,7 +160,7 @@ function missingThumbnails(res, url) {
   const importMarks = imports.map(() => '?').join(',');
   const extensions = mediaExtensions();
   const declarationSql = `(lower(s.filename) NOT LIKE '%.d.mts' AND lower(s.filename) NOT LIKE '%.d.cts' AND lower(s.filename) NOT LIKE '%.d.ts')`;
-  let objects;
+  let objects, nextAfter = null;
   if (priorityOnly) {
     const priorityCutoff = new Date(Date.now() - PRIORITY_WINDOW_MS).toISOString();
     objects = db.prepare(`
@@ -175,22 +175,24 @@ function missingThumbnails(res, url) {
     `).all(THUMB_VERSION, priorityCutoff, ...imports, limit);
   } else {
     const extensionSql = extensions.map(extension => `lower(s.filename) LIKE '%${extension}'`).join(' OR ');
-    objects = db.prepare(`
+    // Advance over active hashes even when this slice has no missing previews.
+    // LIMIT on the matches alone could scan the entire catalog to return zero.
+    const window = db.prepare("SELECT hash FROM objects WHERE state='active' AND hash>? ORDER BY hash LIMIT 1024").all(after);
+    const end = window.at(-1)?.hash;
+    objects = end ? db.prepare(`
       SELECT o.hash, o.size, o.mime, NULL AS requestedAt
-      FROM sources s
-      CROSS JOIN objects o ON o.hash = s.object_hash
-      LEFT JOIN thumbnails t ON t.object_hash = s.object_hash AND t.version = ?
-      WHERE s.import_id IN (${importMarks}) AND s.object_hash > ? AND o.state = 'active' AND t.object_hash IS NULL
-        AND ${declarationSql}
-        AND (o.mime LIKE 'image/%' OR o.mime LIKE 'video/%' OR ${extensionSql})
-      GROUP BY s.object_hash
-      ORDER BY s.object_hash
-      LIMIT ?
-    `).all(THUMB_VERSION, ...imports, after, limit);
+      FROM objects o
+      LEFT JOIN thumbnails t ON t.object_hash = o.hash AND t.version = ?
+      WHERE o.state = 'active' AND o.hash > ? AND o.hash <= ? AND t.object_hash IS NULL
+        AND EXISTS (SELECT 1 FROM sources s WHERE s.object_hash=o.hash AND s.import_id IN (${importMarks})
+          AND ${declarationSql} AND (o.mime LIKE 'image/%' OR o.mime LIKE 'video/%' OR ${extensionSql}))
+      ORDER BY o.hash LIMIT ?
+    `).all(THUMB_VERSION, after, end, ...imports, limit) : [];
+    nextAfter = objects.length === limit ? objects.at(-1).hash : window.length === 1024 ? end : null;
   }
   json(res, 200, {
     version:THUMB_VERSION, files:hydrateMissing(objects, imports, extensions),
-    nextAfter:!priorityOnly && objects.length === limit ? objects.at(-1).hash : null
+    nextAfter
   });
 }
 
