@@ -1,4 +1,4 @@
-import { viewerSignal } from './library-app.js';
+import { hostedViewerDetails, invalidateHostedViewerDetails, viewerSignal } from './library-app.js';
 
 const CLIENT = document.documentElement.classList.contains('client-library');
 const files = document.querySelector('#files');
@@ -261,6 +261,7 @@ async function openPicker(hashes) {
 }
 
 async function afterTagMutation() {
+  if (!CLIENT) invalidateHostedViewerDetails();
   tagStates.clear();
   allHashesCache = null;
   await refreshTags().catch(console.warn);
@@ -295,7 +296,7 @@ pickerCreate.addEventListener('click', async () => {
 
 async function viewerFileTags(hash, signal) {
   if (!hash) return [];
-  try { return (await json(CLIENT ? `/api/files/${hash}/details` : `/api/tags/file/${hash}`, { signal })).tags || [];
+  try { return (await (CLIENT ? json(`/api/files/${hash}/details`, { signal }) : hostedViewerDetails(hash, signal))).tags || [];
   }
   catch { return []; }
 }

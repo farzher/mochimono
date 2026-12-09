@@ -30,6 +30,9 @@ function publicRendition(row) {
   };
 }
 
+const renditionForHash = hash => db.prepare('SELECT * FROM renditions WHERE original_hash=?').get(hash);
+export const fileRendition = hash => publicRendition(renditionForHash(hash));
+
 async function serve(req, res, row, revision) {
   if (revision && revision !== row.rendition_hash) return json(res, 404, { error:'Squished version changed' });
   const path = objectPath(RENDITION_ROOT, row.rendition_hash);
@@ -63,8 +66,7 @@ async function serve(req, res, row, revision) {
 export async function handleRemoteRenditionServer(req, res, url) {
   const metadata = /^\/api\/representations\/([a-f0-9]{64})\/rendition$/.exec(url.pathname);
   if (metadata && req.method === 'GET') {
-    const row = db.prepare('SELECT * FROM renditions WHERE original_hash=?').get(metadata[1]);
-    return json(res, 200, { rendition:publicRendition(row) });
+    return json(res, 200, { rendition:fileRendition(metadata[1]) });
   }
   if (metadata && req.method === 'DELETE') {
     const row = db.prepare('SELECT rendition_hash FROM renditions WHERE original_hash=?').get(metadata[1]);
@@ -75,7 +77,7 @@ export async function handleRemoteRenditionServer(req, res, url) {
 
   const compact = /^\/api\/representations\/([a-f0-9]{64})\/compact$/.exec(url.pathname);
   if (compact && (req.method === 'GET' || req.method === 'HEAD')) {
-    const row = db.prepare('SELECT * FROM renditions WHERE original_hash=?').get(compact[1]);
+    const row = renditionForHash(compact[1]);
     if (!row) return json(res, 404, { error:'Squished version not found' });
     await serve(req, res, row, url.searchParams.get('v'));
     return true;

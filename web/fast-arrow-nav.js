@@ -28,7 +28,7 @@ const viewerSettleCallbacks = new Set();
 const viewerThumbImages = new Map();
 
 const gridActive = () => Boolean(files?.classList.contains('grid'));
-const viewerHash = () => viewerOpen?.getAttribute('href')?.match(/\/api\/objects\/([a-f0-9]{64})/)?.[1] || '';
+const viewerHash = () => viewerOpen?.dataset.hash || '';
 const viewerRapid = () => performance.now() < viewerRapidUntil;
 
 function editingControl(event) {
@@ -337,7 +337,8 @@ async function runViewerWarm() {
 function activateViewerVideo() {
   const preview = viewerMedia?.querySelector('img[data-video-preview]');
   const hash = viewerHash();
-  if (!preview || !hash || preview.dataset.videoPreview !== hash || !preview.isConnected) return;
+  const src = viewerOpen.getAttribute('href');
+  if (!src || !preview || !hash || preview.dataset.videoPreview !== hash || !preview.isConnected) return;
   if (viewerMedia.querySelector(`video[data-viewer-video-load="${CSS.escape(hash)}"]`)) return;
 
   const video = document.createElement('video');
@@ -369,7 +370,7 @@ function activateViewerVideo() {
   };
 
   video.addEventListener('loadedmetadata', syncGeometry, { once: true });
-  video.src = viewerOpen.getAttribute('href') || `/api/objects/${hash}`;
+  video.src = src;
   if (video.readyState >= 2) reveal();
   else video.addEventListener('loadeddata', reveal, { once: true });
   video.addEventListener('error', () => {
@@ -538,5 +539,5 @@ if (viewer && viewerOpen) {
     resetViewerRowNavigation();
   });
   viewerObserver.observe(viewer, { attributes: true, attributeFilter: ['hidden'] });
-  viewerObserver.observe(viewerOpen, { attributes: true, attributeFilter: ['href'] });
+  viewerObserver.observe(viewerOpen, { attributes: true, attributeFilter: ['data-hash'] });
 }

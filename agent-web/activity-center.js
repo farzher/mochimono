@@ -543,7 +543,7 @@ if (host) {
     finally {
       busy = false;
       if (!timer && !document.hidden && (dialog?.open || (storagePane && !storagePane.hidden))) {
-        schedule(lastSnapshot.state?.job?.status === 'running' ? 1500 : 5000);
+        schedule(lastSnapshot.state?.job?.status === 'running' ? 1000 : 5000);
       }
     }
   }

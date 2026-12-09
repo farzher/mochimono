@@ -72,7 +72,7 @@ if (viewer && viewerOpen && prev && next && actions) {
   const collectionsCache = new Map();
   const collectionHashesCache = new Map();
 
-  const currentHash = () => viewerOpen.getAttribute('href')?.match(/\/api\/objects\/([a-f0-9]{64})/)?.[1] || '';
+  const currentHash = () => viewerOpen.dataset.hash || '';
   const parentPath = value => {
     const parts = String(value || '').replaceAll('\\', '/').split('/').filter(Boolean);
     parts.pop();
@@ -307,7 +307,7 @@ if (viewer && viewerOpen && prev && next && actions) {
 
   new MutationObserver(() => {
     if (mode !== 'view') requestAnimationFrame(updateButtons);
-  }).observe(viewerOpen, { attributes: true, attributeFilter: ['href'] });
+  }).observe(viewerOpen, { attributes: true, attributeFilter: ['data-hash'] });
 
   new MutationObserver(() => {
     if (!viewer.hidden) return;

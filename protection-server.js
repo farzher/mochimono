@@ -2,9 +2,10 @@ import { db, json, now, readJson, DATA_DIR, devPreview } from './lib/server-cont
 import { objectPath, removeObject } from './lib/store.js';
 import { stat } from 'node:fs/promises';
 import { setImmediate as yieldToRequests } from 'node:timers/promises';
-import { cleanupThumbnail, THUMB_VERSION } from './thumbnail-server.js';
+import { cleanupThumbnail, PRIORITY_WINDOW_MS, THUMB_VERSION } from './thumbnail-server.js';
 import { BACKUP_TARGETS, evaluateBackup } from './lib/backup-health.js';
 import { storageIdentity } from './lib/storage-identity.js';
+import { catalogVisible, originalStored, sourceUpsert } from './lib/db.js';
 
 const LEVELS = ['disposable', 'normal', 'important', 'critical'];
 const TARGETS = BACKUP_TARGETS;
@@ -104,6 +105,7 @@ db.exec(`
   CREATE TABLE IF NOT EXISTS protection_trash (
     object_hash TEXT PRIMARY KEY REFERENCES objects(hash) ON DELETE CASCADE,
     trashed_at TEXT NOT NULL,
+    previous_state TEXT NOT NULL CHECK (previous_state IN ('active','pending')),
     ignored INTEGER NOT NULL DEFAULT 0 CHECK (ignored IN (0,1))
   ) STRICT;
 
@@ -370,8 +372,8 @@ function protectionState(hash, { excludeSourceDevice = '' } = {}) {
   if (object.state === 'active') {
     const primary = primaryCopy(hash);
     if (primary) copies.push(primary);
-    copies.push(...backupCopies(hash));
   }
+  if (object.state !== 'deleted') copies.push(...backupCopies(hash));
   for (const source of sourceCopies(hash)) {
     if (!excludeSourceDevice || source.deviceName.toLowerCase() !== excludeSourceDevice.toLowerCase()) copies.push(source);
   }
@@ -421,7 +423,7 @@ function protectionSnapshot(simulated = false, readOnly = false, hashes = null, 
 
   const scope = column => hashes ? ` AND ${column} IN (SELECT value FROM json_each(?))` : '';
   const params = hashes ? [JSON.stringify(hashes)] : [];
-  const objects = page?.objects ?? db.prepare(`SELECT hash,size,mime FROM objects WHERE state='active'${scope('hash')} ORDER BY hash`).all(...params);
+  const objects = page?.objects ?? db.prepare(`SELECT hash,size,mime FROM objects WHERE ${hashes ? catalogVisible : "state='active'"}${scope('hash')} ORDER BY hash`).all(...params);
   const intents = page ? [] : snapshotIntents(hashes ? " AND intent.object_hash <> ''" + scope('intent.object_hash') : '', params);
   const remoteOnly = new Set();
   const levelsByHash = new Map();
@@ -956,17 +958,16 @@ async function trashObjects(hashes, ignore) {
   const unique = [...new Set((hashes || []).map(String).filter(validHash))];
   const stamp = now();
   const mark = db.prepare("UPDATE objects SET state='deleted' WHERE hash=?");
-  const save = db.prepare(`
-    INSERT INTO protection_trash(object_hash,trashed_at,ignored) VALUES(?,?,?)
-    ON CONFLICT(object_hash) DO UPDATE SET trashed_at=excluded.trashed_at,ignored=excluded.ignored
-  `);
+  const previous = db.prepare(`SELECT state FROM objects WHERE hash=? AND ${catalogVisible}`);
+  const save = db.prepare(`INSERT INTO protection_trash(object_hash,trashed_at,previous_state,ignored) VALUES(?,?,?,?)`);
   let count = 0;
   try {
     db.exec('BEGIN IMMEDIATE');
     for (const hash of unique) {
-      if (!db.prepare('SELECT 1 FROM objects WHERE hash=?').get(hash)) continue;
+      const object = previous.get(hash);
+      if (!object) continue;
       mark.run(hash);
-      save.run(hash, stamp, Number(Boolean(ignore)));
+      save.run(hash, stamp, object.state, Number(Boolean(ignore)));
       db.prepare('DELETE FROM reviewed_hashes WHERE hash=?').run(hash);
       if (ignore) db.prepare('INSERT OR REPLACE INTO ignored_hashes(hash,ignored_at) VALUES(?,?)').run(hash, stamp);
       count++;
@@ -1019,90 +1020,83 @@ export function removeProtectionStorage(id) {
   invalidate();
 }
 
+const publishObject = db.prepare(`INSERT INTO objects(hash,size,mime,state,created_at) VALUES(?,?,?,'pending',?)
+  ON CONFLICT(hash) DO UPDATE SET size=excluded.size,mime=excluded.mime,state='pending' WHERE objects.state='deleted'`);
+const publishSource = sourceUpsert(db);
+
+async function checkCloudObjects(req, res, publish) {
+  const started = Date.now();
+  const body = await readJson(req);
+  const bodyReadAt = Date.now();
+  const bad = error => json(res, 400, { error });
+  if (!Array.isArray(body.hashes) || body.hashes.length > 1000 || body.hashes.some(hash => typeof hash !== 'string' || !validHash(hash))) {
+    return bad('hashes must be an array of at most 1000 SHA-256 hashes');
+  }
+  const hashes = new Set(body.hashes);
+  const importId = Number(body.importId);
+  let sources, records;
+  if (publish) {
+    sources = body.sources;
+    if (!Array.isArray(sources) || sources.length > 1000 || sources.some(source =>
+      typeof source?.hash !== 'string' || !validHash(source.hash) ||
+      typeof source.path !== 'string' || !source.path || typeof source.filename !== 'string' ||
+      typeof source.mime !== 'string' || source.mime.length > 200 ||
+      !Number.isSafeInteger(source.size) || source.size < 0 || (source.mtime != null && typeof source.mtime !== 'string'))) {
+      return bad('sources must be an array of at most 1000 catalog records');
+    }
+    if (!Number.isInteger(importId) || !db.prepare('SELECT 1 FROM imports WHERE id=?').get(importId)) return bad('Valid importId is required');
+    records = new Map(sources.map(source => [source.hash, source]));
+    if ([...hashes].some(hash => !records.has(hash))) return bad('Checked hashes must appear in sources');
+  }
+  const includePreviews = publish || body.includePreviews === true;
+  const rows = db.prepare(`SELECT h.value AS hash,o.size,
+    (EXISTS(SELECT 1 FROM ignored_hashes WHERE hash=h.value) OR
+     EXISTS(SELECT 1 FROM protection_trash WHERE object_hash=h.value) OR
+     EXISTS(SELECT 1 FROM source_deletions WHERE object_hash=h.value)) AS suppressed,
+    (${originalStored}) AS available
+    ${includePreviews ? ', t.object_hash IS NOT NULL AS previewReady' : ''}
+    ${publish ? ', r.requested_at AS requestedAt' : ''}
+    FROM json_each(?) h LEFT JOIN objects o ON o.hash=h.value
+    ${includePreviews ? `LEFT JOIN thumbnails t ON t.object_hash=o.hash AND t.version=${THUMB_VERSION} AND o.${catalogVisible}` : ''}
+    ${publish ? 'LEFT JOIN thumbnail_requests r ON r.object_hash=o.hash' : ''}
+  `).all(JSON.stringify(records ? [...records.keys()] : [...hashes]));
+  const ignored = new Set(rows.filter(row => row.suppressed).map(row => row.hash));
+  if (publish) {
+    const timestamp = now();
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      for (const { hash, size, mime } of records.values()) if (!ignored.has(hash)) publishObject.run(hash, size, mime, timestamp);
+      for (const source of sources) if (!ignored.has(source.hash)) {
+        publishSource.run(source.hash, importId, source.path, source.filename, source.mtime || null, timestamp);
+      }
+      db.exec('COMMIT');
+    } catch (error) { db.exec('ROLLBACK'); throw error; }
+  }
+  const checked = rows.filter(row => hashes.has(row.hash) && !row.suppressed);
+  const candidates = checked.filter(row => row.available);
+  const active = new Set();
+  const catalogReadAt = Date.now();
+  let at = 0;
+  await Promise.all(Array.from({ length:Math.min(8,candidates.length) }, async () => {
+    while (!res.destroyed && at < candidates.length) {
+      const row = candidates[at++];
+      const info = await stat(objectPath(DATA_DIR,row.hash)).catch(() => null);
+      if (info?.isFile() && info.size === row.size) active.add(row.hash);
+    }
+  }));
+  if (Date.now() - started >= 5000) console.warn(`Cloud ${publish ? 'publish' : 'check'} (${rows.length} hashes, ${at} disk checks): body ${bodyReadAt - started} ms, catalog ${catalogReadAt - bodyReadAt} ms, disk ${Date.now() - catalogReadAt} ms`);
+  if (res.destroyed) return;
+  const demandSince = publish && new Date(Date.now() - PRIORITY_WINDOW_MS).toISOString();
+  json(res, 200, { known:[...active], missing:checked.filter(row => !active.has(row.hash)).map(row => row.hash), ignored:[...ignored],
+    ...(includePreviews ? { previewReady:checked.filter(row => row.previewReady).map(row => row.hash) } : {}),
+    ...(publish ? { requested:checked.filter(row => row.requestedAt >= demandSince && !row.previewReady)
+      .sort((a,b) => b.requestedAt.localeCompare(a.requestedAt)).map(row => row.hash) } : {}) });
+}
+
 export async function handleProtectionServer(req, res, url) {
-  if (req.method === 'POST' && url.pathname === '/api/objects/check') {
-    const started = Date.now();
-    const body = await readJson(req);
-    const bodyReadAt = Date.now();
-    const sources = body.sources;
-    const importId = Number(body.importId);
-    if (sources !== undefined) {
-      if (!Array.isArray(sources) || sources.length > 1000 || sources.some(source =>
-        typeof source?.path !== 'string' || typeof source.filename !== 'string' ||
-        (source.mtime != null && typeof source.mtime !== 'string'))) {
-        json(res, 400, { error:'sources must be an array of at most 1000 source records' });
-        return true;
-      }
-      if (!Number.isInteger(importId) || !db.prepare('SELECT 1 FROM imports WHERE id=?').get(importId)) {
-        json(res, 400, { error:'Valid importId is required' });
-        return true;
-      }
-    } else if (!Array.isArray(body.hashes) || body.hashes.length > 1000) {
-      json(res, 400, { error: 'hashes must be an array of at most 1000 SHA-256 hashes' });
-      return true;
-    }
-    const hashes = sources ? sources.map(source => String(source.hash)) : body.hashes.map(String);
-    for (const hash of hashes) {
-      if (!validHash(hash)) {
-        json(res, 400, { error: `Invalid hash: ${hash}` });
-        return true;
-      }
-    }
-    const unique = [...new Set(hashes)];
-    const suppressed = new Set();
-    const active = new Set();
-    const candidates = [];
-    const includePreviews = body.includePreviews === true;
-    const previewReady = [];
-    for (let offset = 0; offset < unique.length; offset += 400) {
-      const chunk = unique.slice(offset, offset + 400);
-      if (!chunk.length) continue;
-      const marks = chunk.map(() => '?').join(',');
-      for (const row of db.prepare(`
-        SELECT o.hash,o.size,
-          (EXISTS(SELECT 1 FROM ignored_hashes ih WHERE ih.hash=o.hash) OR
-           EXISTS(SELECT 1 FROM protection_trash pt WHERE pt.object_hash=o.hash) OR
-           EXISTS(SELECT 1 FROM source_deletions sd WHERE sd.object_hash=o.hash)) AS suppressed,
-          (o.state='active' AND NOT EXISTS(SELECT 1 FROM object_integrity oi WHERE oi.hash=o.hash AND oi.status!='healthy')) AS available
-          ${includePreviews ? ', t.object_hash IS NOT NULL AS previewReady' : ''}
-        FROM objects o
-        ${includePreviews ? `LEFT JOIN thumbnails t ON t.object_hash=o.hash AND t.version=${THUMB_VERSION}` : ''}
-        WHERE o.hash IN (${marks})
-      `).all(...chunk)) {
-        if (row.suppressed) suppressed.add(row.hash);
-        else if (row.available) {
-          candidates.push(row);
-          if (row.previewReady) previewReady.push(row.hash);
-        }
-      }
-    }
-    // Drive the join from the request batch, not the entire import.
-    const matchingSources = sources && candidates.length ? db.prepare(`
-      SELECT CAST(ref.key AS INTEGER) AS item, s.object_hash AS hash
-      FROM json_each(?) ref CROSS JOIN sources s ON s.import_id=? AND s.original_path=json_extract(ref.value, '$.path')
-      WHERE s.object_hash=json_extract(ref.value, '$.hash') AND s.filename=json_extract(ref.value, '$.filename')
-        AND s.mtime IS NULLIF(json_extract(ref.value, '$.mtime'), '')
-    `).all(JSON.stringify(sources), importId) : [];
-    const catalogReadAt = Date.now();
-    let at = 0;
-    await Promise.all(Array.from({ length:Math.min(8,candidates.length) }, async () => {
-      while (!res.destroyed && at < candidates.length) {
-        const row = candidates[at++];
-        const info = await stat(objectPath(DATA_DIR,row.hash)).catch(() => null);
-        if (info?.isFile() && info.size === row.size) active.add(row.hash);
-      }
-    }));
-    const elapsed = Date.now() - started;
-    if (elapsed >= 5000) console.warn(`Object check (${unique.length} hashes, ${at} disk checks): body ${bodyReadAt - started} ms, catalog ${catalogReadAt - bodyReadAt} ms, disk ${Date.now() - catalogReadAt} ms`);
-    if (res.destroyed) return true;
-    const result = { known: [], missing: [], ignored: [], ...(includePreviews ? { previewReady } : {}) };
-    if (sources) result.unchangedSources = matchingSources.filter(row => active.has(row.hash)).map(row => row.item);
-    for (const hash of sources ? unique : hashes) {
-      if (suppressed.has(hash)) result.ignored.push(hash);
-      else if (active.has(hash)) result.known.push(hash);
-      else result.missing.push(hash);
-    }
-    json(res, 200, result);
+  const publish = url.pathname === '/api/sources/publish';
+  if (req.method === 'POST' && (publish || url.pathname === '/api/objects/check')) {
+    await checkCloudObjects(req, res, publish);
     return true;
   }
 
@@ -1417,8 +1411,9 @@ export async function handleProtectionServer(req, res, url) {
     try {
       db.exec('BEGIN IMMEDIATE');
       for (const hash of hashes) {
-        if (!db.prepare('SELECT 1 FROM protection_trash WHERE object_hash=?').get(hash)) continue;
-        db.prepare("UPDATE objects SET state='active' WHERE hash=?").run(hash);
+        const trashed = db.prepare('SELECT previous_state FROM protection_trash WHERE object_hash=?').get(hash);
+        if (!trashed) continue;
+        db.prepare('UPDATE objects SET state=? WHERE hash=?').run(trashed.previous_state, hash);
         db.prepare('DELETE FROM protection_trash WHERE object_hash=?').run(hash);
         db.prepare('DELETE FROM ignored_hashes WHERE hash=?').run(hash);
       }

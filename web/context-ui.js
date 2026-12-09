@@ -21,7 +21,7 @@ const detailsCache = new Map();
 const normalize = text => window.mochimonoSearch?.normalize?.(text) || String(text || '').toLowerCase();
 const currentView = () => views.querySelector('[data-view].active')?.dataset.view || 'grid';
 const currentSearch = () => String(window.mochimonoSearch?.raw?.() ?? search?.value ?? '').trim();
-const viewerHash = () => viewerOpen?.getAttribute('href')?.match(/\/api\/objects\/([a-f0-9]{64})/)?.[1] || '';
+const viewerHash = () => viewerOpen?.dataset.hash || '';
 const typingTarget = target => Boolean(target?.closest?.('input,select,textarea,[contenteditable="true"]'));
 const cardForHash = hash => hash ? files.querySelector(`[data-hash="${CSS.escape(hash)}"]`) : null;
 

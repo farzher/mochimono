@@ -205,6 +205,7 @@ if (files) {
     revealButton.disabled = CLIENT && active.local === false;
     revealNote.textContent = CLIENT && active.local === false ? 'Cloud only' : '';
     copyPathButton.disabled = !active.path;
+    for (const action of ['tab', 'save']) menu.querySelector(`[data-context-action="${action}"]`).hidden = !active.originalAvailable;
   }
 
   function close() {
@@ -271,7 +272,7 @@ if (files) {
   async function enrich(hash, mine) {
     const [detailsResult, headResult, clientResult] = await Promise.allSettled([
       fetch(`/api/files/${encodeURIComponent(hash)}/details`, { cache:'no-store' }).then(async response => response.ok ? await response.json() : null),
-      fetch(objectUrl(hash), { method:'HEAD', cache:'no-store' }),
+      CLIENT && fetch(objectUrl(hash), { method:'HEAD', cache:'no-store' }),
       clientPath(hash)
     ]);
     if (!active || generation !== mine || active.hash !== hash) return;
@@ -289,6 +290,7 @@ if (files) {
     active.local = Boolean(local || localPath(hash));
     active.date = details?.date?.fileDate || active.date || object.createdAt;
     active.size = Number(object.size) || Number(head?.headers?.get?.('content-length')) || active.size;
+    if (!CLIENT && details) active.originalAvailable = details.serverStored === true;
     if (active.filename !== previousFilename) previewFallbackNode.textContent = fileType(active.filename);
     render();
   }
@@ -306,7 +308,8 @@ if (files) {
       path: initialLocal,
       local: Boolean(initialLocal),
       date: card.dataset.day || '',
-      size: 0
+      size: 0,
+      originalAvailable: CLIENT || window.mochimonoLibrary?.file?.(hash)?.serverStored === true
     };
     setStatus();
     setPreview(hash, filename);
@@ -360,6 +363,7 @@ if (files) {
       await ignoreFromFile(snapshot.hash, action === 'ignore-folder', {x:rect.left,y:rect.bottom}).catch(error => alert(error.message));
       return;
     }
+    if ((action === 'tab' || action === 'save') && !snapshot.originalAvailable) return;
     if (action === 'tab') {
       window.open(objectUrl(snapshot.hash), '_blank', 'noopener');
       close();

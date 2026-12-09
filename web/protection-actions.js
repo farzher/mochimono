@@ -20,7 +20,7 @@ const LEVEL_HINTS = {
 const checkedSections = new WeakSet();
 
 const esc = value => String(value ?? '').replace(/[&<>"']/g, char => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[char]));
-const currentHash = () => viewerOpen?.getAttribute('href')?.match(/\/api\/objects\/([a-f0-9]{64})/)?.[1] || '';
+const currentHash = () => viewerOpen?.dataset.hash || '';
 
 async function jsonRequest(path, options = {}) {
   const response = await fetch(path, { headers: { 'content-type':'application/json', ...(options.headers || {}) }, ...options });

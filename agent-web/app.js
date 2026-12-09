@@ -290,7 +290,7 @@ function nativeFolderActivity(stats) {
       const done = p.doneBytes || 0;
       return { label, detail:[`${bytes(done)} / ${bytes(p.totalBytes)}`, stats.backupBlock].filter(Boolean).join(' · '), fraction:done / p.totalBytes };
     }
-    const checked = ['Finalizing index', 'Checking cloud copies', 'Retrying cloud copy check'].includes(phase) ? p.checked : phase === 'Hashing content' ? p.hashed : null;
+    const checked = phase === 'Finalizing index' ? p.checked : phase === 'Hashing content' ? p.hashed : null;
     if (!p.indeterminate && p.total > 0 && checked != null) {
       return { label, detail:[`${checked.toLocaleString()} / ${p.total.toLocaleString()}`, batch].filter(Boolean).join(' · '), fraction:checked / p.total };
     }

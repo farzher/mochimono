@@ -1,18 +1,35 @@
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
-import { constants as zlib, createGzip } from 'node:zlib';
+import { constants as zlib, createGzip, gzip } from 'node:zlib';
+import { promisify } from 'node:util';
 import { setImmediate as yieldToRequests } from 'node:timers/promises';
 import { db, json } from './lib/server-context.js';
+import { catalogVisible, originalStored as stored } from './lib/db.js';
 import { THUMB_VERSION } from './thumbnail-server.js';
 import { protectionCatalogStates } from './protection-server.js';
 import { validHash } from './lib/store.js';
 import { openHostedChanges } from './lib/hosted-changes.js';
 import './compression-server.js';
+import { fileCollections } from './collections-server.js';
+import { fileTags } from './tags-server.js';
+import { fileRendition } from './rendition-remote-server.js';
 import { sourceTimeline } from './web/local-date.js';
 import { buildSearchText, fileKind, isVisualMedia, queryTerms } from './web/search-query.js';
 import { packOutline } from './web/hosted-outline.js';
 
 const OUTLINE_BATCH = 480;
+const gzipBuffer = promisify(gzip);
+const acceptsGzip = req => /(?:^|,)\s*gzip\s*(?:,|$)/i.test(req.headers['accept-encoding'] || '');
+
+async function mirrorJson(req, res, data) {
+  const headers = { vary:'Accept-Encoding' };
+  if (!data.files?.length || !acceptsGzip(req)) return json(res, 200, data, headers);
+  const body = await gzipBuffer(JSON.stringify(data), { level:1 });
+  if (res.destroyed) return;
+  res.writeHead(200, { ...headers, 'content-type':'application/json; charset=utf-8',
+    'content-encoding':'gzip', 'content-length':body.length, 'cache-control':'no-store' });
+  res.end(body);
+}
 const filename = "COALESCE((SELECT MIN(filename) FROM sources WHERE object_hash=o.hash), o.hash)";
 const path = "COALESCE((SELECT MIN(original_path) FROM sources WHERE object_hash=o.hash), '')";
 const root = `(SELECT CASE WHEN MIN(COALESCE(ir.root_path,''))=MAX(COALESCE(ir.root_path,'')) THEN MIN(ir.root_path) END
@@ -22,11 +39,12 @@ const date = row => sourceTimeline(row);
 
 const sources = db.prepare('SELECT MIN(id) AS id, source_name AS sourceName FROM imports GROUP BY source_name ORDER BY source_name COLLATE NOCASE, source_name');
 const origin = db.prepare('SELECT source_name AS name FROM imports WHERE id=?');
+const visible = `${catalogVisible} AND (state='active' OR EXISTS(SELECT 1 FROM sources WHERE object_hash=objects.hash))`;
+const visibleFile = db.prepare(`SELECT 1 FROM objects WHERE hash=? AND ${visible}`);
 const fileFields = `o.hash, o.size, o.mime, o.created_at AS createdAt, o.created_at AS addedAt,
   ${filename} AS filename, ${path} AS originalPath, ${root} AS rootPath, ${mtime} AS mtime,
   mm.captured_at AS capturedAt, mm.source AS embeddedSource`;
 const metadataJoin = 'LEFT JOIN media_metadata mm ON mm.object_hash=o.hash';
-const stored = "NOT EXISTS(SELECT 1 FROM object_integrity WHERE hash=o.hash AND status!='healthy')";
 const replicas = '(SELECT COUNT(*) FROM replicas WHERE object_hash=o.hash)';
 const cards = db.prepare(`SELECT ${fileFields},
   COALESCE(NULLIF(mm.width,0), th.width, 0) AS width, COALESCE(NULLIF(mm.height,0), th.height, 0) AS height,
@@ -36,7 +54,8 @@ const cards = db.prepare(`SELECT ${fileFields},
   EXISTS(SELECT 1 FROM tag_members tm JOIN tags t ON t.id=tm.tag_id WHERE tm.object_hash=o.hash AND t.name='sensitive') AS sensitive
   FROM json_each(?) j CROSS JOIN objects o ON o.hash=j.value ${metadataJoin}
   LEFT JOIN thumbnails th ON th.object_hash=o.hash AND th.version=${THUMB_VERSION}
-  LEFT JOIN renditions rd ON rd.original_hash=o.hash WHERE o.state='active'`);
+  LEFT JOIN renditions rd ON rd.original_hash=o.hash
+  WHERE o.${catalogVisible} AND (o.state='active' OR EXISTS(SELECT 1 FROM sources WHERE object_hash=o.hash))`);
 
 function cardRows(hashes, includeRoot = false) {
   const rows = new Map(cards.all(JSON.stringify(hashes)).map(row => {
@@ -69,7 +88,7 @@ function invalid(message) { return Object.assign(new Error(message), { status:40
 const hostedEnabled = Boolean(process.env.MOCHIMONO_LIBRARY_ID);
 const mirrorPage = 320;
 let journal;
-const snapshot = db.prepare(`SELECT hash FROM objects WHERE state='active' AND hash>? ORDER BY hash LIMIT ${mirrorPage + 1}`);
+const snapshot = db.prepare(`SELECT hash FROM objects WHERE ${visible} AND hash>? ORDER BY hash LIMIT ${mirrorPage + 1}`);
 const mirrorSources = db.prepare(`SELECT MIN(id) AS id, source_name AS sourceName, group_concat(id) AS ids
   FROM imports GROUP BY source_name ORDER BY source_name COLLATE NOCASE, source_name`);
 const mirrorFields = db.prepare(`SELECT j.value AS hash,
@@ -109,7 +128,7 @@ function mirrorCards(hashes) {
   });
 }
 
-function mirror(res, params) {
+function mirror(req, res, params) {
   const { epoch:mirrorEpoch, head:changeHead, floor:changeFloor, changes } = hostedJournal();
   const epoch = params.get('epoch');
   const head = changeHead.get()?.seq || 0;
@@ -123,7 +142,7 @@ function mirror(res, params) {
     const rows = snapshot.all(after || '');
     const more = rows.length > mirrorPage;
     if (more) rows.pop();
-    return json(res, 200, { epoch:mirrorEpoch, seq:epoch ? since : head, after:more ? rows.at(-1).hash : null,
+    return mirrorJson(req, res, { epoch:mirrorEpoch, seq:epoch ? since : head, after:more ? rows.at(-1).hash : null,
       files:mirrorCards(rows.map(row => row.hash)) });
   }
   const rows = changes.all(since);
@@ -133,7 +152,7 @@ function mirror(res, params) {
   const sourcesChanged = hashes.delete('');
   const files = mirrorCards([...hashes]);
   for (const file of files) hashes.delete(file.hash);
-  json(res, 200, { epoch:mirrorEpoch, seq:rows.at(-1)?.seq ?? since, after:null, ready:!more, files, deleted:[...hashes],
+  return mirrorJson(req, res, { epoch:mirrorEpoch, seq:rows.at(-1)?.seq ?? since, after:null, ready:!more, files, deleted:[...hashes],
     ...(sourcesChanged || (!more && params.has('sources')) ? { imports:mirrorSources.all() } : {}) });
 }
 
@@ -168,10 +187,10 @@ async function browse(req, res, params) {
   if (where === 'backup' || where === 'unbacked') scope.push(`${where === 'unbacked' ? 'NOT ' : ''}EXISTS(SELECT 1 FROM replicas WHERE object_hash=o.hash)`);
   // Seek by immutable hash in short slices. In particular, don't repeatedly
   // scan and sort the library for Name or Capture date.
-  const candidates = db.prepare(`SELECT hash FROM objects WHERE state='active' AND hash>? ORDER BY hash LIMIT ${OUTLINE_BATCH}`);
+  const candidates = db.prepare(`SELECT hash FROM objects WHERE ${visible} AND hash>? ORDER BY hash LIMIT ${OUTLINE_BATCH}`);
   const sort = params.get('sort');
   const orderKey = sort === 'size-desc' ? 'size' : sort === 'date-desc' ? 'created_at' : null;
-  const ordered = `SELECT hash, ${orderKey} AS key FROM objects WHERE state='active'`;
+  const ordered = `SELECT hash, ${orderKey} AS key FROM objects WHERE ${visible}`;
   const first = orderKey && db.prepare(`${ordered} ORDER BY ${orderKey} DESC, hash LIMIT ?`);
   const tied = orderKey && db.prepare(`${ordered} AND ${orderKey}=? AND hash>? ORDER BY hash LIMIT ?`);
   const older = orderKey && db.prepare(`${ordered} AND ${orderKey}<? ORDER BY ${orderKey} DESC, hash LIMIT ?`);
@@ -187,7 +206,7 @@ async function browse(req, res, params) {
     FROM json_each(?) j CROSS JOIN objects o ON o.hash=j.value ${metadataJoin}
     LEFT JOIN thumbnails th ON th.object_hash=o.hash AND th.version=${THUMB_VERSION}
     LEFT JOIN renditions rd ON rd.original_hash=o.hash
-    WHERE o.state='active' ${scope.map(sql => `AND ${sql}`).join(' ')}`);
+    WHERE o.${catalogVisible} ${scope.map(sql => `AND ${sql}`).join(' ')}`);
   const names = query ? sources.all() : [];
   const terms = queryTerms(query, names.map(row => ({ value:row.id, textContent:row.sourceName })));
   const sourceNames = new Map(names.map(row => [row.id, row.sourceName]));
@@ -238,14 +257,14 @@ async function browse(req, res, params) {
       await yieldToRequests();
     }
   }
-  const gzip = /(?:^|,)\s*gzip\s*(?:,|$)/i.test(req.headers['accept-encoding'] || '');
+  const compressed = acceptsGzip(req);
   res.writeHead(200, {
     'content-type':'application/x-ndjson', 'cache-control':'no-store', 'x-accel-buffering':'no',
     'server-timing':`outline_prepare;dur=${Date.now() - started}`,
-    ...(gzip ? { 'content-encoding':'gzip' } : {})
+    ...(compressed ? { 'content-encoding':'gzip' } : {})
   });
   const stream = Readable.from(batches());
-  if (gzip) await pipeline(stream, createGzip({ level:1, flush:zlib.Z_SYNC_FLUSH }), res);
+  if (compressed) await pipeline(stream, createGzip({ level:1, flush:zlib.Z_SYNC_FLUSH }), res);
   else await pipeline(stream, res);
 }
 
@@ -253,7 +272,7 @@ export async function handleBrowse(req, res, url) {
   if (req.method !== 'GET') return false;
   const { pathname, searchParams } = url;
   if (pathname === '/api/browse') await browse(req, res, searchParams);
-  else if (pathname === '/api/browse/mirror' && hostedEnabled) mirror(res, searchParams);
+  else if (pathname === '/api/browse/mirror' && hostedEnabled) await mirror(req, res, searchParams);
   else if (pathname === '/api/browse/sources') json(res, 200, { imports:sources.all() });
   else if (pathname === '/api/browse/folders') {
     const folder = searchParams.get('folder') || '';
@@ -261,13 +280,18 @@ export async function handleBrowse(req, res, url) {
     const prefix = path ? `${path}/` : '';
     const folders = db.prepare(`WITH paths AS (
       SELECT substr(s.original_path, length(?) + 1) AS rest
-      FROM sources s JOIN objects o ON o.hash=s.object_hash AND o.state='active'
+      FROM sources s JOIN objects o ON o.hash=s.object_hash AND o.${catalogVisible}
       WHERE s.import_id IN (SELECT id FROM imports WHERE source_name=?) ${path ? 'AND s.original_path>=? AND s.original_path<?' : ''}
     ) SELECT DISTINCT substr(rest,1,instr(rest,'/')-1) AS name FROM paths WHERE instr(rest,'/')>1
     ORDER BY name COLLATE NOCASE, name`).all(prefix, folder, ...(path ? [prefix, `${path}0`] : []));
     json(res, 200, { folders });
   } else if (pathname.startsWith('/api/browse/file/')) {
     const hash = pathname.slice('/api/browse/file/'.length);
+    if (searchParams.has('viewer')) {
+      if (!validHash(hash) || !visibleFile.get(hash)) json(res, 404, { error:'File not found' });
+      else json(res, 200, { collections:fileCollections(hash), tags:fileTags(hash), rendition:fileRendition(hash) });
+      return true;
+    }
     const file = validHash(hash) && cardRows([hash])[0];
     json(res, file ? 200 : 404, file || { error:'File not found' });
   } else return false;

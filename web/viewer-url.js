@@ -16,10 +16,7 @@ function fileUrl(hash) {
   return url;
 }
 
-function viewerHash() {
-  const match = openLink.getAttribute('href')?.match(/\/api\/objects\/([^/?#]+)/);
-  return match ? decodeURIComponent(match[1]) : '';
-}
+const viewerHash = () => openLink.dataset.hash || '';
 
 const viewerState = value => ({ ...(history.state || {}), [VIEWER_STATE]: value });
 const finishRestore = () => document.documentElement.classList.remove('viewer-restore-pending');
@@ -65,7 +62,7 @@ function syncUrl() {
 
 const viewerObserver = new MutationObserver(syncUrl);
 viewerObserver.observe(viewer, { attributes: true, attributeFilter: ['hidden'] });
-viewerObserver.observe(openLink, { attributes: true, attributeFilter: ['href'] });
+viewerObserver.observe(openLink, { attributes: true, attributeFilter: ['data-hash'] });
 
 export function closeViewerForNavigation() {
   if (viewer.hidden) return;

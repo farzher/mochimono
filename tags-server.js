@@ -60,7 +60,7 @@ function listTags() {
   }));
 }
 
-function fileTags(hash) {
+export function fileTags(hash) {
   return db.prepare(`
     SELECT t.id, t.name,
            tm.source, tm.confidence, tm.added_at AS addedAt,

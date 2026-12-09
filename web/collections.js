@@ -1,4 +1,4 @@
-import { viewerSignal } from './library-app.js';
+import { hostedViewerDetails, invalidateHostedViewerDetails, viewerSignal } from './library-app.js';
 
 const CLIENT = document.documentElement.classList.contains('client-library');
 const app = document.querySelector('#app');
@@ -261,7 +261,7 @@ search.addEventListener('input', () => {
 });
 
 async function fileCollections(hash, signal) {
-  const manual = (await json(`/api/collections/file/${hash}`, { signal })).collections || [];
+  const manual = (await (CLIENT ? json(`/api/collections/file/${hash}`, { signal }) : hostedViewerDetails(hash, signal))).collections || [];
   if (!smartCollections.length || !window.mochimonoSearch?.matchesSmart) return { manual, smart: [] };
   let details;
   try { details = await json(`/api/files/${hash}/details`, { signal }); }
@@ -313,6 +313,7 @@ viewerCollections.addEventListener('click', async event => {
     const id = remove.dataset.removeCollection;
     if (!hash) return;
     await json(`/api/collections/${encodeURIComponent(id)}/items/${hash}`, { method: 'DELETE' });
+    if (!CLIENT) invalidateHostedViewerDetails();
     if (String(activeKey) === String(id) && (!CLIENT || activeHashes)) {
       if (CLIENT) {
         activeHashes.delete(hash);
@@ -396,7 +397,10 @@ async function chooseCollection(id) {
   await addHashes(id, hashes);
   closePicker();
   await refreshCollections();
-  if (!viewer.hidden && hashes.includes(currentHash())) await renderViewerMemberships();
+  if (!viewer.hidden && hashes.includes(currentHash())) {
+    if (!CLIENT) invalidateHostedViewerDetails();
+    await renderViewerMemberships();
+  }
 }
 
 pickerOptions.addEventListener('click', event => {

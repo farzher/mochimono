@@ -7,7 +7,9 @@ const CLIENT = document.documentElement.classList.contains('client-library');
 // Agent-local misses have their own lanes so Cloud latency can't block them.
 const CHECK_LIMITS = CLIENT ? [160, 64, 160, 64] : [160, 64];
 const RECHECK_DELAY = CLIENT ? 140 : 750;
-const EVENT_RECHECK_DELAY = 60_000;
+const HOSTED_MISS_RECHECK = 60_000;
+const HOSTED_BATCH_DELAY = 200;
+const HOSTED_PREFETCH_IDLE = 220;
 const CARD_PRELOAD_MARGIN = Math.max(900, Math.round(innerHeight * 2.25));
 const IMAGE_POOL_MAX = 512;
 const IMAGE_POOL_BYTES = 128 * 1024 * 1024;
@@ -39,7 +41,8 @@ let checkTimer = 0;
 let checkAt = 0;
 let previewEvents = null;
 let browserPreviews;
-let previewEpoch = 0;
+let hostedCheckAt = 0, hostedCheckFailures = 0;
+let prefetchAt = 0, prefetchTimer = 0;
 const checking = CHECK_LIMITS.map(() => false);
 const checkingHashes = new Set();
 
@@ -333,7 +336,7 @@ function canProbeLocal(file, state) {
 
 function nextQueuedCard() {
   for (let tier = 0; tier < loadWork.length; tier++) {
-    if (tier === 1 && activeImageLoads >= NEAR_LOAD_LIMIT) break;
+    if (tier === 1 && (activeImageLoads >= NEAR_LOAD_LIMIT || performance.now() < prefetchAt)) break;
     const queue = loadWork[tier];
     for (const card of queue) {
       if (!card.isConnected || (!prioritized.has(card) && !nearby.has(card) && !observedVisible.has(card))) {
@@ -453,7 +456,6 @@ function failImage(card, image) {
   const localMiss = image.dataset.thumbLocal === '1' && failed.loadFailures === 1;
   if (localMiss) failed.probedLocal = true;
   failed.nextTry = failed.nextCheck = localMiss ? 0 : performance.now() + delay;
-  failed.awaitingPreviewEvent = failed.previewRequested = false;
   failed.revision = '';
   for (const candidate of cardsByHash.get(hash) || []) {
     candidate.dataset.previewReady = '0';
@@ -465,7 +467,7 @@ function failImage(card, image) {
 
 function scheduleImageLoads() {
   if (loadTimer || activeImageLoads >= imageLoadLimit()) return;
-  if (!loadWork[0].size && (!loadWork[1].size || activeImageLoads >= NEAR_LOAD_LIMIT)) return;
+  if (!loadWork[0].size && (!loadWork[1].size || activeImageLoads >= NEAR_LOAD_LIMIT || performance.now() < prefetchAt)) return;
   loadTimer = setTimeout(pumpImageLoads, 0);
 }
 
@@ -637,11 +639,12 @@ function loadHash(hash, except) {
 
 function scheduleCheck(delay = 50) {
   if (document.hidden || (motion() && !externalQueue.size)) return;
-  const at = performance.now() + Math.max(0, delay);
+  const now = performance.now();
+  const at = CLIENT ? now + Math.max(0, delay) : Math.max(now + Math.max(HOSTED_BATCH_DELAY, delay), hostedCheckAt);
   if (checkTimer && checkAt <= at) return;
   if (checkTimer) clearTimeout(checkTimer);
   checkAt = at;
-  checkTimer = setTimeout(runChecks, Math.max(0, delay));
+  checkTimer = setTimeout(runChecks, at - now);
 }
 
 function scheduleOutstanding() {
@@ -653,28 +656,19 @@ function scheduleOutstanding() {
   if (Number.isFinite(next)) scheduleCheck(Math.max(0, next - now));
 }
 
-function resetPreviewWaiters() {
-  previewEpoch++;
-  for (const state of states.values()) {
-    if (!state.awaitingPreviewEvent) continue;
-    state.awaitingPreviewEvent = state.previewRequested = false;
-    state.nextCheck = 0;
-  }
-  scheduleOutstanding();
-}
-
 function connectPreviewEvents() {
   if (CLIENT || previewEvents || document.hidden || document.documentElement.classList.contains('mochimono-library-booting') ||
-      !window.mochimonoLibrary?.state?.().total) return;
+      (!window.mochimonoLibrary?.state?.().filtered && viewer?.hidden !== false)) return;
   const events = new EventSource('/api/thumbs/events');
   previewEvents = events;
-  events.onopen = resetPreviewWaiters;
-  events.onerror = resetPreviewWaiters;
   events.addEventListener('preview', event => {
     const item = JSON.parse(event.data);
     const hash = item.hash;
     if (states.has(hash)) markReady(item);
     else updatePreviewRevision(item);
+    if (!viewer?.hidden && document.querySelector('#viewer-open')?.dataset.hash === hash) {
+      dispatchEvent(new CustomEvent('mochimono:hosted-preview', { detail:item }));
+    }
   });
 }
 
@@ -682,7 +676,6 @@ function closePreviewEvents() {
   if (!previewEvents) return;
   previewEvents.close();
   previewEvents = null;
-  resetPreviewWaiters();
 }
 
 function previewChanged(card) {
@@ -702,7 +695,6 @@ function previewChanged(card) {
   state.revision = revision;
   state.ready = card.dataset.previewReady === '1';
   state.failed = state.terminal = false;
-  state.awaitingPreviewEvent = state.previewRequested = false;
   state.nextCheck = state.nextTry = 0;
   if (isVisible(card) || prioritized.has(card) || nearby.has(card)) prepareCard(card, isVisible(card) ? 0 : 1);
 }
@@ -755,8 +747,7 @@ function markReady({ hash, width, height, previewRevision, local }) {
     updateLocalPreview({ hash, width, height, local });
     for (const card of cardsByHash.get(hash) || []) card.dataset.previewReady = '1';
   }
-  state.checkDelay = 0;
-  state.awaitingPreviewEvent = state.previewRequested = state.checkedInBackground = false;
+  state.checkedInBackground = false;
   const wasFailed = state.failed;
   state.ready = true;
   state.failed = state.terminal = false;
@@ -768,15 +759,8 @@ function markReady({ hash, width, height, previewRevision, local }) {
   settleHashWaiters(hash);
 }
 
-function checkDelay(state, minimum) {
-  if (CLIENT) return minimum;
-  state.checkDelay = Math.min(30_000, Math.max(minimum, (state.checkDelay || 0) * 2));
-  return state.checkDelay;
-}
-
 async function checkBatch(hashes, background, localOnly) {
   if (!hashes.length) return;
-  const epoch = previewEvents?.readyState === EventSource.OPEN ? previewEpoch : -1;
   const response = await fetch('/api/thumbs/check', {
     method:'POST',
     headers:{ 'content-type':'application/json' },
@@ -806,14 +790,9 @@ async function checkBatch(hashes, background, localOnly) {
       state.ready = false;
       state.failed = false;
       state.terminal = false;
-      const delay = Math.max(RECHECK_DELAY, Number(pendingByHash.get(hash)?.retryAfterMs) || (CLIENT || !background ? 1000 : 5000));
+      const delay = CLIENT ? Math.max(RECHECK_DELAY, Number(pendingByHash.get(hash)?.retryAfterMs) || 1000) : HOSTED_MISS_RECHECK;
       const promoted = background && [...(cardsByHash.get(hash) || [])].some(isVisible);
-      state.nextCheck = promoted ? now : now + checkDelay(state, delay);
-      if (epoch === previewEpoch && previewEvents?.readyState === EventSource.OPEN) {
-        state.awaitingPreviewEvent = true;
-        if (!background) state.previewRequested = true;
-        if (!promoted) state.nextCheck = now + EVENT_RECHECK_DELAY;
-      }
+      state.nextCheck = promoted ? now : now + delay;
       setFailedVisual(hash, !CLIENT);
     }
     settleHashWaiters(hash);
@@ -826,8 +805,7 @@ function checkCandidates() {
     if (!hash || checkingHashes.has(hash)) return;
     const state = states.get(hash);
     if (!state || state.ready || state.loading || state.terminal) return;
-    if (state.awaitingPreviewEvent && !urgent && !externalQueue.has(hash)) return;
-    const due = state.awaitingPreviewEvent && urgent && !state.previewRequested ? 0 : state.nextCheck;
+    const due = state.nextCheck;
     const current = byHash.get(hash);
     if (!current) byHash.set(hash, { hash, urgent, due });
     else if (urgent) {
@@ -872,11 +850,16 @@ async function runCheckLane(hashes, lane) {
   for (const hash of hashes) checkingHashes.add(hash);
   try {
     await checkBatch(hashes, lane % 2 === 1, CLIENT && lane < 2);
+    if (!CLIENT && performance.now() >= hostedCheckAt) hostedCheckFailures = 0;
   } catch {
     const now = performance.now();
+    if (!CLIENT) {
+      const delay = Math.min(30_000, 2000 * 2 ** Math.min(4, hostedCheckFailures++));
+      hostedCheckAt = Math.max(hostedCheckAt, now + delay);
+    }
     for (const hash of hashes) {
       const state = stateFor(hash);
-      if (!state.ready) state.nextCheck = now + checkDelay(state, 1000);
+      if (!state.ready) state.nextCheck = CLIENT ? now + 1000 : hostedCheckAt;
     }
   } finally {
     checking[lane] = false;
@@ -890,6 +873,7 @@ function runChecks() {
   checkAt = 0;
   if (document.hidden) return;
   const now = performance.now();
+  if (now < hostedCheckAt) return scheduleCheck(hostedCheckAt - now);
   const batches = CHECK_LIMITS.map(() => []);
   let next = Infinity;
   for (const { hash, urgent, due } of checkCandidates().values()) {
@@ -1012,6 +996,11 @@ window.mochimonoThumbnails = {
 };
 
 if (files) {
+  if (!CLIENT) addEventListener('scroll', () => {
+    prefetchAt = performance.now() + HOSTED_PREFETCH_IDLE;
+    clearTimeout(prefetchTimer);
+    prefetchTimer = setTimeout(() => { prefetchAt = 0; scheduleImageLoads(); }, HOSTED_PREFETCH_IDLE);
+  }, { passive:true });
   connectPreviewEvents();
   addEventListener('pageshow', connectPreviewEvents);
   addEventListener('mochimono:library-opened', connectPreviewEvents);

@@ -19,7 +19,7 @@ function escapeHtml(value) {
 }
 
 function currentHash() {
-  return viewerOpen?.getAttribute('href')?.match(/\/api\/objects\/([a-f0-9]{64})/)?.[1] || '';
+  return viewerOpen?.dataset.hash || '';
 }
 
 function formatDate(value) {
@@ -473,7 +473,7 @@ function syncViewerDetails() {
 if (viewer && viewerOpen) {
   const observer = new MutationObserver(syncViewerDetails);
   observer.observe(viewer, { attributes:true, attributeFilter:['hidden'] });
-  observer.observe(viewerOpen, { attributes:true, attributeFilter:['href'] });
+  observer.observe(viewerOpen, { attributes:true, attributeFilter:['data-hash'] });
   syncViewerDetails();
 }
 

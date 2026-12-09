@@ -29,37 +29,33 @@ function waitingForServer(progress) {
 }
 
 export function cloudBatchDetail(progress) {
-  const saved = progress.phase === 'Saving backup records' ? progress.linkedFiles : 0;
-  return [saved > 0 ? saved.toLocaleString() : '', waitingForServer(progress) ? 'Waiting for server' : ''].filter(Boolean).join(' · ');
+  return waitingForServer(progress) ? 'Waiting for server' : '';
 }
 
 export function cloudFolderActivity(progress) {
   const files = progress?.backupFiles;
   if (!files?.total) return null;
-  const retrying = progress.phase === 'Retrying cloud copy check';
-  const upload = progress.upload;
-  // Collapse brief gaps between uploads without calling a check-only run a backup.
-  const transferring = upload?.active || (upload?.doneBytes > 0 && Date.now() - upload.lastByteAt < 3000);
-  const label = retrying ? 'Retrying cloud check' : transferring ? 'Backing up' : 'Checking backup';
-  const detail = `${files.done.toLocaleString()} / ${files.total.toLocaleString()}`;
-  return { label, fraction:files.done / files.total,
-    detail:waitingForServer(progress) ? `${detail} · Waiting for server` : detail };
+  const { phase } = progress;
+  if (phase === 'Uploading previews') return { label:phase, detail:'' };
+  if (phase !== 'Uploading to Cloud' && !['Publishing Cloud catalog', 'Retrying Cloud catalog'].includes(phase)) return null;
+  const label = phase === 'Uploading to Cloud' ? 'Uploading originals' : phase;
+  const count = `${files.done.toLocaleString()} / ${files.total.toLocaleString()}`;
+  return { label, fraction:files.done / files.total, detail:[count, cloudBatchDetail(progress)].filter(Boolean).join(' · ') };
 }
 
 export function folderUploadProgress(progress, bytes, duration) {
   const upload = progress?.upload;
   if (!upload || (!upload.active && !upload.doneBytes)) return null;
   const { active, doneBytes, totalBytes, speedBps, etaSeconds, lastByteAt, stalledOn } = upload;
-  const confirming = stalledOn ? stalledOn === 'response' : upload.confirming;
-  const age = lastByteAt ? (Date.now() - lastByteAt) / 1000 : 0;
+  const confirming = stalledOn === 'response';
+  const age = lastByteAt ? (Date.now() - lastByteAt) / 1000 : Infinity;
   const fraction = totalBytes > 0 ? Math.min(1, doneBytes / totalBytes) : null;
   const amount = fraction == null ? bytes(doneBytes) : `${bytes(doneBytes)} / ${bytes(totalBytes)}`;
-  const waitLabel = { idle:'Waiting for idle', source:'Waiting for source drive', request:'Upload stream stalled', response:'Waiting for server' }[stalledOn];
-  const warning = active && (stalledOn === 'idle' || age >= 15) ? (waitLabel || (confirming ? 'Waiting for server' : `No upload for ${duration(age)}`)) : '';
-  const moving = doneBytes > 0 && age < 4 && !confirming && !warning;
-  // Keep the recent rate through short gaps while upload requests are still active.
-  const rate = !warning && !confirming && speedBps > 0 && (moving || (active && age < 15)) ? `${bytes(speedBps)}/s` : '';
-  const eta = rate && active && fraction != null && etaSeconds >= 10 ? `~${duration(etaSeconds)} left` : '';
+  const waitLabel = { idle:'Waiting for idle', source:'Waiting for source drive', request:'Waiting on upload stream', response:'Waiting for server' }[stalledOn];
+  const warning = active ? waitLabel || (lastByteAt && age >= 15 ? `No upload for ${duration(age)}` : '') : '';
+  const moving = active && age < 2 && !warning && speedBps > 0;
+  const rate = active && !warning ? (moving ? `${bytes(speedBps)}/s` : '0 MB/s') : '';
+  const eta = moving && fraction != null && etaSeconds >= 10 ? `~${duration(etaSeconds)} left` : '';
   return { amount, rate, eta, warning, moving, confirming, fraction, timing:warning || [rate, eta].filter(Boolean).join(' · ') };
 }
 

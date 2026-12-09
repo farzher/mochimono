@@ -171,10 +171,13 @@ async function decodeImage(blob) {
   } finally { URL.revokeObjectURL(url); }
 }
 
+const cloudOriginalMissing = record => !document.documentElement.classList.contains('client-library') &&
+  window.mochimonoLibrary?.file?.(record.hash)?.serverStored === false;
+
 async function mediaSource(record) {
   const local = await localBrowserFile(record.hash);
   if (local) return { blob:local, local:true };
-  if (record.localOnly) throw new Error('Media source is unavailable');
+  if (record.localOnly || cloudOriginalMissing(record)) throw new Error('Media source is unavailable');
   const response = await fetch(`/api/objects/${encodeURIComponent(record.hash)}`, { cache:'force-cache' });
   if (!response.ok) throw new Error('Media source is unavailable');
   return { blob:await response.blob(), local:false };
@@ -230,6 +233,7 @@ async function videoResult(record, source) {
 async function heicSource(record) {
   const local = await localBrowserFile(record.hash);
   if (local) return local;
+  if (cloudOriginalMissing(record)) throw new Error('HEIC source is unavailable');
   const response = await fetch(`/api/objects/${encodeURIComponent(record.hash)}`, { cache:'force-cache' });
   if (!response.ok) throw new Error('HEIC source is unavailable');
   return response.blob();

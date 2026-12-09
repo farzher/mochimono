@@ -229,7 +229,7 @@ async function syncPage(library) {
     const files = await readFiles(db, library);
     if (files && hostedLibrary() === library) publish(files, next.imports, stateKey(next));
   }
-  return page.ready ? 30_000 : 850;
+  return page.ready ? 30_000 : response.headers.has('x-mochimono-backup-busy') ? 3000 : 850;
 }
 
 function schedule(delay, latest = Date.now() + delay + 4000) {

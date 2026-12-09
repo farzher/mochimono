@@ -4,13 +4,13 @@ import { mkdir, rm, stat, statfs } from 'node:fs/promises';
 import { join } from 'node:path';
 import http from 'node:http';
 import { pipeline } from 'node:stream/promises';
-import { backupCatalog } from './lib/db.js';
+import { backupCatalog, catalogVisible, originalStored, sourceUpsert } from './lib/db.js';
 import { objectPath, readObject, removeObject, validHash, writeVerifiedObject } from './lib/store.js';
 import { DATA_DIR, TOKEN, db, json, now, readJson, requireAuth } from './lib/server-context.js';
 import { handleServerAuth } from './server-auth.js';
 import { initializeQuota, quotaStats } from './lib/server-quota.js';
 import { serveWeb } from './lib/server-web.js';
-import { handleThumbnails, cleanupThumbnail } from './thumbnail-server.js';
+import { handleThumbnails, cleanupThumbnail, THUMB_VERSION } from './thumbnail-server.js';
 import { handleCollections } from './collections-server.js';
 import { handleBackupPolicy, getDrive } from './backup-policy-server.js';
 import { handleMetadata } from './metadata-server.js';
@@ -50,6 +50,7 @@ const upsertObject = db.prepare(`
   INSERT INTO objects(hash, size, mime, state, created_at) VALUES(?, ?, ?, 'active', ?)
   ON CONFLICT(hash) DO UPDATE SET size = excluded.size, mime = excluded.mime, state = 'active'
 `);
+const publishedObject = db.prepare(`SELECT 1 FROM objects WHERE hash=? AND ${catalogVisible}`);
 const markVerified = db.prepare(`
   INSERT INTO object_integrity(hash, status, checked_at, verified_at, error) VALUES(?, 'healthy', ?, ?, NULL)
   ON CONFLICT(hash) DO UPDATE SET status='healthy', checked_at=excluded.checked_at, verified_at=excluded.verified_at, error=NULL
@@ -209,7 +210,7 @@ async function handleCoreApi(req, res, url) {
       const files = db.prepare(`
         SELECT DISTINCT s.object_hash AS hash, s.original_path AS originalPath
         FROM sources s JOIN objects o ON o.hash = s.object_hash
-        WHERE s.import_id IN (SELECT id FROM imports WHERE source_name = ?) AND o.state = 'active' ${range}
+        WHERE s.import_id IN (SELECT id FROM imports WHERE source_name = ?) AND o.${catalogVisible} ${range}
       `).all(source.sourceName, ...(path ? [prefix, `${path}0`] : []));
       return json(res, 200, { source, path, folders:[], files });
     }
@@ -218,7 +219,7 @@ async function handleCoreApi(req, res, url) {
         SELECT substr(s.original_path, ? + 1) AS rest, o.hash, o.mime, t.object_hash AS thumbnail
         FROM sources s JOIN objects o ON o.hash = s.object_hash
         LEFT JOIN thumbnails t ON t.object_hash = o.hash
-        WHERE s.import_id IN (SELECT id FROM imports WHERE source_name = ?) AND o.state = 'active'
+        WHERE s.import_id IN (SELECT id FROM imports WHERE source_name = ?) AND o.${catalogVisible}
           AND substr(s.original_path, 1, ?) = ?
       )
       SELECT substr(rest, 1, instr(rest, '/') - 1) AS name, COUNT(*) AS files,
@@ -231,23 +232,28 @@ async function handleCoreApi(req, res, url) {
              MIN(s.filename) AS filename, MIN(s.original_path) AS originalPath, MIN(s.mtime) AS mtime,
              CASE WHEN MIN(COALESCE(ir.root_path, '')) = MAX(COALESCE(ir.root_path, '')) THEN MIN(ir.root_path) END AS rootPath,
              mm.captured_at AS capturedAt, mm.source AS embeddedSource,
+             (${originalStored}) AS serverStored, th.created_at AS previewRevision,
              EXISTS (SELECT 1 FROM reviewed_hashes rh WHERE rh.hash = o.hash) AS reviewed,
              (SELECT COUNT(*) FROM replicas r WHERE r.object_hash = o.hash) AS backupCount
       FROM sources s JOIN objects o ON o.hash = s.object_hash
       LEFT JOIN import_roots ir ON ir.import_id = s.import_id
       LEFT JOIN media_metadata mm ON mm.object_hash = o.hash
-      WHERE s.import_id IN (SELECT id FROM imports WHERE source_name = ?) AND o.state = 'active'
+      LEFT JOIN thumbnails th ON th.object_hash=o.hash AND th.version=${THUMB_VERSION}
+      WHERE s.import_id IN (SELECT id FROM imports WHERE source_name = ?) AND o.${catalogVisible}
         AND substr(s.original_path, 1, ?) = ?
         AND instr(substr(s.original_path, ? + 1), '/') = 0
       GROUP BY o.hash, s.original_path
       ORDER BY lower(filename), filename
     `).all(source.sourceName, prefixLength, prefix, prefixLength);
-    return json(res, 200, { source, path, folders, files:files.map(row => ({ ...row, ...sourceTimeline(row) })) });
+    return json(res, 200, { source, path, folders, files:files.map(row => ({ ...row, ...sourceTimeline(row), serverStored:Boolean(row.serverStored), previewReady:Boolean(row.previewRevision) })) });
   }
 
   const objectMatch = /^\/api\/objects\/([a-f0-9]{64})$/.exec(url.pathname);
   if (objectMatch && req.method === 'PUT') {
     const hash = objectMatch[1];
+    const catalogBackup = req.headers['x-mochimono-catalog-backup'] === '1';
+    const removed = () => json(res, 409, { error:'Catalog record was removed' });
+    if (catalogBackup && !publishedObject.get(hash)) return removed();
     const started = Date.now();
     const timing = {};
     const uploadId = req.headers['x-mochimono-upload-id'];
@@ -257,16 +263,22 @@ async function handleCoreApi(req, res, url) {
       const stored = await writeVerifiedObject({ root:DATA_DIR, hash, input:req, timing });
       const mime = String(req.headers['x-mochimono-mime'] || 'application/octet-stream').slice(0, 200);
       const timestamp = now();
+      const stillPublished = !catalogBackup || publishedObject.get(hash);
       db.exec('BEGIN IMMEDIATE');
       try {
-        upsertObject.run(hash, stored.size, mime, timestamp);
-        if (stored.written) markVerified.run(hash, timestamp, timestamp);
+        if (stillPublished) {
+          upsertObject.run(hash, stored.size, mime, timestamp);
+          markVerified.run(hash, timestamp, timestamp);
+        } else if (db.prepare("UPDATE protection_trash SET previous_state='active' WHERE object_hash=?").run(hash).changes) {
+          // A concurrent move to trash still wins. Keep the verified bytes for undo.
+          markVerified.run(hash, timestamp, timestamp);
+        }
         db.exec('COMMIT');
       } catch (error) {
         db.exec('ROLLBACK');
         throw error;
       }
-      return json(res, 201, { hash, size: stored.size });
+      return stillPublished ? json(res, 201, { hash, size: stored.size }) : removed();
     } catch (error) {
       if (!res.destroyed) return json(res, error.status || 400, { error: error.code ? 'Could not store object' : error.message });
       return;
@@ -319,12 +331,7 @@ async function handleCoreApi(req, res, url) {
     for (const hash of hashes) if (!validHash(hash)) return json(res, 400, { error: `Invalid hash: ${hash}` });
     const active = hashSet("SELECT hash FROM objects WHERE state = 'active' AND hash IN", [...new Set(hashes)]);
     for (const hash of hashes) if (!active.has(hash)) return json(res, 400, { error: `Unknown active object: ${hash}` });
-    const insert = db.prepare(`
-      INSERT INTO sources(object_hash, import_id, original_path, filename, mtime, created_at)
-      VALUES(?, ?, ?, ?, ?, ?)
-      ON CONFLICT(import_id, original_path) DO UPDATE SET object_hash = excluded.object_hash, filename = excluded.filename, mtime = excluded.mtime
-      WHERE sources.object_hash IS NOT excluded.object_hash OR sources.filename IS NOT excluded.filename OR sources.mtime IS NOT excluded.mtime
-    `);
+    const insert = sourceUpsert(db);
     try {
       db.exec('BEGIN IMMEDIATE');
       const timestamp = now();
@@ -466,11 +473,15 @@ const server = http.createServer({ requestTimeout:30 * 60_000 }, async (req, res
         !(req.method === 'POST' && url.pathname === '/api/thumbs/check');
       if (needsInventory) await ensureQuota();
       if (res.destroyed) return;
-      if (req.method === 'POST' && ['/api/objects/check', '/api/sources'].includes(url.pathname)) lastBackupRequestAt = Date.now();
+      if (req.method === 'POST' && ['/api/objects/check', '/api/sources', '/api/sources/publish'].includes(url.pathname)) lastBackupRequestAt = Date.now();
       if (req.method === 'GET' && url.pathname === '/api/browse/mirror' &&
-          (!url.searchParams.has('epoch') || url.searchParams.has('after')) &&
-          ((quotaReady && !quotaLoaded) || activeUploads || Date.now() - Math.max(lastUploadAt, lastBackupRequestAt) < 3000)) {
-        return json(res, 429, { error:'Catalog sync paused' }, { 'retry-after':'10' });
+          (!url.searchParams.has('epoch') || url.searchParams.has('after'))) {
+        if (quotaReady && !quotaLoaded) return json(res, 429, { error:'Catalog sync paused' }, { 'retry-after':'10' });
+        // A cold mirror can still discover previews during a long backup. Pace
+        // its bounded snapshot reads instead of waiting for all originals.
+        if (activeUploads || Date.now() - Math.max(lastUploadAt, lastBackupRequestAt) < 3000) {
+          res.setHeader('x-mochimono-backup-busy', '1');
+        }
       }
       for (const route of featureRoutes) if (await route(req, res, url) || res.headersSent) return;
       return await handleCoreApi(req, res, url);
@@ -491,7 +502,7 @@ function listening() {
   if (socketPath) process.send('ready');
   else console.log(`Mochimono listening on http://${HOST}:${PORT}`);
   void warmStorageIdentity();
-  startServerThumbnailWorker(() => activeUploads > 0 || Date.now() - lastUploadAt < 2000, ensureQuota);
+  startServerThumbnailWorker(() => activeUploads > 0 || Date.now() - Math.max(lastUploadAt, lastBackupRequestAt) < 2000, ensureQuota);
 }
 if (socketPath) {
   process.on('disconnect', () => {

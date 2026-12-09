@@ -32,7 +32,7 @@ let wheelNavigationBlockedUntil = 0;
 const image = () => viewerMedia?.querySelector('img') || null;
 const zoomed = () => Math.abs(zoom.scale - 1) > .01;
 const touchZoomed = () => stage?.classList.contains('viewer-touch-zoomed');
-const currentViewerHash = () => viewerOpen?.getAttribute('href')?.match(/\/api\/objects\/([a-f0-9]{64})/)?.[1] || '';
+const currentViewerHash = () => viewerOpen?.dataset.hash || '';
 
 function pixelMetrics(current = image()) {
   if (!current || current.dataset.fullSrc || !current.naturalWidth || !current.naturalHeight) return null;

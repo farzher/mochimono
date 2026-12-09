@@ -104,6 +104,7 @@ async function hasThumbnail(hash){
 
 async function repair(item){
   if(!item||!validHash(item.hash)||!isHeicRecord(item))return null;
+  if(!document.documentElement.classList.contains('client-library')&&window.mochimonoLibrary?.file?.(item.hash)?.serverStored===false)return null;
   if(repaired.has(item.hash)){refreshImages(item.hash);return null}
   if((failedUntil.get(item.hash)||0)>Date.now())return null;
   let pending=repairing.get(item.hash);

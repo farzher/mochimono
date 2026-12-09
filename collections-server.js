@@ -80,6 +80,16 @@ function activeHashes(hashes) {
   return new Set(db.prepare(`SELECT hash FROM objects WHERE state = 'active' AND hash IN (${marks})`).all(...hashes).map(row => row.hash));
 }
 
+const collectionsForHash = db.prepare(`
+  SELECT c.id, c.name
+  FROM collection_members cm
+  JOIN collections c ON c.id = cm.collection_id
+  JOIN objects o ON o.hash = cm.object_hash AND o.state = 'active'
+  WHERE cm.object_hash = ?
+  ORDER BY lower(c.name), c.id
+`);
+export const fileCollections = hash => collectionsForHash.all(hash);
+
 export async function handleCollections(req, res, url) {
   if (!url.pathname.startsWith('/api/collections') && !url.pathname.startsWith('/api/smart-collections')) return false;
 
@@ -134,17 +144,7 @@ export async function handleCollections(req, res, url) {
   const fileMatch = /^\/api\/collections\/file\/([a-f0-9]{64})$/.exec(url.pathname);
   if (fileMatch) {
     if (req.method !== 'GET') json(res, 405, { error: 'Method not allowed' });
-    else {
-      const rows = db.prepare(`
-        SELECT c.id, c.name
-        FROM collection_members cm
-        JOIN collections c ON c.id = cm.collection_id
-        JOIN objects o ON o.hash = cm.object_hash AND o.state = 'active'
-        WHERE cm.object_hash = ?
-        ORDER BY lower(c.name), c.id
-      `).all(fileMatch[1]);
-      json(res, 200, { collections: rows });
-    }
+    else json(res, 200, { collections:fileCollections(fileMatch[1]) });
     return true;
   }
 

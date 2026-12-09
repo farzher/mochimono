@@ -94,6 +94,25 @@ let viewerPreloads = [];
 let viewerImageLoad = null;
 let viewerRequests;
 export const viewerSignal = () => viewerRequests?.signal;
+let viewerDetails;
+export function invalidateHostedViewerDetails() { viewerDetails = undefined; }
+export function hostedViewerDetails(hash, signal = viewerSignal()) {
+  if (viewerDetails?.hash === hash && viewerDetails.signal === signal) return viewerDetails.task;
+  const entry = { hash, signal };
+  entry.task = (async () => {
+    const timeout = AbortSignal.timeout(12_000);
+    const response = await fetch(`/api/browse/file/${encodeURIComponent(hash)}?viewer=1`, {
+      cache:'no-store', signal:signal ? AbortSignal.any([signal, timeout]) : timeout
+    });
+    if (!response.ok) throw new Error(`Could not load viewer details (${response.status})`);
+    return response.json();
+  })().catch(error => {
+    if (viewerDetails === entry) invalidateHostedViewerDetails();
+    throw error;
+  });
+  viewerDetails = entry;
+  return entry.task;
+}
 let viewerCopyStatusTimer = 0;
 let viewerCopyPending = false;
 let scrubbing = false;
@@ -198,6 +217,7 @@ window.mochimonoSearch = {
 
 const objectUrl = file => `/api/objects/${file.hash}`;
 const thumbUrl = file => escapeHtml(previewUrl(file.hash, file.localPreviewReady ? '' : file.previewRevision));
+const canOpenOriginal = file => CLIENT || file.serverStored === true;
 const compactUrl = file => `/api/representations/${file.hash}/compact?v=${encodeURIComponent(file.compactHash)}`;
 
 function preview(file) {
@@ -208,6 +228,9 @@ function preview(file) {
 }
 
 function viewerMedia(file, rapid = false) {
+  if (!canOpenOriginal(file)) return file.previewReady && ['image', 'video'].includes(kind(file))
+    ? `<img alt="${escapeHtml(file.filename)}">`
+    : '<div class="viewer-file-icon">Original unavailable</div>';
   const url = objectUrl(file);
   if (kind(file) === 'image') {
     const preview = CLIENT ? ` src="${thumbUrl(file)}"` : '';
@@ -974,6 +997,7 @@ function loadHostedView(preserve, restore, reorder) {
       browseTask = null;
       if (local && selected && !hostedMirrorFile(selected.hash)) closeViewer({ reveal:false });
       showFiles(files, index, preserve || showingFirst);
+      if (selected) refreshHostedViewer(catalogFile(selected.hash) || hostedMirrorFile(selected.hash));
       if ((local || remote) && library && hostedLibrary() === library) void saveHostedOutline(query, rows, local).catch(() => {});
       if (refreshSaved) setTimeout(() => {
         if (browseController === controller && !controller.signal.aborted) void startBrowse(true, true);
@@ -1235,7 +1259,7 @@ function loadFullViewerImage(file, preferredUrl) {
 function preloadAround() {
   const items = filtered;
   const index = viewerIndex();
-  viewerPreloads = [1, -1].map(step => items[index + step]).filter(Boolean).map(file => {
+  viewerPreloads = [1, -1].map(step => items[index + step]).filter(file => file && canOpenOriginal(file)).map(file => {
     if (kind(file) === 'image') { const image = new Image(); image.src = objectUrl(file); return image; }
     if (kind(file) === 'video') { const video = document.createElement('video'); video.preload = 'metadata'; video.muted = true; video.src = `${objectUrl(file)}#t=0.1`; return video; }
     return null;
@@ -1243,7 +1267,7 @@ function preloadAround() {
 }
 
 async function settleViewerMedia(hash) {
-  if (!selected || selected.hash !== hash || $('#viewer').hidden) return;
+  if (!selected || selected.hash !== hash || $('#viewer').hidden || !canOpenOriginal(selected)) return;
   const value = kind(selected);
   const file = selected;
   const media = $('#viewer-media').firstElementChild;
@@ -1306,6 +1330,7 @@ function settleCurrentViewerMedia() {
 function cancelViewerRead() {
   viewerRequests?.abort();
   viewerRequests = undefined;
+  invalidateHostedViewerDetails();
   if (viewerImageLoad && !CLIENT) viewerImageLoad.removeAttribute('src');
   viewerImageLoad = null;
 }
@@ -1319,12 +1344,17 @@ function renderViewerState() {
   viewerPreloads = [];
   $('#viewer-name').textContent = selected.filename;
   $('#viewer-meta').textContent = viewerMeta(selected);
-  $('#viewer-open').href = objectUrl(selected);
+  const open = $('#viewer-open');
+  open.dataset.hash = selected.hash;
+  open.hidden = !canOpenOriginal(selected);
+  if (open.hidden) open.removeAttribute('href');
+  else open.href = objectUrl(selected);
   $('#viewer-media').innerHTML = viewerMedia(selected, rapid);
   if (!CLIENT && selected.previewReady && ['image', 'video'].includes(kind(selected))) {
     const { hash, previewRevision } = selected;
     const signal = viewerSignal();
     const media = $('#viewer-media').firstElementChild;
+    media.dataset.previewRevision = previewRevision || '';
     void hostedPreview(hash, previewRevision, previewUrl(hash, previewRevision), signal, 'high').then(url => {
       if (url.startsWith('blob:')) {
         if (signal.aborted) { URL.revokeObjectURL(url); return; }
@@ -1332,12 +1362,30 @@ function renderViewerState() {
       }
       if (signal.aborted || !media.isConnected) return;
       if (media.matches('video')) media.poster = url;
-      else if (media.dataset.fullSrc) media.src = url;
+      else if (media.dataset.fullSrc || open.hidden) media.src = url;
     }).catch(() => {});
+  } else if (open.hidden && ['image', 'video'].includes(kind(selected))) {
+    const { hash } = selected;
+    const signal = viewerSignal();
+    void window.mochimonoThumbnails?.ensureHashes([hash]).then(({ ready }) => {
+      if (!signal.aborted && ready.includes(hash)) refreshHostedViewer(catalogFile(hash) || hostedMirrorFile(hash));
+    });
   }
   updateViewerNav();
   if (rapid && window.mochimonoViewerPerformance?.defer?.(settleCurrentViewerMedia)) return;
   settleCurrentViewerMedia();
+}
+
+function refreshHostedViewer(file) {
+  if (!file || selected?.hash !== file.hash) return;
+  const open = $('#viewer-open');
+  const media = $('#viewer-media').firstElementChild;
+  const originalUnavailable = !canOpenOriginal(file);
+  if (open.hidden !== originalUnavailable ||
+      (open.hidden && file.previewReady && (!media?.matches('img') || (file.previewRevision || '') > (media.dataset.previewRevision || '')))) {
+    selected = file;
+    renderViewerState();
+  }
 }
 
 function openViewer(hash, fallback = null) {
@@ -1706,17 +1754,22 @@ async function boot() {
 }
 
 if (!CLIENT) {
+  addEventListener('mochimono:hosted-preview', event => {
+    if (selected?.hash === event.detail.hash && !canOpenOriginal(selected)) {
+      refreshHostedViewer({ ...selected, ...event.detail, previewReady:true });
+    }
+  });
   addEventListener('mochimono:hosted-mirror', () => {
     const local = hostedMirrorSources();
     if (local) { imports = local; renderImports(); }
     else hostedSources = null;
     const params = hostedQuery();
-    if (browseLocal || browseSaved) {
+    if (browseLocal || browseSaved || (!browseTask && canBrowseLocally(new URLSearchParams(params)))) {
       void startBrowse(true, params === browseParams && Boolean(local));
     }
   });
   const order = $('#sort');
-  order.querySelector('[value="date-desc"]').textContent = 'Recently stored';
+  order.querySelector('[value="date-desc"]').textContent = 'Recently added';
   const captured = order.querySelector('[value="date-added"]');
   captured.value = 'date-captured';
   captured.textContent = 'Capture date';

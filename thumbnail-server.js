@@ -6,6 +6,7 @@ import { Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { DATA_DIR, db, json, now, readJson } from './lib/server-context.js';
 import { validHash } from './lib/store.js';
+import { catalogVisible, originalStored } from './lib/db.js';
 import { forgetMedia, reserveMedia } from './lib/server-quota.js';
 
 export const THUMB_VERSION = 1;
@@ -59,6 +60,7 @@ async function writeThumbnail(input, destination) {
   }
 }
 
+const thumbnailObject = db.prepare(`SELECT 1 FROM objects WHERE hash=? AND ${catalogVisible}`);
 const thumbnailRow = db.prepare('SELECT * FROM thumbnails WHERE object_hash=? AND version=?');
 const forgetThumbnail = db.prepare('DELETE FROM thumbnails WHERE object_hash=?');
 
@@ -164,11 +166,11 @@ function missingThumbnails(res, url) {
   if (priorityOnly) {
     const priorityCutoff = new Date(Date.now() - PRIORITY_WINDOW_MS).toISOString();
     objects = db.prepare(`
-      SELECT o.hash, o.size, o.mime, r.requested_at AS requestedAt
+      SELECT o.hash, o.size, o.mime, r.requested_at AS requestedAt, (${originalStored}) AS serverStored
       FROM thumbnail_requests r
       JOIN objects o ON o.hash = r.object_hash
       LEFT JOIN thumbnails t ON t.object_hash = o.hash AND t.version = ?
-      WHERE r.requested_at >= ? AND o.state = 'active' AND t.object_hash IS NULL
+      WHERE r.requested_at >= ? AND o.${catalogVisible} AND t.object_hash IS NULL
         AND EXISTS (SELECT 1 FROM sources s WHERE s.object_hash = o.hash AND s.import_id IN (${importMarks}) AND ${declarationSql})
       ORDER BY r.requested_at DESC, r.object_hash DESC
       LIMIT ?
@@ -177,13 +179,13 @@ function missingThumbnails(res, url) {
     const extensionSql = extensions.map(extension => `lower(s.filename) LIKE '%${extension}'`).join(' OR ');
     // Advance over active hashes even when this slice has no missing previews.
     // LIMIT on the matches alone could scan the entire catalog to return zero.
-    const window = db.prepare("SELECT hash FROM objects WHERE state='active' AND hash>? ORDER BY hash LIMIT 1024").all(after);
+    const window = db.prepare(`SELECT hash FROM objects WHERE ${catalogVisible} AND hash>? ORDER BY hash LIMIT 1024`).all(after);
     const end = window.at(-1)?.hash;
     objects = end ? db.prepare(`
-      SELECT o.hash, o.size, o.mime, NULL AS requestedAt
+      SELECT o.hash, o.size, o.mime, NULL AS requestedAt, (${originalStored}) AS serverStored
       FROM objects o
       LEFT JOIN thumbnails t ON t.object_hash = o.hash AND t.version = ?
-      WHERE o.state = 'active' AND o.hash > ? AND o.hash <= ? AND t.object_hash IS NULL
+      WHERE o.${catalogVisible} AND o.hash > ? AND o.hash <= ? AND t.object_hash IS NULL
         AND EXISTS (SELECT 1 FROM sources s WHERE s.object_hash=o.hash AND s.import_id IN (${importMarks})
           AND ${declarationSql} AND (o.mime LIKE 'image/%' OR o.mime LIKE 'video/%' OR ${extensionSql}))
       ORDER BY o.hash LIMIT ?
@@ -217,7 +219,7 @@ function thumbnailStatuses(hashes, includeSource) {
     FROM objects o
     LEFT JOIN thumbnails t ON t.object_hash = o.hash AND t.version = ?
     LEFT JOIN thumbnail_backfill_failures f ON f.object_hash=o.hash
-    WHERE o.state = 'active' AND o.hash IN (${marks})
+    WHERE o.${catalogVisible} AND o.hash IN (${marks})
   `).all(THUMB_VERSION, ...hashes);
 }
 
@@ -288,7 +290,7 @@ function requestThumbnails(hashes) {
 }
 
 async function uploadThumbnail(req, res, hash) {
-  if (!db.prepare("SELECT 1 FROM objects WHERE hash = ? AND state = 'active'").get(hash)) return json(res, 404, { error:'Object not found' });
+  if (!thumbnailObject.get(hash)) return json(res, 404, { error:'Object not found' });
   const version = Number(req.headers['x-mochimono-thumb-version'] || THUMB_VERSION);
   if (version !== THUMB_VERSION) return json(res, 400, { error:'Unsupported thumbnail version' });
   const mime = String(req.headers['content-type'] || '').split(';')[0].trim().toLowerCase();
@@ -299,13 +301,14 @@ async function uploadThumbnail(req, res, hash) {
     width:integerHeader(req, 'x-mochimono-width'), height:integerHeader(req, 'x-mochimono-height'),
     duration:durationHeader(req), sourceMime:String(req.headers['x-mochimono-source-mime'] || '').slice(0, 200)
   });
+  if (!result) return json(res, 404, { error:'Object not found' });
   json(res, 201, { ok:true, hash, version:THUMB_VERSION, ...result });
 }
 
 export async function saveThumbnail(hash, input, { width, height, duration = null, sourceMime = '', onlyMissing = false }) {
   const previous = uploadLocks.get(hash) || Promise.resolve();
   const operation = previous.catch(() => {}).then(async () => {
-    if (!db.prepare("SELECT 1 FROM objects WHERE hash=? AND state='active'").get(hash)) return null;
+    if (!thumbnailObject.get(hash)) return null;
     const current = thumbnailRow.get(hash, THUMB_VERSION);
     if (onlyMissing && current) return null;
     const revision = new Date(Math.max(Date.now(), (Date.parse(current?.created_at) || 0) + 1)).toISOString();

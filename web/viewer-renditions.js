@@ -1,5 +1,5 @@
 import { previewUrl } from './preview-url.js';
-import { viewerSignal } from './library-app.js';
+import { hostedViewerDetails, invalidateHostedViewerDetails, viewerSignal } from './library-app.js';
 
 const CLIENT = document.documentElement.classList.contains('client-library');
 const viewer = document.querySelector('#viewer');
@@ -63,10 +63,9 @@ if (viewer && viewerOpen && viewerMedia && viewerMeta && actions) {
   }
 
   async function readRendition(originalHash, signal) {
-    if (CLIENT) {
-      const local = await readJson(`/api/renditions/${encodeURIComponent(originalHash)}`);
-      if (local?.rendition) return { ...local.rendition, remote:false };
-    }
+    if (!CLIENT) return (await hostedViewerDetails(originalHash, signal)).rendition;
+    const local = await readJson(`/api/renditions/${encodeURIComponent(originalHash)}`);
+    if (local?.rendition) return { ...local.rendition, remote:false };
     const remote = await readJson(`/api/representations/${encodeURIComponent(originalHash)}/rendition`, signal);
     return remote?.rendition ? { ...remote.rendition, remote:true } : null;
   }
@@ -271,7 +270,10 @@ if (viewer && viewerOpen && viewerMedia && viewerMeta && actions) {
   const viewerRenditionChanges = new MutationObserver(() => requestAnimationFrame(() => sync().catch(() => {})));
   viewerRenditionChanges.observe(viewerOpen, { attributes:true, attributeFilter:['href'] });
   viewerRenditionChanges.observe(viewer, { attributes:true, attributeFilter:['hidden'] });
-  window.addEventListener('mochimono:work-changed', () => sync().catch(() => {}));
+  window.addEventListener('mochimono:work-changed', () => {
+    if (!CLIENT) invalidateHostedViewerDetails();
+    sync().catch(() => {});
+  });
   window.addEventListener('mochimono:catalog-updated', () => sync().catch(() => {}));
   if (CLIENT) setInterval(() => { if (!viewer.hidden && currentHash) sync().catch(() => {}); }, 2500);
   sync().catch(() => {});
