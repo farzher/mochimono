@@ -38,9 +38,11 @@ export function cloudFolderActivity(progress) {
   const { phase } = progress;
   if (phase === 'Uploading previews') return { label:phase, detail:'' };
   if (phase !== 'Uploading to Cloud' && !['Publishing Cloud catalog', 'Retrying Cloud catalog'].includes(phase)) return null;
-  const label = phase === 'Uploading to Cloud' ? 'Uploading originals' : phase;
-  const count = `${files.done.toLocaleString()} / ${files.total.toLocaleString()}`;
-  return { label, fraction:files.done / files.total, detail:[count, cloudBatchDetail(progress)].filter(Boolean).join(' · ') };
+  const uploading = phase === 'Uploading to Cloud';
+  const label = uploading ? 'Uploading originals' : phase;
+  const done = uploading ? files.done : progress.checked;
+  const count = done == null ? '' : `${done.toLocaleString()} / ${files.total.toLocaleString()}`;
+  return { label, fraction:done == null ? null : done / files.total, detail:[count, cloudBatchDetail(progress)].filter(Boolean).join(' · ') };
 }
 
 export function folderUploadProgress(progress, bytes, duration) {

@@ -5,6 +5,7 @@ import { setImmediate as yieldToRequests } from 'node:timers/promises';
 import { cleanupThumbnail, PRIORITY_WINDOW_MS, THUMB_VERSION } from './thumbnail-server.js';
 import { BACKUP_TARGETS, evaluateBackup } from './lib/backup-health.js';
 import { storageIdentity } from './lib/storage-identity.js';
+import { inventoriedMediaSize } from './lib/server-quota.js';
 import { catalogVisible, originalStored, sourceUpsert } from './lib/db.js';
 
 const LEVELS = ['disposable', 'normal', 'important', 'critical'];
@@ -1083,18 +1084,27 @@ async function checkCloudObjects(req, res, publish) {
     } catch (error) { db.exec('ROLLBACK'); throw error; }
   }
   const checked = rows.filter(row => hashes.has(row.hash) && !row.suppressed);
-  const candidates = checked.filter(row => row.available);
   const active = new Set();
+  const diskChecks = [];
+  for (const row of checked) {
+    if (!row.available) continue;
+    const path = objectPath(DATA_DIR, row.hash);
+    // Publish runs after quota initialization. Don't stat a confirmed original
+    // twice on resume. Explicit object checks still inspect the filesystem.
+    if (publish && inventoriedMediaSize(path) === row.size) active.add(row.hash);
+    else diskChecks.push({ ...row, path });
+  }
+  const inventoryHits = active.size;
   const catalogReadAt = Date.now();
   let at = 0;
-  await Promise.all(Array.from({ length:Math.min(8,candidates.length) }, async () => {
-    while (!res.destroyed && at < candidates.length) {
-      const row = candidates[at++];
-      const info = await stat(objectPath(DATA_DIR,row.hash)).catch(() => null);
-      if (info?.isFile() && info.size === row.size) active.add(row.hash);
+  await Promise.all(Array.from({ length:Math.min(8,diskChecks.length) }, async () => {
+    while (!res.destroyed && at < diskChecks.length) {
+      const { hash, path, size } = diskChecks[at++];
+      const info = await stat(path).catch(() => null);
+      if (info?.isFile() && info.size === size) active.add(hash);
     }
   }));
-  if (Date.now() - started >= 5000) console.warn(`Cloud ${publish ? 'publish' : 'check'} (${rows.length} hashes, ${at} disk checks): body ${bodyReadAt - started} ms, catalog ${catalogReadAt - bodyReadAt} ms, disk ${Date.now() - catalogReadAt} ms`);
+  if (Date.now() - started >= 5000) console.warn(`Cloud ${publish ? 'publish' : 'check'} (${rows.length} hashes, ${inventoryHits} inventory hits, ${at} disk checks): body ${bodyReadAt - started} ms, catalog ${catalogReadAt - bodyReadAt} ms, disk ${Date.now() - catalogReadAt} ms`);
   if (res.destroyed) return;
   const demandSince = publish && new Date(Date.now() - PRIORITY_WINDOW_MS).toISOString();
   json(res, 200, { known:[...active], missing:checked.filter(row => !active.has(row.hash)).map(row => row.hash), ignored:[...ignored],
