@@ -5,7 +5,7 @@ import { compareText, packOutline, sortHostedFiles, sqliteLower, unpackOutline }
 const idle = () => new Promise(resolve => setTimeout(resolve, 0));
 let records, imports, stamp, byName, byId, sourceNames, sourceOptions, search;
 let started, timer, task, foreground = 0, lastConfirmed = 0, restoreBlocked = false;
-const outlineKey = 'file-date-outline';
+const outlineKey = 'outline';
 const stateKey = item => `${item?.epoch}/${item?.seq}/${item?.after}/${item?.ready}`;
 
 export async function readHostedOutline(library, params) {
@@ -26,7 +26,7 @@ export async function readHostedOutline(library, params) {
 let savedOutline;
 export async function saveHostedOutline(params, files, local) {
   const query = new URLSearchParams(params);
-  if (query.get('sort') !== 'date-desc' || [...query.keys()].some(key => !['sort', 'type', 'sensitive'].includes(key))) return;
+  if (query.get('sort') !== 'date-added' || [...query.keys()].some(key => !['sort', 'type', 'sensitive'].includes(key))) return;
   const library = hostedLibrary();
   const key = local ? stamp : null;
   const id = `${key}/${params}`;

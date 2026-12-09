@@ -23,7 +23,7 @@ export async function handleSourceScopeServer(req, res, url) {
     db.exec('BEGIN IMMEDIATE');
     db.prepare(`
       INSERT INTO import_scopes(import_id, scope) VALUES(?, ?)
-      ON CONFLICT(import_id) DO UPDATE SET scope = excluded.scope
+      ON CONFLICT(import_id) DO UPDATE SET scope = excluded.scope WHERE import_scopes.scope != excluded.scope
     `).run(importId, scope);
     db.exec('COMMIT');
     json(res, 200, { ok: true, importId, scope });

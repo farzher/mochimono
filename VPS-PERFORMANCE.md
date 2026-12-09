@@ -13,6 +13,12 @@ The local-only Windows Agent was responsive. Hosted browsing and Cloud backups o
 
 ## Changes and next steps
 
+### Cold opens and Cloud backup
+
+- Hosted libraries open on Recently added by default, so the indexed outline can paint the first cards before the full response arrives. The loading state is visible once access is confirmed, and storage usage only loads when Storage and protection is opened. A catalog stream that is still delivering data no longer hits a total-duration cutoff.
+- Cloud backup publishes and uploads originals in bounded batches. Reused hashes can go first; new hashes get saved locally between batches. Bulk preview generation no longer gates original uploads. Cloud source setup does not wait for a quota inventory, but media writes still do and still verify SHA-256 before durable install.
+- Agent directory reads run in short batches, and each file read or hash resolves its drive once rather than at every chunk. These changes reduce filesystem work; they do not remove the VPS storage bottleneck measured above. No new VPS timings were collected.
+
 ### Hosted browser mirror — VPS redeploy, no Agent update
 
 - **Cold grid, no pagination:** Recently stored and Largest seek the active-object date/size indexes and flush the first matching batch so visible previews can start loading. The rest of the same compressed response fills out the full virtual grid, count and timeline without scrolling requests or a Load more button. Selective filters may need several slices to find matches. Name and Capture date need the complete outline before sorting. Catalog responses carry card metadata, not preview bytes or originals; hosted compact badges use that metadata instead of polling separately.

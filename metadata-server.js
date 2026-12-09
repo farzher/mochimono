@@ -254,6 +254,7 @@ export async function handleMetadata(req, res, url) {
     const upsert = db.prepare(`
       INSERT INTO import_roots(import_id, device_name, root_path, updated_at) VALUES(?, ?, ?, ?)
       ON CONFLICT(import_id) DO UPDATE SET device_name=excluded.device_name, root_path=excluded.root_path, updated_at=excluded.updated_at
+      WHERE import_roots.device_name IS NOT excluded.device_name OR import_roots.root_path IS NOT excluded.root_path
     `);
     const timestamp = now();
     let changed = 0;

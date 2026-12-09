@@ -35,6 +35,9 @@ const path = "COALESCE((SELECT MIN(original_path) FROM sources WHERE object_hash
 const root = `(SELECT CASE WHEN MIN(COALESCE(ir.root_path,''))=MAX(COALESCE(ir.root_path,'')) THEN MIN(ir.root_path) END
   FROM sources s LEFT JOIN import_roots ir ON ir.import_id=s.import_id WHERE s.object_hash=o.hash)`;
 const mtime = '(SELECT MIN(mtime) FROM sources WHERE object_hash=o.hash)';
+const sourceFields = `(SELECT json_array(MIN(s.filename), MIN(s.original_path),
+  CASE WHEN MIN(COALESCE(ir.root_path,''))=MAX(COALESCE(ir.root_path,'')) THEN MIN(ir.root_path) END, MIN(s.mtime))
+  FROM sources s LEFT JOIN import_roots ir ON ir.import_id=s.import_id WHERE s.object_hash=o.hash)`;
 const date = row => sourceTimeline({ ...row, createdAt:null });
 
 const sources = db.prepare('SELECT MIN(id) AS id, source_name AS sourceName FROM imports GROUP BY source_name ORDER BY source_name COLLATE NOCASE, source_name');
@@ -46,7 +49,8 @@ const fileFields = `o.hash, o.size, o.mime, o.created_at AS createdAt, o.created
   mm.captured_at AS capturedAt, mm.source AS embeddedSource`;
 const metadataJoin = 'LEFT JOIN media_metadata mm ON mm.object_hash=o.hash';
 const replicas = '(SELECT COUNT(*) FROM replicas WHERE object_hash=o.hash)';
-const cards = db.prepare(`SELECT ${fileFields},
+const cards = db.prepare(`SELECT o.hash, o.size, o.mime, o.created_at AS createdAt, o.created_at AS addedAt,
+  ${sourceFields} AS source, mm.captured_at AS capturedAt, mm.source AS embeddedSource,
   COALESCE(NULLIF(mm.width,0), th.width, 0) AS width, COALESCE(NULLIF(mm.height,0), th.height, 0) AS height,
   th.created_at AS previewRevision, th.duration, rd.rendition_hash AS compactHash,
   ${stored} AS serverStored, ${replicas} AS backupCount,
@@ -58,9 +62,12 @@ const cards = db.prepare(`SELECT ${fileFields},
   WHERE ${catalogVisible('o')} AND (o.state='active' OR EXISTS(SELECT 1 FROM sources WHERE object_hash=o.hash))`);
 
 function cardRows(hashes, includeRoot = false) {
-  const rows = new Map(cards.all(JSON.stringify(hashes)).map(row => {
-    const { mtime, embeddedSource, rootPath, ...file } = row;
-    return [row.hash, { ...file, ...(includeRoot ? { rootPath } : {}), ...date(row), serverStored:Boolean(row.serverStored), previewReady:Boolean(row.previewRevision) }];
+  const rows = new Map(cards.all(JSON.stringify(hashes)).map(({ source, embeddedSource, ...file }) => {
+    const [filename, originalPath, rootPath, mtime] = JSON.parse(source);
+    file.filename = filename ?? file.hash;
+    file.originalPath = originalPath ?? '';
+    return [file.hash, { ...file, ...(includeRoot ? { rootPath } : {}), ...date({ ...file, rootPath, mtime, embeddedSource }),
+      serverStored:Boolean(file.serverStored), previewReady:Boolean(file.previewRevision) }];
   }));
   return hashes.map(hash => rows.get(hash)).filter(Boolean);
 }
@@ -194,10 +201,7 @@ async function browse(req, res, params) {
   const tied = orderKey && db.prepare(`${ordered} AND ${orderKey}=? AND hash>? ORDER BY hash LIMIT ?`);
   const older = orderKey && db.prepare(`${ordered} AND ${orderKey}<? ORDER BY ${orderKey} DESC, hash LIMIT ?`);
   const outline = db.prepare(`SELECT o.hash, o.mime, o.size, o.created_at AS createdAt,
-    (SELECT json_array(MIN(s.filename), MIN(s.original_path),
-      CASE WHEN MIN(COALESCE(ir.root_path,''))=MAX(COALESCE(ir.root_path,'')) THEN MIN(ir.root_path) END,
-      MIN(s.mtime))
-      FROM sources s LEFT JOIN import_roots ir ON ir.import_id=s.import_id WHERE s.object_hash=o.hash) AS source,
+    ${sourceFields} AS source,
     COALESCE(NULLIF(mm.width,0), th.width, 0) AS width, COALESCE(NULLIF(mm.height,0), th.height, 0) AS height,
     th.created_at AS previewRevision, rd.rendition_hash AS compactHash,
     ${stored} AS serverStored, ${replicas} AS backupCount,

@@ -1,4 +1,6 @@
-import { defaultFileType } from './search-query.js';
+import { defaultFileSort, defaultFileType } from './search-query.js';
+
+const defaultSort = defaultFileSort(document.documentElement.classList.contains('client-library'));
 
 const search = document.querySelector('#search');
 const source = document.querySelector('#source');
@@ -25,7 +27,7 @@ function targetUrl() {
   const query = String(search?.value || '').trim();
   const origin = String(source?.value || '');
   const kind = String(type?.value || '');
-  const order = String(sort?.value || 'date-desc');
+  const order = String(sort?.value || defaultSort);
   const whereMode = String(where?.value || '');
   const protectionMode = String(protection?.value || '');
 
@@ -36,7 +38,7 @@ function targetUrl() {
     url.searchParams.set('type', typeParam);
   } else url.searchParams.delete('type');
 
-  if (order && order !== 'date-desc') url.searchParams.set('sort', order); else url.searchParams.delete('sort');
+  if (order && order !== defaultSort) url.searchParams.set('sort', order); else url.searchParams.delete('sort');
   if (whereMode) url.searchParams.set('where', whereMode); else url.searchParams.delete('where');
   if (protectionMode) url.searchParams.set('protection', protectionMode); else url.searchParams.delete('protection');
   return url;
@@ -97,7 +99,7 @@ function restoreFilters(preserveInitialOwnedSort = false) {
 
   // Similar and Visual can be restored from local UI state before this module
   // installs. Preserve that initial choice and make the URL canonical instead
-  // of interpreting an absent sort= parameter as Newest.
+  // of interpreting an absent sort= parameter as the default sort.
   const initialSort = String(sort?.value || '');
   if (preserveInitialOwnedSort && !url.searchParams.has('sort') && ['similar','visual'].includes(initialSort)) {
     url.searchParams.set('sort', initialSort);
@@ -115,8 +117,8 @@ function restoreFilters(preserveInitialOwnedSort = false) {
     const safeType = type?.querySelector(`option[value="${CSS.escape(wantedType)}"]`) ? wantedType : defaultType;
     dispatchIfChanged(type, safeType);
 
-    const wantedSort = url.searchParams.get('sort') || 'date-desc';
-    const safeSort = sort?.querySelector(`option[value="${CSS.escape(wantedSort)}"]`) ? wantedSort : 'date-desc';
+    const wantedSort = url.searchParams.get('sort') || defaultSort;
+    const safeSort = sort?.querySelector(`option[value="${CSS.escape(wantedSort)}"]`) ? wantedSort : defaultSort;
     dispatchIfChanged(sort, safeSort);
 
     const wantedWhere = url.searchParams.get('where') || '';

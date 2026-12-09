@@ -1,4 +1,4 @@
-import { buildSearchText, defaultFileType, fileKind, isVisualMedia, matchesDetails, matchesSmart, normalizeText, queryTerms } from './search-query.js';
+import { buildSearchText, defaultFileSort, defaultFileType, fileKind, isVisualMedia, matchesDetails, matchesSmart, normalizeText, queryTerms } from './search-query.js';
 import { sortRandom } from './random-sort.js';
 import { installRailHover, nameRailEntries, nameRailLabel } from './rail-hover.js';
 import { preferDate } from './local-date.js';
@@ -81,7 +81,8 @@ const selectedSourceScope = () => localScopes.get(sourcePath) || browserScopes.g
 let locationHashes = null;
 let protectionFilter = $('#protectionFilter')?.value || '';
 let view = 'grid';
-let sort = 'date-desc';
+let sort = defaultFileSort(CLIENT);
+$('#sort').value = sort;
 let selected = null;
 let folderImportId = '';
 let folderPath = '';
@@ -885,27 +886,32 @@ function hostedQuery() {
 }
 
 function openHostedApp() {
-  const opening = logout.hidden;
   login.hidden = true;
   app.hidden = false;
   logout.hidden = false;
   finishBoot();
-  if (opening) setTimeout(loadStats, 0);
 }
 
 async function fetchHostedOutline(params, signal, library, showFirst) {
   const url = `/api/browse?${params}`;
-  const options = { signal:AbortSignal.any([signal, AbortSignal.timeout(120_000)]) };
-  const response = await (library ? hostedFetch(url, library, options) : fetch(url, options));
-  if ([401, 403].includes(response.status)) void hostedSession(true);
-  if (!response.ok) throw Object.assign(new Error(`Library outline unavailable (${response.status})`), { unauthorized:response.status === 401 });
+  const stalled = new AbortController();
+  const options = { signal:AbortSignal.any([signal, stalled.signal]) };
   const sort = params.get('sort');
   if (sort !== 'date-added' && sort !== 'size-desc') showFirst = null;
-  const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
   const files = [];
-  let pending = '';
+  let pending = '', reader, timer;
+  const waitForBytes = () => {
+    clearTimeout(timer);
+    timer = setTimeout(() => stalled.abort(new Error('Library response stalled')), 120_000);
+  };
   try {
+    waitForBytes();
+    const response = await (library ? hostedFetch(url, library, options) : fetch(url, options));
+    if ([401, 403].includes(response.status)) void hostedSession(true);
+    if (!response.ok) throw Object.assign(new Error(`Library outline unavailable (${response.status})`), { unauthorized:response.status === 401 });
+    reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
     for (;;) {
+      waitForBytes();
       const { value, done } = await reader.read();
       if (done) break;
       const lines = (pending + value).split('\n');
@@ -920,9 +926,12 @@ async function fetchHostedOutline(params, signal, library, showFirst) {
     }
     if (pending) throw new Error('Incomplete library outline');
   } catch (error) {
-    await reader.cancel().catch(() => {});
+    await reader?.cancel().catch(() => {});
     throw error;
-  } finally { reader.releaseLock(); }
+  } finally {
+    clearTimeout(timer);
+    reader?.releaseLock();
+  }
   return sortHostedFiles(files, sort);
 }
 
@@ -1531,7 +1540,7 @@ window.mochimonoLibrary = {
       paintCatalogUpdates();
     }
   },
-  setSort(value) { sort = String(value || 'date-desc'); $('#sort').value = sort; applyFilters(true); },
+  setSort(value) { sort = String(value || defaultFileSort(CLIENT)); $('#sort').value = sort; applyFilters(true); },
   setSourcePath(path, { scope, browserId, folderHashes = null, folderStatus = '' } = {}) {
     sourcePath = normalizedPath(path);
     sourceFolderHashes = folderHashes;
@@ -1749,6 +1758,7 @@ async function boot() {
     return;
   }
   await new Promise(resolve => setTimeout(resolve, 0));
+  if ((await hostedSession())?.library) openHostedApp();
   hostedStarted = true;
   await startBrowse(false, false, true);
   startHostedMirror();
@@ -1772,7 +1782,9 @@ if (!CLIENT) {
   browseStatus.querySelector('button').onclick = () => { void startBrowse(true); };
   const protection = $('#drives').closest('details');
   protection.addEventListener('toggle', () => {
-    if (protection.open && !$('#drives').textContent) loadDrives().catch(() => {});
+    if (!protection.open) return;
+    void loadStats();
+    if (!$('#drives').textContent) loadDrives().catch(() => {});
   });
   const filters = $('.library-filter-menu');
   filters.addEventListener('toggle', () => { if (filters.open) readHostedSources().catch(console.warn); });

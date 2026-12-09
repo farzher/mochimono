@@ -195,8 +195,11 @@ async function handleCoreApi(req, res, url) {
   if (importMatch && req.method === 'POST') {
     const sourceName = String((await readJson(req)).sourceName || '').trim();
     if (!sourceName) return json(res, 400, { error: 'sourceName is required' });
-    const result = db.prepare('UPDATE imports SET source_name = ? WHERE id = ?').run(sourceName, Number(importMatch[1]));
-    return result.changes ? json(res, 200, { ok: true, sourceName }) : json(res, 404, { error: 'Import not found' });
+    const id = Number(importMatch[1]);
+    const existing = db.prepare('SELECT source_name FROM imports WHERE id=?').get(id);
+    if (!existing) return json(res, 404, { error:'Import not found' });
+    if (existing.source_name !== sourceName) db.prepare('UPDATE imports SET source_name=? WHERE id=?').run(sourceName, id);
+    return json(res, 200, { ok:true, sourceName });
   }
 
   if (req.method === 'GET' && url.pathname === '/api/folders') {
@@ -285,8 +288,10 @@ async function handleCoreApi(req, res, url) {
       }
       return stillPublished ? json(res, 201, { hash, size: stored.size }) : removed();
     } catch (error) {
-      if (!res.destroyed) return json(res, error.status || 400, { error: error.code ? 'Could not store object' : error.message });
-      return;
+      if (res.destroyed) return;
+      if (error.status) return json(res, error.status, { error:error.message });
+      if (error.code === 'ENOSPC' || error.code === 'EDQUOT') return json(res, 507, { error:'Server storage is full' });
+      throw error;
     } finally {
       activeUploads--;
       lastUploadAt = Date.now();
@@ -479,8 +484,8 @@ const server = http.createServer({ requestTimeout:30 * 60_000 }, async (req, res
       // Read the catalog and existing previews without waiting for the disk
       // inventory. Writes and other work still wait for quota accounting.
       const read = req.method === 'GET' || req.method === 'HEAD';
-      const needsInventory = read ? ['/api/stats', '/api/catalog/export'].includes(url.pathname) :
-        !(req.method === 'POST' && url.pathname === '/api/thumbs/check');
+      const catalogOnly = req.method === 'POST' && /^\/api\/(?:thumbs\/check|imports(?:\/\d+)?|import-roots|import-scope|protection\/rules\/import\/\d+)$/.test(url.pathname);
+      const needsInventory = read ? ['/api/stats', '/api/catalog/export'].includes(url.pathname) : !catalogOnly;
       if (needsInventory) await ensureQuota();
       if (res.destroyed) return;
       if (req.method === 'POST' && ['/api/objects/check', '/api/sources', '/api/sources/publish'].includes(url.pathname)) lastBackupRequestAt = Date.now();
