@@ -4,7 +4,8 @@ import { installRailHover, nameRailEntries, nameRailLabel } from './rail-hover.j
 import { preferDate } from './local-date.js';
 import { previewUrl } from './preview-url.js';
 import { hostedPreview, hostedSession } from './hosted-cache.js';
-import { canBrowseLocally, hostedMirrorFile, hostedMirrorSources, localHostedPage, nudgeHostedMirror, readHostedQuickPage, saveHostedQuickPage, startHostedMirror } from './hosted-mirror.js';
+import { canBrowseLocally, hostedMirrorFile, hostedMirrorSources, localHostedFiles, nudgeHostedMirror, readHostedOutline, restoreHostedMirror, saveHostedOutline, startHostedMirror } from './hosted-mirror.js';
+import { sortHostedFiles, unpackOutline } from './hosted-outline.js';
 
 const $ = selector => document.querySelector(selector);
 const $$ = selector => [...document.querySelectorAll(selector)];
@@ -101,12 +102,11 @@ let lastScrubTarget = -1;
 let lastRailKey = '';
 let bootGeneration = 0;
 let catalogSync = null;
-const pager = $('#browsePager');
-let browseEdgeFrame;
-let browseController, browseTask, browseTimer, browseParams, nextAfter;
+const browseStatus = $('#browseStatus');
+let browseController, browseTask, browseTimer, browseParams, renderedBrowseParams;
 let hostedStarted = false;
 let browseLocal = false;
-let browseQuick = false;
+let browseSaved = false;
 let hostedSources;
 let hostedTag = '';
 const savedSensitiveMode = !CLIENT && localStorage.getItem('mochimono-sensitive-media-mode');
@@ -308,7 +308,7 @@ function renderFileCount(count = filtered.length) {
     return;
   }
   element.textContent = sourceFolderStatus ? '' : `${Number(count).toLocaleString()} shown`;
-  element.title = CLIENT || browseLocal ? 'Files in this view' : 'Files loaded in this view';
+  element.title = 'Files in this view';
 }
 
 function timelineMs(file) { return (CLIENT ? sort === 'date-added' : sort === 'date-desc') ? file.addedMs || file.dateMs || 0 : file.dateMs || 0; }
@@ -324,8 +324,7 @@ const dayLabel = file => timelineMs(file) ? timelineDate(file).toLocaleDateStrin
 function gridModel() {
   return {
     version:catalogVersion,
-    paged:!CLIENT && !browseLocal,
-    more:!CLIENT && Boolean(nextAfter),
+    loading:!CLIENT && !filtered.length && !browseStatus.hidden && browseStatus.querySelector('button').hidden,
     home:CLIENT && !exactFolderFiles && !sourcePath && !folderImportId && !importId && type === defaultFileType('grid') && !locationFilter &&
       !protectionFilter && !collectionHashes && sort === 'date-desc' && !$('#search').value.trim(),
     sort:exactFolderFiles && !['date-desc', 'date-added', 'size-desc', 'name-asc', 'random'].includes(sort) ? 'date-desc' : sort,
@@ -484,7 +483,7 @@ function syncSentinels() {
   const virtual = view === 'list';
   topScrollSentinel.hidden = !virtual || renderOffset <= 0;
   $('#scroll-sentinel').hidden = !virtual || renderEnd >= filtered.length;
-  if (!CLIENT && nextAfter && renderEnd >= filtered.length) queueBrowseEdge();
+
 }
 
 function resetMarkup() {
@@ -495,7 +494,7 @@ function resetMarkup() {
   } else if (folderState === 'error') {
     if (exactFolderFiles) filesElement.replaceChildren();
     else filesElement.innerHTML = '<div class="empty" role="status">Couldn’t load this folder.</div>';
-  } else if (!CLIENT && !filtered.length && nextAfter) {
+  } else if (!CLIENT && !filtered.length && !browseStatus.hidden) {
     filesElement.replaceChildren();
   } else if (!filtered.length) {
     const message = folderState === 'ignored' ? 'Folder ignored.' :
@@ -772,7 +771,7 @@ function updateRailActive() {
 function renderRail() {
   if (view === 'grid') return;
   const rail = $('#dateRail');
-  rail.hidden = !CLIENT || !filtered.length;
+  rail.hidden = !filtered.length;
   document.documentElement.classList.toggle('library-scroll', !rail.hidden);
   if (rail.hidden) {
     lastRailKey = '';
@@ -869,79 +868,79 @@ function openHostedApp() {
   finishBoot();
 }
 
-function queueBrowseEdge() {
-  if (browseEdgeFrame) return;
-  browseEdgeFrame = requestAnimationFrame(() => {
-    browseEdgeFrame = 0;
-    if (!nextAfter || browseTask || pager.hidden || !pager.querySelector('button').hidden ||
-        browseController.signal.aborted || !$('#viewer').hidden) return;
-    // Wait for the last page's layout, not the edge of the old grid.
-    if (view === 'grid' ? window.mochimonoStableGrid?.count() !== filtered.length : renderEnd < filtered.length) return;
-    const { top, bottom } = pager.getBoundingClientRect();
-    if (top <= innerHeight + 240 && bottom >= 0) void loadBrowsePage(true);
-  });
+async function fetchHostedOutline(params, signal) {
+  const response = await fetch(`/api/browse?${params}`, { signal:AbortSignal.any([signal, AbortSignal.timeout(120_000)]) });
+  if ([401, 403].includes(response.status)) void hostedSession(true);
+  if (!response.ok) throw Object.assign(new Error(`Library outline unavailable (${response.status})`), { unauthorized:response.status === 401 });
+  const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
+  const files = [];
+  let pending = '';
+  try {
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      const lines = (pending + value).split('\n');
+      pending = lines.pop();
+      for (const line of lines) for (const row of JSON.parse(line)) files.push(unpackOutline(row));
+    }
+    if (pending) throw new Error('Incomplete library outline');
+  } catch (error) {
+    await reader.cancel().catch(() => {});
+    throw error;
+  } finally { reader.releaseLock(); }
+  return sortHostedFiles(files, params.get('sort'));
 }
 
-function loadBrowsePage(append = false, preserve = false, quick = false) {
-  if (browseTask) return browseTask;
+function loadHostedView(preserve, restore, reorder) {
   const controller = browseController;
-  const params = new URLSearchParams(browseParams);
-  if (append) params.set('after', nextAfter);
-  const button = pager.querySelector('button');
-  const status = pager.querySelector('span');
-  const local = !append && canBrowseLocally(params);
-  pager.hidden = local;
+  const query = browseParams;
+  const params = new URLSearchParams(query);
+  const button = browseStatus.querySelector('button');
+  const status = browseStatus.querySelector('span');
+  browseStatus.hidden = preserve;
+  status.textContent = 'Loading library…';
   button.hidden = true;
-  pager.classList.add('empty');
-  status.textContent = 'Loading…';
-  let settled = false;
-  if (quick) void readHostedQuickPage(browseParams).then(files => {
-    if (!files || settled || controller.signal.aborted) return;
-    catalog = filtered = browseFiles = files.map(normalizeFile);
-    catalogIndex = filteredIndex = new Map(catalog.map((file, index) => [file.hash, index]));
-    renderEnd = catalog.length;
-    preserve = browseQuick = true;
-    openHostedApp();
-    if (view === 'list') renderFileCount();
-    renderFiles();
-    startHostedMirror();
-  }).catch(() => {});
   browseTask = (async () => {
     try {
-      const page = local ? await localHostedPage(params, controller.signal) :
-        await request(`/api/browse?${params}`, { signal:AbortSignal.any([controller.signal, AbortSignal.timeout(35_000)]) });
-      settled = true;
-      if (controller.signal.aborted) return false;
-      if (local) void saveHostedQuickPage(browseParams, page.files.slice(0, PAGE)).catch(() => {});
-      const files = append ? catalog : [];
-      const index = append ? catalogIndex : new Map();
-      if (!append) fileDates.clear();
-      for (let i = 0; i < page.files.length; i++) {
-        if (local && i && i % 1500 === 0) {
-          await new Promise(resolve => setTimeout(resolve, 0));
-          if (controller.signal.aborted) return false;
+      let saved = null;
+      if (!reorder && !params.has('protection') && !canBrowseLocally(params)) {
+        const library = (await hostedSession())?.library;
+        if (restore && library) saved = await readHostedOutline(library, query).catch(() => null);
+        if (library && !saved && !controller.signal.aborted && await restoreHostedMirror(library).catch(() => false)) {
+          imports = hostedMirrorSources() || imports;
+          renderImports();
         }
-        const row = page.files[i];
-        if (index.has(row.hash)) continue;
-        index.set(row.hash, files.length);
-        files.push(normalizeFile(row));
       }
-      nextAfter = page.nextAfter;
-      browseQuick = false;
+      controller.signal.throwIfAborted();
+      const local = !reorder && !saved && canBrowseLocally(params);
+      const rows = reorder ? await Promise.resolve(sortHostedFiles(reorder.files, params.get('sort'))) : saved ||
+        (local ? await localHostedFiles(params, controller.signal) : await fetchHostedOutline(params, controller.signal));
+      controller.signal.throwIfAborted();
+      const files = [], index = new Map();
+      if (!reorder) fileDates.clear();
+      for (let i = 0; i < rows.length; i++) {
+        if (i && i % 4000 === 0) {
+          await new Promise(resolve => setTimeout(resolve, 0));
+          controller.signal.throwIfAborted();
+        }
+        index.set(rows[i].hash, i);
+        files.push(reorder ? rows[i] : normalizeFile(rows[i]));
+      }
+      renderedBrowseParams = query;
+      browseSaved = Boolean(saved || reorder?.saved);
       browseLocal = local;
       catalog = filtered = browseFiles = files;
       catalogIndex = filteredIndex = index;
-      if (!append && !preserve) renderOffset = 0;
-      renderOffset = Math.min(renderOffset, Math.max(0, filtered.length - PAGE));
+      renderOffset = preserve ? Math.min(renderOffset, Math.max(0, filtered.length - PAGE)) : 0;
       renderEnd = Math.min(filtered.length, Math.max(renderOffset + PAGE, renderEnd));
+      browseStatus.hidden = true;
+      browseTask = null;
       if (local && selected && !hostedMirrorFile(selected.hash)) closeViewer({ reveal:false });
       if (view === 'list') renderFileCount();
       openHostedApp();
-      renderFiles(append || preserve);
-      status.textContent = '';
-      pager.classList.remove('empty');
-      pager.hidden = !nextAfter;
+      renderFiles(preserve);
       dispatchEvent(new CustomEvent('mochimono:browse-results'));
+      if (local) void saveHostedOutline(query, rows).catch(() => {});
       return true;
     } catch (error) {
       if (controller.signal.aborted) return false;
@@ -954,41 +953,50 @@ function loadBrowsePage(append = false, preserve = false, quick = false) {
         return false;
       }
       openHostedApp();
-      pager.hidden = false;
-      status.textContent = append ? 'Couldn’t load the next page.' : 'Couldn’t load the library.';
+      browseStatus.hidden = false;
+      status.textContent = 'Couldn’t load the library.';
       button.hidden = false;
       console.warn(error);
       return false;
     } finally {
-      settled = true;
       if (!controller.signal.aborted) {
         browseTask = null;
         updateViewerNav();
-        if (nextAfter) queueBrowseEdge();
       }
     }
   })();
   return browseTask;
 }
 
-function startBrowse(force = false, preserve = false, quick = false) {
+function startBrowse(force = false, preserve = false, restore = false) {
   const params = hostedQuery();
   if (!force && browseParams === params && !browseController?.signal.aborted) return browseTask;
+  let reorder;
+  const viewParams = new URLSearchParams(params);
+  if (!force && catalog.length && renderedBrowseParams && !viewParams.has('protection') &&
+      viewParams.get('sort') !== 'date-captured' && !canBrowseLocally(viewParams)) {
+    const previous = new URLSearchParams(renderedBrowseParams);
+    const sortChanged = previous.get('sort') !== viewParams.get('sort');
+    previous.delete('sort');
+    viewParams.delete('sort');
+    if (sortChanged && previous.toString() === viewParams.toString()) reorder = { files:catalog, saved:browseSaved };
+  }
   browseController?.abort();
   browseController = new AbortController();
   browseTask = null;
   browseParams = params;
-  nextAfter = null;
   if (!preserve) {
-    browseQuick = browseLocal = false;
+    renderedBrowseParams = null;
+    browseSaved = browseLocal = false;
     catalog = filtered = browseFiles = [];
     catalogIndex = filteredIndex = new Map();
     renderOffset = renderEnd = 0;
     updateViewerNav();
-    renderFiles();
     if ($('#viewer').hidden) window.scrollTo({ top:0, behavior:'instant' });
   }
-  return loadBrowsePage(false, preserve, quick);
+  const task = loadHostedView(preserve, restore, reorder);
+  if (!preserve) renderFiles();
+  return task;
 }
 
 function scheduleBrowse() {
@@ -1137,7 +1145,7 @@ function updateViewerNav() {
   const items = filtered;
   const index = viewerIndex();
   $('#viewer-prev').disabled = index <= 0;
-  $('#viewer-next').disabled = index < 0 || (index >= items.length - 1 && (CLIENT || !nextAfter || Boolean(browseTask)));
+  $('#viewer-next').disabled = index < 0 || index >= items.length - 1;
   const backup = $('#viewer-backup');
   const state = selected && backupBadgeState(selected);
   const badge = state && (backupCatalogReady || state !== 'not-backed-up') ? backupBadgeMarkup(selected, true) : '';
@@ -1346,25 +1354,15 @@ function closeViewer({ reveal = true } = {}) {
     else renderFiles(true);
   }
   if (reveal) revealViewerHash(returnHash);
-  if (!CLIENT && nextAfter) queueBrowseEdge();
+
 }
 window.mochimonoCloseViewer = closeViewer;
 
-async function navigateViewer(step) {
+function navigateViewer(step) {
   const index = viewerIndex();
   if (!CLIENT && index < 0) return;
   const next = filtered[index + step];
-  if (next) { selected = next; renderViewerState(); return; }
-  if (CLIENT || step !== 1 || !nextAfter || browseTask || browseController.signal.aborted) return;
-  const current = selected;
-  const controller = browseController;
-  while (nextAfter && selected === current && browseController === controller && !controller.signal.aborted) {
-    const pending = loadBrowsePage(true);
-    updateViewerNav();
-    if (!await pending || selected !== current || browseController !== controller || controller.signal.aborted) break;
-    const following = filtered[viewerIndex() + 1];
-    if (following) { selected = following; renderViewerState(); break; }
-  }
+  if (next) { selected = next; renderViewerState(); }
 }
 
 async function refreshImports() {
@@ -1586,11 +1584,10 @@ window.mochimonoLibrary = {
   },
   state: () => ({
     total: CLIENT ? catalog.length : null,
-    localBrowse:browseLocal,
     filtered: filtered.length,
     offset: view === 'grid' ? 0 : renderOffset,
     loaded: view === 'grid' ? filtered.length : Math.max(0, renderEnd - renderOffset),
-    hasMore: (!CLIENT && Boolean(nextAfter)) || (view !== 'grid' && renderEnd < filtered.length),
+    hasMore: view !== 'grid' && renderEnd < filtered.length,
     hasPrevious: view === 'grid' ? false : renderOffset > 0,
     view,
     sort,
@@ -1677,7 +1674,7 @@ if (!CLIENT) {
     if (local) { imports = local; renderImports(); }
     else hostedSources = null;
     const params = hostedQuery();
-    if (browseLocal || browseQuick || canBrowseLocally(new URLSearchParams(params))) {
+    if (browseLocal || browseSaved || canBrowseLocally(new URLSearchParams(params))) {
       void startBrowse(true, params === browseParams && Boolean(local));
     }
   });
@@ -1686,14 +1683,7 @@ if (!CLIENT) {
   const captured = order.querySelector('[value="date-added"]');
   captured.value = 'date-captured';
   captured.textContent = 'Capture date';
-  new IntersectionObserver(entries => {
-    if (entries.some(entry => entry.isIntersecting)) queueBrowseEdge();
-  }, { rootMargin:'240px 0px' }).observe(pager);
-  addEventListener('mochimono:stable-grid-installed', queueBrowseEdge);
-  pager.querySelector('button').onclick = () => {
-    if (nextAfter) void loadBrowsePage(true);
-    else void startBrowse(true);
-  };
+  browseStatus.querySelector('button').onclick = () => { void startBrowse(true); };
   const stats = $('#showStorage');
   stats.hidden = false;
   stats.onclick = loadStats;

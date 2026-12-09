@@ -1,37 +1,48 @@
-import { hostedDb, hostedFetch, hostedLibrary, hostedSession, idbDone, idbResult, makeCatalogRoom } from './hosted-cache.js';
+import { hostedDb, hostedFetch, hostedLibrary, idbDone, idbResult, makeCatalogRoom } from './hosted-cache.js';
 import { buildSearchText, fileKind, isVisualMedia, queryTerms } from './search-query.js';
+import { compareText, packOutline, sortHostedFiles, sqliteLower, unpackOutline } from './hosted-outline.js';
 
 const idle = () => new Promise(resolve => setTimeout(resolve, 0));
-const plainCompare = (a, b) => a < b ? -1 : a > b ? 1 : 0;
-const sqliteLower = text => text.replace(/[A-Z]/g, c => c.toLowerCase());
 let records, imports, stamp, byName, byId, sourceNames, sourceOptions, search;
-let started, timer, task, foreground = 0, lastConfirmed = 0;
+let started, timer, task, foreground = 0, lastConfirmed = 0, restoreBlocked = false;
 const stateKey = item => `${item?.epoch}/${item?.seq}/${item?.after}/${item?.ready}`;
 
-export async function readHostedQuickPage(params) {
-  const library = (await hostedSession())?.library;
+export async function readHostedOutline(library, params) {
+  if (restoreBlocked) return null;
   const db = await hostedDb(library);
   if (!db) return null;
   const store = db.transaction('state').objectStore('state');
-  const [state, quick] = await Promise.all([idbResult(store.get('mirror')), idbResult(store.get('quick'))]);
-  if (hostedLibrary() === library && state?.ready && quick?.key === stateKey(state) && quick.params === params) {
+  const [state, outline] = await Promise.all([idbResult(store.get('mirror')), idbResult(store.get('outline'))]);
+  if (hostedLibrary() === library && state?.ready && outline?.key === stateKey(state) && outline.params === params) {
     lastConfirmed = Date.now();
-    return quick.files;
+    return outline.rows.map(unpackOutline);
   }
   return null;
 }
 
-export async function saveHostedQuickPage(params, files) {
+let savedOutline;
+export async function saveHostedOutline(params, files) {
+  const query = new URLSearchParams(params);
+  if (query.get('sort') !== 'date-desc' || [...query.keys()].some(key => !['sort', 'type', 'sensitive'].includes(key))) return;
   const library = hostedLibrary();
   const key = stamp;
+  const id = `${key}/${params}`;
+  if (!key || savedOutline === id) return;
   const db = await hostedDb(library);
-  if (!db || !key || hostedLibrary() !== library) return;
+  if (!db || stamp !== key || hostedLibrary() !== library) return;
+  const rows = [];
+  for (let i = 0; i < files.length; i++) {
+    if (i && i % 4000 === 0) { await idle(); if (stamp !== key || hostedLibrary() !== library) return; }
+    rows.push(packOutline(files[i]));
+  }
   const tx = db.transaction('state', 'readwrite');
-  tx.objectStore('state').put({ key, params, files }, 'quick');
+  tx.objectStore('state').put({ key, params, rows }, 'outline');
   await idbDone(tx);
+  savedOutline = id;
 }
 
-function publish(files, sources, key) {
+function publish(files, sources, key, notify = true) {
+  restoreBlocked = !files;
   records = files;
   stamp = key;
   if (imports !== sources) {
@@ -48,14 +59,14 @@ function publish(files, sources, key) {
     }
     search = new WeakMap();
   }
-  dispatchEvent(new Event('mochimono:hosted-mirror'));
+  if (notify) dispatchEvent(new Event('mochimono:hosted-mirror'));
 }
 
 export const hostedMirrorFile = hash => hostedLibrary() && records?.get(hash);
 export const hostedMirrorSources = () => hostedLibrary() && records ? imports : null;
 export const canBrowseLocally = params => Boolean(hostedLibrary() && records && !params.has('protection'));
 
-export async function localHostedPage(params, signal) {
+export async function localHostedFiles(params, signal) {
   const type = params.get('type');
   const folder = params.get('folder');
   const prefix = folder && params.get('path') ? `${params.get('path')}/` : '';
@@ -97,13 +108,7 @@ export async function localHostedPage(params, signal) {
     }
     matches.push(file);
   }
-  const sort = params.get('sort');
-  const key = sort === 'name-asc' ? f => sqliteLower(f.filename) : sort === 'size-desc' ? f => f.size :
-    sort === 'date-captured' ? f => Date.parse(f.fileDate) || 0 : f => f.createdAt;
-  const direction = sort === 'name-asc' ? 1 : -1;
-  const keyed = matches.map(file => [key(file), file]);
-  keyed.sort((a, b) => direction * plainCompare(a[0], b[0]) || plainCompare(a[1].hash, b[1].hash));
-  return { files:keyed.map(([, file]) => file), nextAfter:null };
+  return sortHostedFiles(matches, params.get('sort'));
 }
 
 export async function localHostedFolders(source, path, signal) {
@@ -119,7 +124,7 @@ export async function localHostedFolders(source, path, signal) {
       if (end > prefix.length) names.add(relative.slice(prefix.length, end));
     }
   }
-  return [...names].sort((a, b) => plainCompare(sqliteLower(a), sqliteLower(b)) || plainCompare(a, b));
+  return [...names].sort((a, b) => compareText(sqliteLower(a), sqliteLower(b)) || compareText(a, b));
 }
 
 function writePage(db, page, state) {
@@ -150,6 +155,24 @@ async function readFiles(db, library) {
     await idle();
   }
   return null;
+}
+
+// A previously completed mirror can open without waiting for a worker or
+// revision check. Keep it scoped to the confirmed session; catch up after paint.
+export async function restoreHostedMirror(library) {
+  if (restoreBlocked) return false;
+  const db = await hostedDb(library);
+  if (!db || !navigator.locks) return false;
+  return navigator.locks.request(`mochimono-mirror-${library}`, { ifAvailable:true }, async lock => {
+    if (!lock) return false;
+    const state = await idbResult(db.transaction('state').objectStore('state').get('mirror'));
+    if (!state?.ready) return false;
+    const files = await readFiles(db, library);
+    if (!files || hostedLibrary() !== library) return false;
+    publish(files, state.imports, stateKey(state), false);
+    lastConfirmed = Date.now();
+    return true;
+  });
 }
 
 async function syncPage(library) {
@@ -186,7 +209,7 @@ async function syncPage(library) {
         if (retryError?.name === 'QuotaExceededError') {
           publish(null, null, null);
           const tx = db.transaction('state', 'readwrite');
-          tx.objectStore('state').delete('quick');
+          tx.objectStore('state').delete('outline');
           await idbDone(tx);
         }
         throw retryError;

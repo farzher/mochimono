@@ -1,6 +1,8 @@
-import { createHash } from 'node:crypto';
+import { Readable } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
+import { createGzip } from 'node:zlib';
 import { setImmediate as yieldToRequests } from 'node:timers/promises';
-import { db, json, catalogVersion } from './lib/server-context.js';
+import { db, json } from './lib/server-context.js';
 import { THUMB_VERSION } from './thumbnail-server.js';
 import { protectionCatalogStates } from './protection-server.js';
 import { validHash } from './lib/store.js';
@@ -8,19 +10,15 @@ import { openHostedChanges } from './lib/hosted-changes.js';
 import './compression-server.js';
 import { sourceTimeline } from './web/local-date.js';
 import { buildSearchText, fileKind, isVisualMedia, queryTerms } from './web/search-query.js';
+import { packOutline } from './web/hosted-outline.js';
 
-const PAGE = 160;
+const OUTLINE_BATCH = 480;
 const filename = "COALESCE((SELECT MIN(filename) FROM sources WHERE object_hash=o.hash), o.hash)";
 const path = "COALESCE((SELECT MIN(original_path) FROM sources WHERE object_hash=o.hash), '')";
 const root = `(SELECT CASE WHEN MIN(COALESCE(ir.root_path,''))=MAX(COALESCE(ir.root_path,'')) THEN MIN(ir.root_path) END
   FROM sources s LEFT JOIN import_roots ir ON ir.import_id=s.import_id WHERE s.object_hash=o.hash)`;
 const mtime = '(SELECT MIN(mtime) FROM sources WHERE object_hash=o.hash)';
 const date = row => sourceTimeline(row);
-const rankDate = (originalPath, filename, rootPath, mtime, createdAt, capturedAt, embeddedSource) =>
-  Date.parse(date({ originalPath, filename, rootPath, mtime, createdAt, capturedAt, embeddedSource }).fileDate) || 0;
-db.function('browse_capture_date', rankDate);
-const capture = `browse_capture_date(${path}, ${filename}, ${root}, ${mtime}, o.created_at,
-  (SELECT captured_at FROM media_metadata WHERE object_hash=o.hash), (SELECT source FROM media_metadata WHERE object_hash=o.hash))`;
 
 const sources = db.prepare('SELECT MIN(id) AS id, source_name AS sourceName FROM imports GROUP BY source_name ORDER BY source_name COLLATE NOCASE, source_name');
 const origin = db.prepare('SELECT source_name AS name FROM imports WHERE id=?');
@@ -40,10 +38,10 @@ const cards = db.prepare(`SELECT ${fileFields},
   LEFT JOIN thumbnails th ON th.object_hash=o.hash AND th.version=${THUMB_VERSION}
   LEFT JOIN renditions rd ON rd.original_hash=o.hash WHERE o.state='active'`);
 
-function cardRows(hashes, states = new Map(), includeRoot = false) {
+function cardRows(hashes, includeRoot = false) {
   const rows = new Map(cards.all(JSON.stringify(hashes)).map(row => {
     const { mtime, embeddedSource, rootPath, ...file } = row;
-    return [row.hash, { ...file, ...(includeRoot ? { rootPath } : {}), ...date(row), serverStored:Boolean(row.serverStored), previewReady:Boolean(row.previewRevision), ...states.get(row.hash) }];
+    return [row.hash, { ...file, ...(includeRoot ? { rootPath } : {}), ...date(row), serverStored:Boolean(row.serverStored), previewReady:Boolean(row.previewRevision) }];
   }));
   return hashes.map(hash => rows.get(hash)).filter(Boolean);
 }
@@ -103,7 +101,7 @@ function hostedJournal() {
 
 function mirrorCards(hashes) {
   if (!hashes.length) return [];
-  const files = cardRows(hashes, undefined, true);
+  const files = cardRows(hashes, true);
   const fields = new Map(mirrorFields.all(JSON.stringify(files.map(file => file.hash))).map(row => [row.hash, row]));
   return files.map(file => {
     const { searchText, paths, tags, groups } = fields.get(file.hash);
@@ -141,36 +139,16 @@ function mirror(res, params) {
 
 async function browse(req, res, params) {
   const started = Date.now();
-  const version = catalogVersion();
-  const sort = params.get('sort');
+  const captureDate = params.get('sort') === 'date-captured';
   const type = params.get('type');
   const protection = params.get('protection');
   const where = params.get('where');
   const query = (params.get('q') || '').trim();
   if (query.length > 1000) throw invalid('Search is too long');
-  const cursor = params.get('after');
-  const descending = sort !== 'name-asc';
-  const numeric = sort === 'size-desc' || sort === 'date-captured';
-  const key = sort === 'size-desc' ? 'o.size' : sort === 'name-asc' ? `lower(${filename})` : sort === 'date-captured' ? capture : 'o.created_at';
-  // Cursor order is a total order, independent of page size or the number of matches.
-  const signature = createHash('sha256').update(new URLSearchParams([...params].filter(([name]) => name !== 'after')).toString()).digest('base64url');
-  let after;
-  if (cursor) {
-    try { after = JSON.parse(Buffer.from(cursor, 'base64url').toString()); } catch { throw invalid('Invalid browse cursor'); }
-    if (!Array.isArray(after) || after[2] !== signature || !validHash(after[1]) ||
-        (numeric ? !Number.isFinite(after[0]) : typeof after[0] !== 'string')) throw invalid('Invalid browse cursor');
-  }
-  const etag = !after && !protection && !params.get('collection')
-    ? `"${createHash('sha256').update(`browse-v1\n${version}\n${signature}`).digest('base64url')}"` : null;
-  const headers = etag ? { etag, 'cache-control':'private, no-cache' } : { 'cache-control':'no-store' };
-  if (etag && req.headers['if-none-match'] === etag) {
-    return res.writeHead(304, { ...headers, 'server-timing':`catalog_revision;dur=${Date.now() - started}` }).end();
-  }
-
   const scope = [], args = [];
   for (const [name, table, column] of [['collection','collection_members','collection_id'], ['tag','tag_members','tag_id']]) {
     if (params.get(name)) {
-      scope.push(`o.hash IN (SELECT object_hash FROM ${table} WHERE ${column}=?)`);
+      scope.push(`EXISTS(SELECT 1 FROM ${table} WHERE ${column}=? AND object_hash=o.hash)`);
       args.push(Number(params.get(name)) || 0);
     }
   }
@@ -181,25 +159,29 @@ async function browse(req, res, params) {
   if (originId && originName == null) scope.push('0');
   for (const [source, relative] of [[folder, folderPath], [originName, '']]) {
     if (!source) continue;
-    scope.push(`o.hash IN (SELECT s.object_hash FROM sources s
-      WHERE s.import_id IN (SELECT id FROM imports WHERE source_name=?) ${relative ? 'AND s.original_path>=? AND s.original_path<?' : ''})`);
+    scope.push(`EXISTS(SELECT 1 FROM sources s JOIN imports i ON i.id=s.import_id
+      WHERE s.object_hash=o.hash AND i.source_name=? ${relative ? 'AND s.original_path>=? AND s.original_path<?' : ''})`);
     args.push(source, ...(relative ? [`${relative}/`, `${relative}0`] : []));
   }
-  const eligible = [];
-  if (params.get('sensitive') !== 'show') eligible.push("NOT EXISTS(SELECT 1 FROM tag_members tm JOIN tags t ON t.id=tm.tag_id WHERE tm.object_hash=o.hash AND t.name='sensitive')");
-  if (where === 'server') eligible.push(stored);
-  if (where === 'backup' || where === 'unbacked') eligible.push(`${where === 'unbacked' ? 'NOT ' : ''}EXISTS(SELECT 1 FROM replicas WHERE object_hash=o.hash)`);
-  const direction = descending ? 'DESC' : 'ASC';
-  const seek = descending ? '<' : '>';
-  const derivedSort = sort === 'name-asc' || sort === 'date-captured';
-  const statement = cursor => db.prepare(`WITH candidates AS MATERIALIZED (
-    SELECT o.hash, o.mime, ${key} AS sortKey FROM objects o WHERE o.state='active'
-    ${scope.map(sql => `AND ${sql}`).join(' ')}
-    ${cursor ? `AND ${key} ${descending ? '<=' : '>='} ? AND (${key} ${seek} ? OR o.hash>?)` : ''}
-    ORDER BY sortKey ${direction}, o.hash LIMIT ${PAGE + 1}
-  ) SELECT o.*, (${eligible.join(' AND ') || '1'}) AS inScope FROM candidates o ORDER BY sortKey ${direction}, hash`);
-  const first = after ? null : statement(false);
-  const next = statement(true);
+  if (params.get('sensitive') !== 'show') scope.push("NOT EXISTS(SELECT 1 FROM tag_members tm JOIN tags t ON t.id=tm.tag_id WHERE tm.object_hash=o.hash AND t.name='sensitive')");
+  if (where === 'server') scope.push(stored);
+  if (where === 'backup' || where === 'unbacked') scope.push(`${where === 'unbacked' ? 'NOT ' : ''}EXISTS(SELECT 1 FROM replicas WHERE object_hash=o.hash)`);
+  // Seek by immutable hash in short slices. In particular, don't repeatedly
+  // scan and sort the library for Name or Capture date.
+  const candidates = db.prepare(`SELECT hash FROM objects WHERE state='active' AND hash>? ORDER BY hash LIMIT ${OUTLINE_BATCH}`);
+  const outline = db.prepare(`SELECT o.hash, o.mime, o.size, o.created_at AS createdAt,
+    (SELECT json_array(MIN(s.filename), MIN(s.original_path),
+      CASE WHEN MIN(COALESCE(ir.root_path,''))=MAX(COALESCE(ir.root_path,'')) THEN MIN(ir.root_path) END,
+      ${captureDate ? 'MIN(s.mtime)' : 'NULL'})
+      FROM sources s LEFT JOIN import_roots ir ON ir.import_id=s.import_id WHERE s.object_hash=o.hash) AS source,
+    COALESCE(NULLIF(mm.width,0), th.width, 0) AS width, COALESCE(NULLIF(mm.height,0), th.height, 0) AS height,
+    th.created_at AS previewRevision, rd.rendition_hash AS compactHash,
+    ${stored} AS serverStored, ${replicas} AS backupCount
+    ${captureDate ? ', mm.captured_at AS capturedAt, mm.source AS embeddedSource' : ''}
+    FROM json_each(?) j CROSS JOIN objects o ON o.hash=j.value ${metadataJoin}
+    LEFT JOIN thumbnails th ON th.object_hash=o.hash AND th.version=${THUMB_VERSION}
+    LEFT JOIN renditions rd ON rd.original_hash=o.hash
+    WHERE o.state='active' ${scope.map(sql => `AND ${sql}`).join(' ')}`);
   const names = query ? sources.all() : [];
   const terms = queryTerms(query, names.map(row => ({ value:row.id, textContent:row.sourceName })));
   const sourceNames = new Map(names.map(row => [row.id, row.sourceName]));
@@ -209,50 +191,45 @@ async function browse(req, res, params) {
     (SELECT group_concat(DISTINCT (SELECT MIN(id) FROM imports WHERE source_name=i.source_name))
       FROM sources s JOIN imports i ON i.id=s.import_id WHERE s.object_hash=o.hash) AS importIds
     FROM objects o ${metadataJoin} WHERE o.hash=?`) : null;
-  const typeFields = db.prepare(`SELECT ${filename} AS filename, ${path} AS originalPath, ${root} AS rootPath FROM objects o WHERE o.hash=?`);
-  const integrity = protection === 'not-backed-up' ? db.prepare(`SELECT ${stored} AS serverStored, ${replicas} AS backupCount FROM objects o WHERE o.hash=?`) : null;
-  const hashes = [], states = new Map();
-  let more = false;
-  for (let batch = 0; ; batch++) {
-    const rows = after ? next.all(...args, after[0], after[0], after[1]) : first.all(...args);
-    more = rows.length > PAGE;
-    if (more) rows.pop();
-    const matches = rows.filter(row => {
-      if (!row.inScope) return false;
-      const fields = typeFields.get(row.hash);
-      if (/(?:^|[\\/])\$recycle\.bin(?:[\\/]|$)/i.test(`${fields.rootPath || ''}/${fields.originalPath}`)) return false;
-      if (!matchesType({ ...fields, mime:row.mime }, type)) return false;
-      if (!searchFields) return true;
-      const file = searchFields.get(row.hash);
-      const text = buildSearchText({ ...file, ...date(file), importIds:String(file.importIds || '').split(',').filter(Boolean) }, sourceNames);
-      return terms.every(term => term.startsWith('__sourceid__') ? text.split(' ').includes(term) : text.includes(term));
-    });
-    const byHash = protection ? new Map(protectionCatalogStates(matches.map(row => row.hash)).map(state => [state.hash, state])) : null;
-    const eligible = new Set(matches.map(row => row.hash));
-    for (const [index, row] of rows.entries()) {
-      after = [row.sortKey, row.hash, signature];
-      if (!eligible.has(row.hash)) continue;
-      const state = byHash?.get(row.hash);
-      if (protection && !matchesProtection(integrity?.get(row.hash) || {}, state, protection)) continue;
-      hashes.push(row.hash);
-      if (state) states.set(row.hash, state);
-      if (hashes.length === PAGE) {
-        more ||= index + 1 < rows.length;
-        break;
+  async function* batches() {
+    let after = '';
+    while (!res.destroyed) {
+      const hashes = candidates.all(after).map(row => row.hash);
+      if (!hashes.length) break;
+      after = hashes.at(-1);
+      const matches = [];
+      for (const { source, ...row } of outline.all(JSON.stringify(hashes), ...args)) {
+        const [name, originalPath, rootPath, mtime] = JSON.parse(source);
+        const file = { ...row, filename:name || row.hash, originalPath:originalPath || '' };
+        if (/(?:^|[\\/])\$recycle\.bin(?:[\\/]|$)/i.test(`${rootPath || ''}/${file.originalPath}`) || !matchesType(file, type)) continue;
+        if (captureDate) file.fileDate = date({ ...file, rootPath, mtime }).fileDate;
+        if (searchFields) {
+          const fields = searchFields.get(file.hash);
+          const text = ` ${buildSearchText({ ...fields, ...date(fields), importIds:String(fields.importIds || '').split(',').filter(Boolean) }, sourceNames)} `;
+          if (!terms.every(term => text.includes(term.startsWith('__sourceid__') ? ` ${term} ` : term))) continue;
+        }
+        matches.push(file);
       }
+      const states = protection ? new Map(protectionCatalogStates(matches.map(file => file.hash)).map(state => [state.hash, state])) : null;
+      const rows = [];
+      for (const file of matches) {
+        const state = states?.get(file.hash);
+        if (!protection || matchesProtection(file, state, protection)) rows.push(packOutline(state ? { ...file, ...state } : file));
+      }
+      if (rows.length) yield JSON.stringify(rows) + '\n';
+      if (hashes.length < OUTLINE_BATCH) break;
+      await yieldToRequests();
     }
-    // Derived sorts already scan their scope. Do not repeat that scan within
-    // one request, even when this slice has few matches.
-    // Substring search may need the full scope; yield between slices. Keep
-    // ordinary pages (and live copy evaluation) bounded even in sparse views.
-    if (!more || hashes.length === PAGE || derivedSort || (batch >= 3 && (!terms.length || protection))) break;
-    await yieldToRequests();
-    if (res.destroyed) return;
   }
-  const files = cardRows(hashes, states);
-  json(res, 200, { files, nextAfter:more ? Buffer.from(JSON.stringify(after)).toString('base64url') : null }, {
-    ...headers, 'server-timing':`browse;dur=${Date.now() - started}`
+  const gzip = /(?:^|,)\s*gzip\s*(?:,|$)/i.test(req.headers['accept-encoding'] || '');
+  res.writeHead(200, {
+    'content-type':'application/x-ndjson', 'cache-control':'no-store',
+    'server-timing':`outline_prepare;dur=${Date.now() - started}`,
+    ...(gzip ? { 'content-encoding':'gzip' } : {})
   });
+  const stream = Readable.from(batches());
+  if (gzip) await pipeline(stream, createGzip({ level:1 }), res);
+  else await pipeline(stream, res);
 }
 
 export async function handleBrowse(req, res, url) {

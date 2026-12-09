@@ -160,8 +160,7 @@ const server = http.createServer({ headersTimeout:15_000, requestTimeout:30 * 60
       const events = read && path === '/api/thumbs/events';
       const media = read && /^\/api\/(?:(?:thumbs|objects)\/[a-f0-9]{64}|renditions\/[a-f0-9]{64}\/file)$/.test(path);
       const thumb = read && /^\/api\/thumbs\/[a-f0-9]{64}$/.test(path);
-      const firstPage = req.method === 'GET' && path === '/api/browse' && !url.searchParams.has('after');
-      const privateRevalidation = account.kind === 'browser' && (firstPage || (thumb && Boolean(url.searchParams.get('rev'))));
+      const privateRevalidation = account.kind === 'browser' && thumb && Boolean(url.searchParams.get('rev'));
       const objectPut = req.method === 'PUT' && /^\/api\/objects\/[a-f0-9]{64}$/.test(path);
       const timedPath = thumb ? '/api/thumbs/:hash' : objectPut ? '/api/objects/:hash' : path;
       const uploadId = req.headers['x-mochimono-upload-id'];

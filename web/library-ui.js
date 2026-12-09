@@ -178,7 +178,7 @@ function syncSelectionUi() {
   selectionCollection.title = actionTitle('Add to group', mutable, count);
   selectionDelete.title = actionTitle('Trash', mutable, count);
   selectionIgnore.title = actionTitle('Trash + Ignore', mutable, count);
-  selectAll.title = CLIENT || window.mochimonoLibrary?.state?.().localBrowse ? 'Select all matching files' : 'Select loaded files';
+  selectAll.title = 'Select all matching files';
   if (!CLIENT) selectAll.setAttribute('aria-label', selectAll.title);
   selectionClear.title = 'Clear selection';
   selectionOnly.disabled = !count;
