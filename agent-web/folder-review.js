@@ -15,7 +15,7 @@ export function sourcesChanged() {
   window.dispatchEvent(new CustomEvent('mochimono:sources-changed'));
 }
 export async function setFolderGoal(path, scope, goal) {
-  const state = await backupRequest('/api/state');
+  const state = await backupRequest('/api/state?local=1');
   const source = state.settings?.folders?.find(folder => String(folder.path).replace(/[\\/]+$/,'').toLowerCase() === path.replace(/[\\/]+$/,'').toLowerCase());
   if (goal === 'browse') {
     if (source?.protected !== false && source) await backupRequest('/api/folders/browse',{method:'POST',body:{path,scope}});
@@ -93,7 +93,7 @@ export async function reviewFolders(paths, { goal, scope } = {}) {
   const key=value=>String(value).replace(/[\\/]+$/,'').toLowerCase();
   const selectedPaths=new Set(paths.map(key));
   try {
-    state=await backupRequest('/api/state');
+    state=await backupRequest('/api/state?local=1');
     if(goal===undefined&&(state.settings?.folders || []).some(folder=>selectedPaths.has(key(folder.path))&&folder.protected!==false&&folder.importId&&!folder.protectionLevel)) rules=(await backupRequest('/api/protection/rules')).rules || [];
   }catch(failure){if(mine===generation)error.textContent=failure.message;return;}
   if(mine!==generation||!dialog.open)return;

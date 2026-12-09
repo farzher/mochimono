@@ -62,7 +62,7 @@ document.querySelector('#settingsButton').onclick = async () => {
   setStatus('Loading settings…');
   dialog.showModal();
   try {
-    const [state, config] = await Promise.all([backupRequest('/api/state'), backupRequest(backupPath)]);
+    const [state, config] = await Promise.all([backupRequest('/api/state?local=1'), backupRequest(backupPath)]);
     if (!dialog.open || request !== opening) return;
     device = state.settings;
     backup = config;

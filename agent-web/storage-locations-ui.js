@@ -618,10 +618,27 @@ if (storagePane && sourceSection && backupSection) {
     });
     try {
       await Promise.allSettled([
-        update(main('/api/state', options).catch(() => null), state => {
-          cloudStatusFailed = !state;
+        (async () => {
+          const health = await main('/api/state?health=1', options).catch(() => null);
+          cloudStatusFailed = !health;
+          if (health) {
+            const previous = cloudState?.settings?.server === health.settings.server && health.settings.hasToken &&
+              ![401,403].includes(health.server.status) ? cloudState.server : null;
+            cloudState = { ...health, server:{ ...previous, ...health.server,
+              statsStale:Boolean(previous?.stats && !health.server.online) } };
+          }
+          renderLocations();
+          if (!health?.server.online) return;
+          // Usage may wait for the server to inventory its disk. Don't make the
+          // connection indicator or local drives wait for that request.
+          const checked = cloudState;
+          const state = await main('/api/state', { signal:AbortSignal.timeout(25_000) }).catch(() => null);
+          if (cloudState !== checked) return;
           if (state) cloudState = state;
-        }),
+          else if (checked.server.stats) checked.server.statsStale = true;
+          else checked.server.statsUnavailable = true;
+          renderLocations();
+        })(),
         update(main('/api/backups', options), data => { backups = data.backups || []; }),
         update(local('/local/storage-locations', options), data => { rawLocations = data.locations || []; }),
         update(local('/local/friend-backups', options), data => { friendBackups = data.backups || []; }),

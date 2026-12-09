@@ -41,11 +41,6 @@ registerHooks({
   }
 });
 
-const { startProtectionAgent } = await import('./lib/protection-agent.js');
-await startProtectionAgent().catch(error => console.error('Protection agent failed', error));
-
-// Bring up backup/protection first. Sync can start the thumbnail worker on
-// its own; other library media services stay lazy until the Library is opened.
 await import('./agent.js');
 try {
   await import('./lib/friend-storage.js');

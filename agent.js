@@ -17,7 +17,7 @@ import { handleSourceExclusions } from './lib/source-exclusion-routes.js';
 import { ignoredFoldersForSource, isIgnoredFolderPath, isSourceExcluded, sourceExclusions } from './lib/source-exclusions.js';
 import { folderFingerprint } from './web/folder-fingerprint.js';
 import { startThumbnailAgent, thumbnailAgentStatus } from './lib/thumbnail-agent.js';
-import { handleProtectionAgent } from './lib/protection-agent.js';
+import { handleProtectionAgent, startProtectionAgent } from './lib/protection-agent.js';
 
 const ROOT = fileURLToPath(new URL('.', import.meta.url));
 const WEB_DIR = join(ROOT, 'agent-web');
@@ -322,6 +322,11 @@ async function handleLocalApi(req, res, url) {
     return true;
   }
   if (req.method === 'GET' && url.pathname === '/api/state') {
+    if (url.searchParams.get('health') === '1') {
+      const connection = { server:settings.server, hasToken:Boolean(settings.token), device:settings.device };
+      json(res, 200, { settings:connection, server:await serverState() });
+      return true;
+    }
     if (!deviceIdentityWork && !deviceIdentityReconciled) {
       deviceIdentityWork = reconcileDeviceIdentity().catch(error => console.warn('Device identity update:', error.message)).finally(() => { deviceIdentityWork = null; });
     }
@@ -714,15 +719,17 @@ function openBrowser(url) {
   } catch {}
 }
 
-if (settings.folders.length) ensureSyncService();
-if (settings.browseFolders.length) browseFolders(true).catch(error => console.error('Browse service failed', error));
 listenServer(activeHost).then(() => {
+  void serverState();
   const browserHost = activeHost === '0.0.0.0' ? '127.0.0.1' : activeHost;
   const url = `http://${browserHost}:${PORT}`;
   console.log(`Mochimono Agent: ${url}`);
   for (const lanUrl of lanUrls()) console.log(`LAN: ${lanUrl}`);
   console.log(`Server: ${settings.server}`);
   openBrowser(url);
+  startProtectionAgent().catch(error => console.error('Protection agent failed', error));
+  if (settings.folders.length) ensureSyncService();
+  if (settings.browseFolders.length) browseFolders(true).catch(error => console.error('Browse service failed', error));
 }).catch(error => {
   console.error(`Could not start Mochimono Agent on ${activeHost}:${PORT}:`, error);
   if (process.env.MOCHIMONO_TRAY === '1') process.exit(1);

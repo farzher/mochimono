@@ -311,7 +311,7 @@ async function openFolderHelp({ server, path, browserId }) {
   manageButton.click();
   if (server === true) {
     try {
-      const state = await json('/api/state');
+      const state = await json('/api/state?health=1');
       if (!storagePane.hidden) openConnection(state);
     } catch { notify('Couldn’t open server connection settings.'); }
     return;

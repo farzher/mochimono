@@ -27,5 +27,5 @@ body .browse-folder-card:focus-visible{outline-offset:-2px}
 #hostedFolders{margin:10px 0;color:var(--muted);font-size:12px}
 #hostedFolders summary{cursor:pointer;width:max-content}
 #hostedFolders>div{display:flex;flex-wrap:wrap;gap:6px;padding-top:8px}
-#hostedFolders button,#browsePager button,#showStorage{border:1px solid var(--line);border-radius:7px;background:var(--surface);color:var(--text);padding:6px 10px}
-#hostedFolders button:hover,#browsePager button:hover,#showStorage:hover{background:var(--surface2)}
+#hostedFolders button,#browsePager button{border:1px solid var(--line);border-radius:7px;background:var(--surface);color:var(--text);padding:6px 10px}
+#hostedFolders button:hover,#browsePager button:hover{background:var(--surface2)}

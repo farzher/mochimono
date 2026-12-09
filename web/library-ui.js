@@ -79,9 +79,9 @@ function groupState(hashes) {
 
 function periodKey(hash, period) {
   const dates = window.mochimonoFileDates?.get(hash);
-  const addedSort = CLIENT ? 'date-added' : 'date-desc';
-  const value = sort.value === addedSort ? dates?.addedAt || dates?.fileDate : dates?.fileDate;
-  const date = new Date(value || 0);
+  const value = sort.value === 'date-added' ? dates?.addedAt || dates?.fileDate : dates?.fileDate;
+  if (!value) return 'unknown';
+  const date = new Date(value);
   if (Number.isNaN(date.getTime())) return '';
   const year = String(date.getFullYear());
   if (period === 'year') return year;

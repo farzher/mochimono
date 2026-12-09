@@ -855,7 +855,7 @@ async function loadStats() {
     const percent = stats.capacityBytes ? Math.min(100, used / stats.capacityBytes * 100) : 0;
     const capacity = formatBytes(stats.capacityBytes);
     const count = Number(stats.objects);
-    const usage = stats.quotaBytes ? `${formatBytes(used)} / ${capacity} used` : `${formatBytes(used)} used`;
+    const usage = stats.capacityBytes ? `${formatBytes(used)} / ${capacity} used` : `${formatBytes(used)} used`;
     header.title = `${formatBytes(stats.freeBytes)} available · ${capacity} ${stats.quotaBytes ? 'limit' : 'total disk capacity'}`;
     const breakdown = stats.originalBytes != null ? `<details class="storage-breakdown"><summary>${usage}</summary><dl>
       <dt>Stored originals</dt><dd>${formatBytes(stats.originalBytes)}</dd>
@@ -863,7 +863,7 @@ async function loadStats() {
       <dt>Optimized copies</dt><dd>${formatBytes(stats.renditionBytes)}</dd>
       <dt>Available</dt><dd>${formatBytes(stats.freeBytes)}</dd>
     </dl></details>` : `<span>${usage}</span>`;
-    header.innerHTML = `<span>${count.toLocaleString()} ${count === 1 ? 'file' : 'files'}</span>${breakdown}<i aria-hidden="true"><b style="width:${used ? `max(2px, ${percent}%)` : '0'}"></b></i>`;
+    header.innerHTML = `<span>${count.toLocaleString()} ${count === 1 ? 'file' : 'files'}</span>${breakdown || `<span>${usage}</span>`}<i aria-hidden="true"><b style="width:${used ? `max(2px, ${percent}%)` : '0'}"></b></i>`;
   } catch (error) {
     header.removeAttribute('title');
     header.innerHTML = '<span>Usage unavailable</span>';
@@ -885,10 +885,12 @@ function hostedQuery() {
 }
 
 function openHostedApp() {
+  const opening = logout.hidden;
   login.hidden = true;
   app.hidden = false;
   logout.hidden = false;
   finishBoot();
+  if (opening) setTimeout(loadStats, 0);
 }
 
 async function fetchHostedOutline(params, signal, library, showFirst) {
@@ -1768,9 +1770,6 @@ if (!CLIENT) {
     }
   });
   browseStatus.querySelector('button').onclick = () => { void startBrowse(true); };
-  const stats = $('#showStorage');
-  stats.hidden = false;
-  stats.onclick = loadStats;
   const protection = $('#drives').closest('details');
   protection.addEventListener('toggle', () => {
     if (protection.open && !$('#drives').textContent) loadDrives().catch(() => {});
