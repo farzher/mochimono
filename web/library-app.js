@@ -3,6 +3,8 @@ import { sortRandom } from './random-sort.js';
 import { installRailHover, nameRailEntries, nameRailLabel } from './rail-hover.js';
 import { preferDate } from './local-date.js';
 import { previewUrl } from './preview-url.js';
+import { hostedPreview, hostedSession } from './hosted-cache.js';
+import { canBrowseLocally, hostedMirrorFile, hostedMirrorSources, localHostedPage, nudgeHostedMirror, readHostedQuickPage, saveHostedQuickPage, startHostedMirror } from './hosted-mirror.js';
 
 const $ = selector => document.querySelector(selector);
 const $$ = selector => [...document.querySelectorAll(selector)];
@@ -102,6 +104,8 @@ let catalogSync = null;
 const pager = $('#browsePager');
 let browseController, browseTask, browseTimer, browseParams, nextAfter;
 let hostedStarted = false;
+let browseLocal = false;
+let browseQuick = false;
 let hostedSources;
 let hostedTag = '';
 const savedSensitiveMode = !CLIENT && localStorage.getItem('mochimono-sensitive-media-mode');
@@ -122,6 +126,7 @@ async function request(path, options = {}) {
     headers: { 'content-type': 'application/json', ...(options.headers || {}) },
     body: options.body && typeof options.body !== 'string' ? JSON.stringify(options.body) : options.body
   });
+  if (!CLIENT && [401, 403].includes(response.status)) void hostedSession(true);
   if (response.status === 401) throw Object.assign(new Error('Unauthorized'), { unauthorized: true });
   if (!response.ok) {
     let message = `${response.status} ${response.statusText}`;
@@ -204,11 +209,11 @@ function preview(file) {
 function viewerMedia(file, rapid = false) {
   const url = objectUrl(file);
   if (kind(file) === 'image') {
-    const preview = CLIENT || file.previewReady ? ` src="${thumbUrl(file)}"` : '';
+    const preview = CLIENT ? ` src="${thumbUrl(file)}"` : '';
     return `<img${preview} data-full-src="${url}" alt="${escapeHtml(file.filename)}">`;
   }
   if (kind(file) === 'video') return rapid || !CLIENT
-    ? `<video controls playsinline${CLIENT || file.previewReady ? ` poster="${thumbUrl(file)}"` : ''}></video>`
+    ? `<video controls playsinline${CLIENT ? ` poster="${thumbUrl(file)}"` : ''}></video>`
     : `<video src="${url}" controls autoplay playsinline></video>`;
   return `<div class="viewer-file-icon">${preview(file)}</div>`;
 }
@@ -302,7 +307,7 @@ function renderFileCount(count = filtered.length) {
     return;
   }
   element.textContent = sourceFolderStatus ? '' : `${Number(count).toLocaleString()} shown`;
-  element.title = CLIENT ? 'Files in this view' : 'Files loaded in this view';
+  element.title = CLIENT || browseLocal ? 'Files in this view' : 'Files loaded in this view';
 }
 
 function timelineMs(file) { return (CLIENT ? sort === 'date-added' : sort === 'date-desc') ? file.addedMs || file.dateMs || 0 : file.dateMs || 0; }
@@ -318,7 +323,7 @@ const dayLabel = file => timelineMs(file) ? timelineDate(file).toLocaleDateStrin
 function gridModel() {
   return {
     version:catalogVersion,
-    paged:!CLIENT,
+    paged:!CLIENT && !browseLocal,
     more:!CLIENT && Boolean(nextAfter),
     home:CLIENT && !exactFolderFiles && !sourcePath && !folderImportId && !importId && type === defaultFileType('grid') && !locationFilter &&
       !protectionFilter && !collectionHashes && sort === 'date-desc' && !$('#search').value.trim(),
@@ -860,40 +865,63 @@ function openHostedApp() {
   finishBoot();
 }
 
-function loadBrowsePage(append = false) {
+function loadBrowsePage(append = false, preserve = false, quick = false) {
   if (browseTask) return browseTask;
   const controller = browseController;
   const params = new URLSearchParams(browseParams);
   if (append) params.set('after', nextAfter);
   const button = pager.querySelector('button');
   const status = pager.querySelector('span');
-  pager.hidden = false;
+  const local = !append && canBrowseLocally(params);
+  pager.hidden = local;
   button.hidden = true;
   status.textContent = 'Loading…';
   let added = false;
+  let settled = false;
+  if (quick) void readHostedQuickPage(browseParams).then(files => {
+    if (!files || settled || controller.signal.aborted) return;
+    catalog = filtered = browseFiles = files.map(normalizeFile);
+    catalogIndex = filteredIndex = new Map(catalog.map((file, index) => [file.hash, index]));
+    renderEnd = catalog.length;
+    preserve = browseQuick = true;
+    openHostedApp();
+    if (view === 'list') renderFileCount();
+    renderFiles();
+    startHostedMirror();
+  }).catch(() => {});
   browseTask = (async () => {
     try {
-      const page = await request(`/api/browse?${params}`, { signal:AbortSignal.any([controller.signal, AbortSignal.timeout(35_000)]) });
+      const page = local ? await localHostedPage(params, controller.signal) :
+        await request(`/api/browse?${params}`, { signal:AbortSignal.any([controller.signal, AbortSignal.timeout(35_000)]) });
+      settled = true;
       if (controller.signal.aborted) return false;
-      nextAfter = page.nextAfter;
-      if (!append) {
-        catalog = [];
-        catalogIndex.clear();
-        fileDates.clear();
-      }
-      for (const row of page.files) {
-        if (catalogIndex.has(row.hash)) continue;
-        catalogIndex.set(row.hash, catalog.length);
-        catalog.push(normalizeFile(row));
+      if (local) void saveHostedQuickPage(browseParams, page.files.slice(0, PAGE)).catch(() => {});
+      const files = append ? catalog : [];
+      const index = append ? catalogIndex : new Map();
+      if (!append) fileDates.clear();
+      for (let i = 0; i < page.files.length; i++) {
+        if (local && i && i % 1500 === 0) {
+          await new Promise(resolve => setTimeout(resolve, 0));
+          if (controller.signal.aborted) return false;
+        }
+        const row = page.files[i];
+        if (index.has(row.hash)) continue;
+        index.set(row.hash, files.length);
+        files.push(normalizeFile(row));
         added = true;
       }
-      filtered = browseFiles = catalog;
-      filteredIndex = catalogIndex;
-      if (!append) renderOffset = 0;
+      nextAfter = page.nextAfter;
+      browseQuick = false;
+      browseLocal = local;
+      catalog = filtered = browseFiles = files;
+      catalogIndex = filteredIndex = index;
+      if (!append && !preserve) renderOffset = 0;
+      renderOffset = Math.min(renderOffset, Math.max(0, filtered.length - PAGE));
       renderEnd = Math.min(filtered.length, Math.max(renderOffset + PAGE, renderEnd));
+      if (local && selected && !hostedMirrorFile(selected.hash)) closeViewer({ reveal:false });
       if (view === 'list') renderFileCount();
       openHostedApp();
-      renderFiles(append);
+      renderFiles(append || preserve);
       status.textContent = !added && nextAfter ? 'No matches in this page.' : '';
       button.textContent = added || !nextAfter ? 'Load more' : 'Continue browsing';
       button.hidden = !nextAfter;
@@ -911,12 +939,14 @@ function loadBrowsePage(append = false) {
         return false;
       }
       openHostedApp();
+      pager.hidden = false;
       status.textContent = append ? 'Couldn’t load the next page.' : 'Couldn’t load the library.';
       button.textContent = 'Retry';
       button.hidden = false;
       console.warn(error);
       return false;
     } finally {
+      settled = true;
       if (!controller.signal.aborted) {
         browseTask = null;
         updateViewerNav();
@@ -926,7 +956,7 @@ function loadBrowsePage(append = false) {
   return browseTask;
 }
 
-function startBrowse(force = false) {
+function startBrowse(force = false, preserve = false, quick = false) {
   const params = hostedQuery();
   if (!force && browseParams === params && !browseController?.signal.aborted) return browseTask;
   browseController?.abort();
@@ -934,13 +964,16 @@ function startBrowse(force = false) {
   browseTask = null;
   browseParams = params;
   nextAfter = null;
-  catalog = filtered = browseFiles = [];
-  catalogIndex = filteredIndex = new Map();
-  renderOffset = renderEnd = 0;
-  updateViewerNav();
-  renderFiles();
-  if ($('#viewer').hidden) window.scrollTo({ top:0, behavior:'instant' });
-  return loadBrowsePage();
+  if (!preserve) {
+    browseQuick = browseLocal = false;
+    catalog = filtered = browseFiles = [];
+    catalogIndex = filteredIndex = new Map();
+    renderOffset = renderEnd = 0;
+    updateViewerNav();
+    renderFiles();
+    if ($('#viewer').hidden) window.scrollTo({ top:0, behavior:'instant' });
+  }
+  return loadBrowsePage(false, preserve, quick);
 }
 
 function scheduleBrowse() {
@@ -951,8 +984,10 @@ function scheduleBrowse() {
 }
 
 function readHostedSources() {
+  const local = hostedMirrorSources();
+  if (local) return Promise.resolve(local);
   return hostedSources ||= catalogRequest('/api/browse/sources').then(data => {
-    imports = data.imports;
+    imports = hostedMirrorSources() || data.imports;
     renderImports();
     return imports;
   }).catch(error => { hostedSources = null; throw error; });
@@ -980,7 +1015,10 @@ async function fetchCatalog(start) {
 }
 
 function syncCatalog(force = false) {
-  if (!CLIENT) return startBrowse(force);
+  if (!CLIENT) {
+    nudgeHostedMirror();
+    return startBrowse(force);
+  }
   catalogSync ||= refreshCatalog(force).finally(() => { catalogSync = null; });
   return catalogSync;
 }
@@ -1223,13 +1261,27 @@ function renderViewerState() {
   $('#viewer-meta').textContent = viewerMeta(selected);
   $('#viewer-open').href = objectUrl(selected);
   $('#viewer-media').innerHTML = viewerMedia(selected, rapid);
+  if (!CLIENT && selected.previewReady && ['image', 'video'].includes(kind(selected))) {
+    const { hash, previewRevision } = selected;
+    const signal = viewerSignal();
+    const media = $('#viewer-media').firstElementChild;
+    void hostedPreview(hash, previewRevision, previewUrl(hash, previewRevision), signal, 'high').then(url => {
+      if (url.startsWith('blob:')) {
+        if (signal.aborted) { URL.revokeObjectURL(url); return; }
+        signal.addEventListener('abort', () => URL.revokeObjectURL(url), { once:true });
+      }
+      if (signal.aborted || !media.isConnected) return;
+      if (media.matches('video')) media.poster = url;
+      else if (media.dataset.fullSrc) media.src = url;
+    }).catch(() => {});
+  }
   updateViewerNav();
   if (rapid && window.mochimonoViewerPerformance?.defer?.(settleCurrentViewerMedia)) return;
   settleCurrentViewerMedia();
 }
 
 function openViewer(hash, fallback = null) {
-  selected = catalogFile(hash) || folderData?.files?.find(file => file.hash === hash) || fallback;
+  selected = catalogFile(hash) || folderData?.files?.find(file => file.hash === hash) || (!CLIENT && hostedMirrorFile(hash)) || fallback;
   if (!selected) return false;
   if (!catalogFile(selected.hash)) selected = normalizeFile(selected);
   if ($('#viewer').hidden) {
@@ -1309,6 +1361,7 @@ async function removeSelected(ignore) {
   await request(`/api/objects/${hash}/delete`, { method: 'POST', body: { ignore } });
   if (!CLIENT) {
     closeViewer();
+    nudgeHostedMirror([hash]);
     await startBrowse(true);
     return;
   }
@@ -1505,7 +1558,7 @@ window.mochimonoLibrary = {
   remove(hashes) {
     const removed = new Set(hashes || []);
     if (!removed.size) return;
-    if (!CLIENT) { void startBrowse(true); return; }
+    if (!CLIENT) { nudgeHostedMirror(removed); void startBrowse(true); return; }
     const anchor = currentAnchor();
     catalog = catalog.filter(file => !removed.has(file.hash));
     for (const hash of removed) { searchIndex.delete(hash); locationSearch.delete(hash); fileDates.delete(hash); }
@@ -1515,6 +1568,7 @@ window.mochimonoLibrary = {
   },
   state: () => ({
     total: CLIENT ? catalog.length : null,
+    localBrowse:browseLocal,
     filtered: filtered.length,
     offset: view === 'grid' ? 0 : renderOffset,
     loaded: view === 'grid' ? filtered.length : Math.max(0, renderEnd - renderOffset),
@@ -1595,10 +1649,20 @@ async function boot() {
   }
   await new Promise(resolve => setTimeout(resolve, 0));
   hostedStarted = true;
-  await startBrowse();
+  await startBrowse(false, false, true);
+  startHostedMirror();
 }
 
 if (!CLIENT) {
+  addEventListener('mochimono:hosted-mirror', () => {
+    const local = hostedMirrorSources();
+    if (local) { imports = local; renderImports(); }
+    else hostedSources = null;
+    const params = hostedQuery();
+    if (browseLocal || browseQuick || canBrowseLocally(new URLSearchParams(params))) {
+      void startBrowse(true, params === browseParams && Boolean(local));
+    }
+  });
   const order = $('#sort');
   order.querySelector('[value="date-desc"]').textContent = 'Recently stored';
   const captured = order.querySelector('[value="date-added"]');

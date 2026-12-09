@@ -114,7 +114,8 @@ const server = http.createServer({ headersTimeout:15_000, requestTimeout:30 * 60
           'set-cookie':browserCookie(token, seconds), 'clear-site-data':'"cache", "storage"'
         });
       }
-      if (req.method === 'GET' && account) return json(res, 200, { username:account.username, role:account.role });
+      if (req.method === 'GET' && account) return json(res, 200, { username:account.username, role:account.role,
+        ...(account.kind === 'browser' && account.role === 'user' ? { library:account.id } : {}) });
     }
     if (req.method === 'POST' && path === '/api/auth/logout') {
       if (account?.kind === 'browser') accounts.revoke(account);
@@ -145,6 +146,10 @@ const server = http.createServer({ headersTimeout:15_000, requestTimeout:30 * 60
     }
     if (path.startsWith('/api/')) {
       if (!account || account.role !== 'user') return json(res, account ? 403 : 401, { error:'Library login required' });
+      const cacheScope = req.headers['x-mochimono-cache-library'];
+      if ((cacheScope !== undefined || path === '/api/browse/mirror') && (account.kind !== 'browser' || cacheScope !== account.id)) {
+        return json(res, 403, { error:'Library session changed' });
+      }
       const purge = path === '/api/protection/purge' && req.method === 'POST';
       if (purge) {
         let password;

@@ -1,0 +1,180 @@
+const hosted = !document.documentElement.classList.contains('client-library');
+let account, checking, database, deadline, timer, leaseTimer, ended;
+let previewWrites = Promise.resolve();
+let previewBackoff = 0;
+const LEASE = 45_000;
+
+const status = hosted && document.createElement('p');
+if (hosted) {
+  status.id = 'hosted-session-status';
+  status.setAttribute('role', 'status');
+  status.textContent = 'Checking library access…';
+  document.body.append(status);
+}
+
+function lock(value) {
+  document.documentElement.classList.toggle('hosted-session-locked', value);
+  if (value) document.querySelector('#viewer video')?.pause();
+}
+
+export function forgetHostedCache() {
+  ended = true;
+  clearTimeout(timer);
+  clearTimeout(leaseTimer);
+  if (account?.library) {
+    lock(true);
+    void database?.then(db => db?.close());
+    window.indexedDB?.deleteDatabase(`mochimono-hosted-${account.library}`);
+  }
+}
+
+export function hostedSession(recheck = false) {
+  if (!hosted || ended) return Promise.resolve(null);
+  if (checking) return checking;
+  if (!recheck && account !== undefined) return Promise.resolve(account);
+  clearTimeout(timer);
+  checking = (async () => {
+    try {
+      const response = await fetch('/api/auth/session', { cache:'no-store', signal:AbortSignal.timeout(10_000) });
+      if (!response.ok && ![401, 403].includes(response.status)) throw new Error('Session unavailable');
+      const next = response.ok ? await response.json() : null;
+      if (ended) return null;
+      if (account?.library && account.library !== next?.library) {
+        forgetHostedCache();
+        location.reload();
+        return null;
+      }
+      account = next;
+      if (account?.library) {
+        deadline = Date.now() + LEASE;
+        clearTimeout(leaseTimer);
+        leaseTimer = setTimeout(() => lock(true), LEASE);
+        lock(document.hidden);
+        status.textContent = 'Checking library access…';
+        timer = setTimeout(() => { if (!document.hidden) void hostedSession(true); }, 30_000);
+      }
+      return account;
+    } catch {
+      if (account?.library && !ended) {
+        lock(true);
+        status.textContent = 'Couldn’t confirm library access. Retrying…';
+        deadline = 0;
+      }
+      if (!ended) timer = setTimeout(() => { if (!document.hidden) void hostedSession(true); }, 5000);
+      return null;
+    }
+  })().finally(() => { checking = null; });
+  return checking;
+}
+
+if (hosted) {
+  document.addEventListener('visibilitychange', () => {
+    if (account?.library) { deadline = 0; lock(true); }
+    if (!document.hidden) void hostedSession(true);
+  });
+  addEventListener('pagehide', () => { if (account?.library) lock(true); });
+  void hostedSession();
+}
+
+export const hostedLibrary = () => !ended && !document.hidden && deadline > Date.now() ? account?.library : null;
+
+export async function hostedFetch(url, library, options = {}) {
+  const response = await fetch(url, { ...options, cache:'no-store', headers:{ 'x-mochimono-cache-library':library } });
+  if ([401, 403].includes(response.status)) {
+    deadline = 0;
+    lock(true);
+    void hostedSession(true);
+  }
+  return response;
+}
+
+export const idbResult = request => new Promise((resolve, reject) => {
+  request.onsuccess = () => resolve(request.result);
+  request.onerror = () => reject(request.error);
+});
+
+export const idbDone = tx => new Promise((resolve, reject) => {
+  tx.oncomplete = resolve;
+  tx.onabort = () => reject(tx.error);
+});
+
+export async function hostedDb(library) {
+  if (!library || hostedLibrary() !== library) return null;
+  return database ||= new Promise((resolve, reject) => {
+    const open = indexedDB.open(`mochimono-hosted-${library}`, 1);
+    open.onupgradeneeded = () => {
+      const db = open.result;
+      db.createObjectStore('files', { keyPath:'hash' });
+      db.createObjectStore('state');
+      db.createObjectStore('previews', { keyPath:'hash' }).createIndex('used', 'used');
+    };
+    open.onsuccess = () => {
+      const db = open.result;
+      db.onversionchange = () => { db.close(); database = null; };
+      if (ended) { db.close(); resolve(null); }
+      else resolve(db);
+    };
+    open.onerror = () => reject(open.error);
+  }).catch(() => null);
+}
+
+function evictPreviews(db, bytes) {
+  const tx = db.transaction('previews', 'readwrite');
+  const cursor = tx.objectStore('previews').index('used').openCursor();
+  cursor.onsuccess = () => {
+    if (!cursor.result || bytes <= 0) return;
+    bytes -= cursor.result.value.blob.size;
+    cursor.result.delete();
+    cursor.result.continue();
+  };
+  return idbDone(tx);
+}
+
+export async function makeCatalogRoom(db) {
+  previewBackoff = Date.now() + 60_000;
+  await evictPreviews(db, 64 * 1024 * 1024);
+}
+
+function savePreview(db, library, record) {
+  if (Date.now() < previewBackoff) return;
+  const write = async () => {
+    if (hostedLibrary() !== library || Date.now() < previewBackoff) return;
+    const put = () => {
+      const tx = db.transaction('previews', 'readwrite');
+      tx.objectStore('previews').put(record);
+      return idbDone(tx);
+    };
+    try { await put(); }
+    catch (error) {
+      if (error?.name !== 'QuotaExceededError') return;
+      await evictPreviews(db, Math.max(record.blob.size, 16 * 1024 * 1024));
+      await put();
+    }
+  };
+  previewWrites = previewWrites.then(write).catch(() => { previewBackoff = Date.now() + 60_000; });
+}
+
+// The caller owns the resulting object URL. Never cache an original, an
+// unrevisioned thumbnail, or a response from a different session scope.
+export async function hostedPreview(hash, revision, url, signal, priority) {
+  if (!revision) return url;
+  if (!hostedLibrary() && checking) await checking;
+  signal.throwIfAborted();
+  const library = hostedLibrary();
+  if (!library) return url;
+  const db = await hostedDb(library);
+  if (signal.aborted || hostedLibrary() !== library) throw new DOMException('Preview canceled', 'AbortError');
+  if (!db) return url;
+  const cached = await idbResult(db.transaction('previews').objectStore('previews').get(hash)).catch(() => null);
+  if (signal.aborted || hostedLibrary() !== library) throw new DOMException('Preview canceled', 'AbortError');
+  if (cached?.revision === revision) {
+    if (Date.now() - cached.used > 86400_000) savePreview(db, library, { ...cached, used:Date.now() });
+    return URL.createObjectURL(cached.blob);
+  }
+  const response = await hostedFetch(url, library, { signal:AbortSignal.any([signal, AbortSignal.timeout(35_000)]), priority });
+  if (!response.ok || !response.headers.get('content-type')?.startsWith('image/')) throw new Error('Preview unavailable');
+  const blob = await response.blob();
+  if (signal.aborted || hostedLibrary() !== library) throw new DOMException('Preview canceled', 'AbortError');
+  savePreview(db, library, { hash, revision, blob, used:Date.now() });
+  return URL.createObjectURL(blob);
+}

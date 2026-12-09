@@ -4,6 +4,8 @@ import { db, json, catalogVersion } from './lib/server-context.js';
 import { THUMB_VERSION } from './thumbnail-server.js';
 import { protectionCatalogStates } from './protection-server.js';
 import { validHash } from './lib/store.js';
+import { openHostedChanges } from './lib/hosted-changes.js';
+import './compression-server.js';
 import { sourceTimeline } from './web/local-date.js';
 import { buildSearchText, fileKind, isVisualMedia, queryTerms } from './web/search-query.js';
 
@@ -38,10 +40,10 @@ const cards = db.prepare(`SELECT ${fileFields},
   LEFT JOIN thumbnails th ON th.object_hash=o.hash AND th.version=${THUMB_VERSION}
   LEFT JOIN renditions rd ON rd.original_hash=o.hash WHERE o.state='active'`);
 
-function cardRows(hashes, states = new Map()) {
+function cardRows(hashes, states = new Map(), includeRoot = false) {
   const rows = new Map(cards.all(JSON.stringify(hashes)).map(row => {
     const { mtime, embeddedSource, rootPath, ...file } = row;
-    return [row.hash, { ...file, ...date(row), serverStored:Boolean(row.serverStored), previewReady:Boolean(row.previewRevision), ...states.get(row.hash) }];
+    return [row.hash, { ...file, ...(includeRoot ? { rootPath } : {}), ...date(row), serverStored:Boolean(row.serverStored), previewReady:Boolean(row.previewRevision), ...states.get(row.hash) }];
   }));
   return hashes.map(hash => rows.get(hash)).filter(Boolean);
 }
@@ -65,6 +67,77 @@ function matchesProtection(file, state, filter) {
 }
 
 function invalid(message) { return Object.assign(new Error(message), { status:400 }); }
+
+const hostedEnabled = Boolean(process.env.MOCHIMONO_LIBRARY_ID);
+const mirrorPage = 320;
+let journal;
+const snapshot = db.prepare(`SELECT hash FROM objects WHERE state='active' AND hash>? ORDER BY hash LIMIT ${mirrorPage + 1}`);
+const mirrorSources = db.prepare(`SELECT MIN(id) AS id, source_name AS sourceName, group_concat(id) AS ids
+  FROM imports GROUP BY source_name ORDER BY source_name COLLATE NOCASE, source_name`);
+const mirrorFields = db.prepare(`SELECT j.value AS hash,
+  (SELECT group_concat(DISTINCT s.filename || ' ' || s.original_path || ' ' || COALESCE(r.root_path,''))
+    FROM sources s LEFT JOIN import_roots r ON r.import_id=s.import_id WHERE s.object_hash=j.value) AS searchText,
+  (SELECT json_group_array(DISTINCT json_array(i.source_name,s.original_path)) FROM sources s JOIN imports i ON i.id=s.import_id
+    WHERE s.object_hash=j.value) AS paths,
+  (SELECT json_group_array(tag_id) FROM tag_members WHERE object_hash=j.value) AS tags,
+  (SELECT json_group_array(collection_id) FROM collection_members WHERE object_hash=j.value) AS groups
+  FROM json_each(?) j`);
+function hostedJournal() {
+  if (journal) return journal;
+  db.exec('BEGIN IMMEDIATE');
+  let epoch;
+  try {
+    epoch = `${openHostedChanges()}:${THUMB_VERSION}`;
+    db.exec('COMMIT');
+  } catch (error) {
+    try { db.exec('ROLLBACK'); } catch {}
+    throw error;
+  }
+  return journal = {
+    epoch,
+    head:db.prepare("SELECT seq FROM sqlite_sequence WHERE name='hosted_changes'"),
+    floor:db.prepare('SELECT seq FROM hosted_changes ORDER BY seq LIMIT 1'),
+    changes:db.prepare(`SELECT seq, hash FROM hosted_changes WHERE seq>? ORDER BY seq LIMIT ${mirrorPage + 1}`)
+  };
+}
+
+function mirrorCards(hashes) {
+  if (!hashes.length) return [];
+  const files = cardRows(hashes, undefined, true);
+  const fields = new Map(mirrorFields.all(JSON.stringify(files.map(file => file.hash))).map(row => [row.hash, row]));
+  return files.map(file => {
+    const { searchText, paths, tags, groups } = fields.get(file.hash);
+    return { ...file, searchText, paths:JSON.parse(paths), tags:JSON.parse(tags), groups:JSON.parse(groups) };
+  });
+}
+
+function mirror(res, params) {
+  const { epoch:mirrorEpoch, head:changeHead, floor:changeFloor, changes } = hostedJournal();
+  const epoch = params.get('epoch');
+  const head = changeHead.get()?.seq || 0;
+  const since = Number(params.get('since'));
+  const after = params.get('after');
+  if (epoch && (epoch !== mirrorEpoch || !Number.isSafeInteger(since) || since > head || since < (changeFloor.get()?.seq || 1) - 1)) {
+    return json(res, 200, { reset:true });
+  }
+  if (!epoch || after) {
+    if (after && !validHash(after)) throw invalid('Invalid snapshot cursor');
+    const rows = snapshot.all(after || '');
+    const more = rows.length > mirrorPage;
+    if (more) rows.pop();
+    return json(res, 200, { epoch:mirrorEpoch, seq:epoch ? since : head, after:more ? rows.at(-1).hash : null,
+      files:mirrorCards(rows.map(row => row.hash)) });
+  }
+  const rows = changes.all(since);
+  const more = rows.length > mirrorPage;
+  if (more) rows.pop();
+  const hashes = new Set(rows.map(row => row.hash));
+  const sourcesChanged = hashes.delete('');
+  const files = mirrorCards([...hashes]);
+  for (const file of files) hashes.delete(file.hash);
+  json(res, 200, { epoch:mirrorEpoch, seq:rows.at(-1)?.seq ?? since, after:null, ready:!more, files, deleted:[...hashes],
+    ...(sourcesChanged || (!more && params.has('sources')) ? { imports:mirrorSources.all() } : {}) });
+}
 
 async function browse(req, res, params) {
   const started = Date.now();
@@ -186,6 +259,7 @@ export async function handleBrowse(req, res, url) {
   if (req.method !== 'GET') return false;
   const { pathname, searchParams } = url;
   if (pathname === '/api/browse') await browse(req, res, searchParams);
+  else if (pathname === '/api/browse/mirror' && hostedEnabled) mirror(res, searchParams);
   else if (pathname === '/api/browse/sources') json(res, 200, { imports:sources.all() });
   else if (pathname === '/api/browse/folders') {
     const folder = searchParams.get('folder') || '';

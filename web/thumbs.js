@@ -1,4 +1,5 @@
 import { previewUrl } from './preview-url.js';
+import { hostedPreview } from './hosted-cache.js';
 
 const files = document.querySelector('#files');
 const viewer = document.querySelector('#viewer');
@@ -184,8 +185,16 @@ function touchPool(hash, image) {
   while (imagePool.size > IMAGE_POOL_MAX || poolBytes > IMAGE_POOL_BYTES) takePooledImage(imagePool.keys().next().value);
 }
 
+const hostedLoads = new WeakMap();
+
 function finishNetwork(image) {
   if (image?.dataset?.thumbActive !== '1') return;
+  const load = hostedLoads.get(image);
+  if (load) {
+    load.controller.abort();
+    if (load.url?.startsWith('blob:')) URL.revokeObjectURL(load.url);
+    hostedLoads.delete(image);
+  }
   delete image.dataset.thumbActive;
   const state = states.get(image.dataset.thumbHash);
   if (state?.loading === image) state.loading = null;
@@ -385,7 +394,20 @@ function startImage(card, tier) {
   };
   image.onerror = () => failImage(card, image);
   box.prepend(image);
-  image.src = `${previewUrl(hash, revision)}${local ? '&local=1' : ''}`;
+  const url = `${previewUrl(hash, revision)}${local ? '&local=1' : ''}`;
+  if (CLIENT || !revision) image.src = url;
+  else {
+    const load = { controller:new AbortController() };
+    hostedLoads.set(image, load);
+    void hostedPreview(hash, revision, url, load.controller.signal, tier === 0 ? 'high' : 'low').then(src => {
+      if (load.controller.signal.aborted) {
+        if (src.startsWith('blob:')) URL.revokeObjectURL(src);
+        return;
+      }
+      load.url = src;
+      image.src = src;
+    }).catch(() => { if (!load.controller.signal.aborted) failImage(card, image); });
+  }
   return true;
 }
 

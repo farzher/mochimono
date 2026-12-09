@@ -1,4 +1,5 @@
 import { renderFolderTrail } from './folder-browser.js';
+import { localHostedFolders } from './hosted-mirror.js';
 
 const panel = document.querySelector('#hostedFolders');
 const list = panel.querySelector('div');
@@ -41,10 +42,14 @@ async function refresh(force = false) {
   try {
     let entries;
     if (source) {
-      const params = new URLSearchParams({ folder:source, path });
-      const response = await fetch(`/api/browse/folders?${params}`, { signal:request.signal });
-      if (!response.ok) throw new Error('Folder listing unavailable');
-      entries = (await response.json()).folders.map(({ name }) => button(name, () => openHostedFolder(source, path ? `${path}/${name}` : name)));
+      let names = await localHostedFolders(source, path, request.signal);
+      if (!names) {
+        const params = new URLSearchParams({ folder:source, path });
+        const response = await fetch(`/api/browse/folders?${params}`, { signal:request.signal });
+        if (!response.ok) throw new Error('Folder listing unavailable');
+        names = (await response.json()).folders.map(({ name }) => name);
+      }
+      entries = names.map(name => button(name, () => openHostedFolder(source, path ? `${path}/${name}` : name)));
     } else {
       const sources = await window.mochimonoLibrary.readHostedSources();
       entries = sources.map(({ sourceName }) => button(sourceName, () => openHostedFolder(sourceName)));
@@ -61,5 +66,6 @@ if (!document.documentElement.classList.contains('client-library')) {
   panel.addEventListener('toggle', () => refresh());
   addEventListener('popstate', () => refresh());
   addEventListener('mochimono:home', () => refresh());
+  addEventListener('mochimono:hosted-mirror', () => { if (panel.open) refresh(true); });
   refresh();
 }

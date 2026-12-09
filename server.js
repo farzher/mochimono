@@ -26,7 +26,9 @@ import { warmStorageIdentity } from './lib/storage-identity.js';
 const socketPath = process.env.MOCHIMONO_LIBRARY_SOCKET;
 const handleFriendSignaling = socketPath ? null : (await import('./friend-signaling-server.js')).handleFriendSignaling;
 const quotaStarted = Date.now();
+let quotaLoaded = false;
 const quotaReady = initializeQuota(DATA_DIR).then(() => {
+  quotaLoaded = true;
   const elapsed = Date.now() - quotaStarted;
   if (socketPath) console.info(`Library quota initialization: ${elapsed} ms`);
 }).catch(error => {
@@ -40,6 +42,7 @@ const featureRoutes = [handleThumbnails, handleCollections, handleBackupPolicy, 
 let exportingCatalog = false;
 let activeUploads = 0;
 let lastUploadAt = 0;
+let lastBackupRequestAt = 0;
 const countActiveObjects = db.prepare("SELECT COUNT(*) AS objects, COALESCE(SUM(size), 0) AS bytes FROM objects WHERE state = 'active'");
 let statsTotals, statsTotalsAt = 0, statsDiskPending;
 const upsertObject = db.prepare(`
@@ -461,6 +464,12 @@ const server = http.createServer({ requestTimeout:30 * 60_000 }, async (req, res
       const previewRead = (req.method === 'GET' || req.method === 'HEAD') && /^\/api\/thumbs\/[a-f0-9]{64}$/.test(url.pathname);
       if (!catalogRead && !previewRead) await quotaReady;
       if (res.destroyed) return;
+      if (req.method === 'POST' && ['/api/objects/check', '/api/sources'].includes(url.pathname)) lastBackupRequestAt = Date.now();
+      if (req.method === 'GET' && url.pathname === '/api/browse/mirror' &&
+          (!url.searchParams.has('epoch') || url.searchParams.has('after')) &&
+          (!quotaLoaded || activeUploads || Date.now() - Math.max(lastUploadAt, lastBackupRequestAt) < 3000)) {
+        return json(res, 429, { error:'Catalog sync paused' }, { 'retry-after':'10' });
+      }
       for (const route of featureRoutes) if (await route(req, res, url) || res.headersSent) return;
       return await handleCoreApi(req, res, url);
     }

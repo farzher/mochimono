@@ -1,3 +1,5 @@
+import { forgetHostedCache, hostedSession } from './hosted-cache.js';
+
 if (!document.documentElement.classList.contains('client-library')) {
   const form = document.querySelector('#login-form');
   const submit = form.querySelector('button');
@@ -8,12 +10,9 @@ if (!document.documentElement.classList.contains('client-library')) {
   session.onmessage = () => location.reload();
   addEventListener('pageshow', event => { if (event.persisted) location.reload(); });
 
-  fetch('/api/auth/session', { signal:AbortSignal.timeout(10_000) })
-    .then(response => response.ok ? response.json() : null)
-    .then(account => {
-      if (account?.username) document.querySelector('#account-name').textContent = `Logged in as ${account.username}`;
-    })
-    .catch(() => {});
+  void hostedSession().then(account => {
+    if (account?.username) document.querySelector('#account-name').textContent = `Logged in as ${account.username}`;
+  });
 
   form.addEventListener('submit', async event => {
     event.preventDefault();
@@ -62,6 +61,7 @@ if (!document.documentElement.classList.contains('client-library')) {
     try {
       const response = await fetch('/api/auth/logout', { method: 'POST' });
       if (!response.ok) throw new Error();
+      forgetHostedCache();
       session.postMessage('changed');
       location.reload();
     } catch {
