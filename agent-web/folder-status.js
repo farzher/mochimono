@@ -35,10 +35,10 @@ export function cloudBatchDetail(progress) {
 export function previewUploadProgress(progress) {
   const previews = progress?.phase === 'Uploading previews' && progress.previewUpload;
   if (!previews) return null;
-  const { active, uploaded, deferred, speedBps } = previews;
-  return { active, label:'Uploading previews', fraction:null, moving:active && speedBps > 0,
-    rate:`${(speedBps / 1_000_000).toFixed(2)} MB/s`,
-    detail:uploaded ? `${uploaded.toLocaleString()} uploaded` : '',
+  const { active, uploaded, deferred, total, speedBps } = previews;
+  return { active, label:'Preparing previews', fraction:uploaded / total, moving:active && speedBps > 0,
+    rate:speedBps > 0 ? `${(speedBps / 1_000_000).toFixed(2)} MB/s` : '',
+    detail:`${uploaded.toLocaleString()} / ${total.toLocaleString()}`,
     warning:deferred ? `${deferred.toLocaleString()} deferred` : '' };
 }
 
@@ -60,14 +60,16 @@ export function folderUploadProgress(progress, bytes, duration) {
   const upload = progress?.upload;
   if (!upload || (!upload.active && !upload.doneBytes)) return null;
   const { active, doneBytes, totalBytes, speedBps, etaSeconds, lastByteAt, stalledOn } = upload;
-  const confirming = stalledOn === 'response';
   const age = lastByteAt ? (Date.now() - lastByteAt) / 1000 : Infinity;
+  const waitingOnResponse = stalledOn === 'response';
+  const confirming = waitingOnResponse && (doneBytes >= totalBytes || age >= 3);
   const fraction = totalBytes > 0 ? Math.min(1, doneBytes / totalBytes) : null;
   const amount = fraction == null ? bytes(doneBytes) : `${bytes(doneBytes)} / ${bytes(totalBytes)}`;
-  const waitLabel = { idle:'Waiting for idle', source:'Waiting for source drive', request:'Waiting on upload stream', response:'Waiting for server' }[stalledOn];
+  const waitLabel = waitingOnResponse ? (age >= 3 ? 'Waiting for server' : '') :
+    { idle:'Waiting for idle', source:'Waiting for source drive', request:'Waiting on upload stream' }[stalledOn];
   const warning = active ? waitLabel || (lastByteAt && age >= 15 ? `No upload for ${duration(age)}` : '') : '';
   const moving = active && age < 2 && !warning && speedBps > 0;
-  const rate = active && !warning ? (moving ? `${bytes(speedBps)}/s` : '0 MB/s') : '';
+  const rate = active && !warning && !waitingOnResponse ? (moving ? `${bytes(speedBps)}/s` : '0 MB/s') : '';
   const eta = moving && fraction != null && etaSeconds >= 10 ? `~${duration(etaSeconds)} left` : '';
   return { amount, rate, eta, warning, moving, confirming, fraction, timing:warning || [rate, eta].filter(Boolean).join(' · ') };
 }

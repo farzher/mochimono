@@ -231,8 +231,8 @@ if (storagePane && sourceSection && backupSection) {
     node.hidden = !transfer || (previews ? !previews.active : !progress.upload.active && !transfer.moving);
     if (node.hidden) return;
     for (const [field, text] of [['label', previews?.label || (transfer.confirming ? 'Confirming' : 'Uploading')],
-      ['detail', previews ? previews.rate : [transfer.amount, transfer.rate].filter(Boolean).join(' · ')],
-      ['note', previews ? '' : transfer.warning]]) {
+      ['detail', [previews ? previews.detail : transfer.amount, transfer.rate].filter(Boolean).join(' · ')],
+      ['note', transfer.warning]]) {
       const element = node.querySelector(`[data-transfer-${field}]`);
       if (element.textContent !== text) element.textContent = text;
     }
