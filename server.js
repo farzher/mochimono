@@ -50,7 +50,9 @@ const upsertObject = db.prepare(`
   INSERT INTO objects(hash, size, mime, state, created_at) VALUES(?, ?, ?, 'active', ?)
   ON CONFLICT(hash) DO UPDATE SET size = excluded.size, mime = excluded.mime, state = 'active'
 `);
-const publishedObject = db.prepare(`SELECT 1 FROM objects WHERE hash=? AND ${catalogVisible}`);
+const publishedObject = db.prepare(`SELECT 1 FROM objects WHERE hash=? AND ${catalogVisible()}`);
+const forgetPending = db.prepare('DELETE FROM pending_originals WHERE hash=?');
+const inTrash = db.prepare('SELECT 1 FROM protection_trash WHERE object_hash=?');
 const markVerified = db.prepare(`
   INSERT INTO object_integrity(hash, status, checked_at, verified_at, error) VALUES(?, 'healthy', ?, ?, NULL)
   ON CONFLICT(hash) DO UPDATE SET status='healthy', checked_at=excluded.checked_at, verified_at=excluded.verified_at, error=NULL
@@ -210,7 +212,7 @@ async function handleCoreApi(req, res, url) {
       const files = db.prepare(`
         SELECT DISTINCT s.object_hash AS hash, s.original_path AS originalPath
         FROM sources s JOIN objects o ON o.hash = s.object_hash
-        WHERE s.import_id IN (SELECT id FROM imports WHERE source_name = ?) AND o.${catalogVisible} ${range}
+        WHERE s.import_id IN (SELECT id FROM imports WHERE source_name = ?) AND ${catalogVisible('o')} ${range}
       `).all(source.sourceName, ...(path ? [prefix, `${path}0`] : []));
       return json(res, 200, { source, path, folders:[], files });
     }
@@ -219,7 +221,7 @@ async function handleCoreApi(req, res, url) {
         SELECT substr(s.original_path, ? + 1) AS rest, o.hash, o.mime, t.object_hash AS thumbnail
         FROM sources s JOIN objects o ON o.hash = s.object_hash
         LEFT JOIN thumbnails t ON t.object_hash = o.hash
-        WHERE s.import_id IN (SELECT id FROM imports WHERE source_name = ?) AND o.${catalogVisible}
+        WHERE s.import_id IN (SELECT id FROM imports WHERE source_name = ?) AND ${catalogVisible('o')}
           AND substr(s.original_path, 1, ?) = ?
       )
       SELECT substr(rest, 1, instr(rest, '/') - 1) AS name, COUNT(*) AS files,
@@ -239,7 +241,7 @@ async function handleCoreApi(req, res, url) {
       LEFT JOIN import_roots ir ON ir.import_id = s.import_id
       LEFT JOIN media_metadata mm ON mm.object_hash = o.hash
       LEFT JOIN thumbnails th ON th.object_hash=o.hash AND th.version=${THUMB_VERSION}
-      WHERE s.import_id IN (SELECT id FROM imports WHERE source_name = ?) AND o.${catalogVisible}
+      WHERE s.import_id IN (SELECT id FROM imports WHERE source_name = ?) AND ${catalogVisible('o')}
         AND substr(s.original_path, 1, ?) = ?
         AND instr(substr(s.original_path, ? + 1), '/') = 0
       GROUP BY o.hash, s.original_path
@@ -268,9 +270,12 @@ async function handleCoreApi(req, res, url) {
       try {
         if (stillPublished) {
           upsertObject.run(hash, stored.size, mime, timestamp);
+          forgetPending.run(hash);
           markVerified.run(hash, timestamp, timestamp);
-        } else if (db.prepare("UPDATE protection_trash SET previous_state='active' WHERE object_hash=?").run(hash).changes) {
-          // A concurrent move to trash still wins. Keep the verified bytes for undo.
+        } else if (inTrash.get(hash)) {
+          // A concurrent move to trash still wins. Undo can now restore verified bytes.
+          db.prepare('UPDATE objects SET size=?,mime=? WHERE hash=?').run(stored.size, mime, hash);
+          forgetPending.run(hash);
           markVerified.run(hash, timestamp, timestamp);
         }
         db.exec('COMMIT');
@@ -314,10 +319,15 @@ async function handleCoreApi(req, res, url) {
     const hash = deleteMatch[1];
     const body = await readJson(req);
     if (!db.prepare('SELECT 1 FROM objects WHERE hash = ?').get(hash)) return json(res, 404, { error: 'Object not found' });
-    db.prepare("UPDATE objects SET state = 'deleted' WHERE hash = ?").run(hash);
-    db.prepare('DELETE FROM reviewed_hashes WHERE hash = ?').run(hash);
-    db.prepare('DELETE FROM object_integrity WHERE hash = ?').run(hash);
-    if (body.ignore === true) db.prepare('INSERT OR IGNORE INTO ignored_hashes(hash, ignored_at) VALUES(?, ?)').run(hash, now());
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      db.prepare("UPDATE objects SET state = 'deleted' WHERE hash = ?").run(hash);
+      forgetPending.run(hash);
+      db.prepare('DELETE FROM reviewed_hashes WHERE hash = ?').run(hash);
+      db.prepare('DELETE FROM object_integrity WHERE hash = ?').run(hash);
+      if (body.ignore === true) db.prepare('INSERT OR IGNORE INTO ignored_hashes(hash, ignored_at) VALUES(?, ?)').run(hash, now());
+      db.exec('COMMIT');
+    } catch (error) { db.exec('ROLLBACK'); throw error; }
     await Promise.all([removeObject(DATA_DIR, hash), cleanupThumbnail(hash)]);
     return json(res, 200, { ok: true, ignored: body.ignore === true });
   }

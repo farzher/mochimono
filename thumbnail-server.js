@@ -60,7 +60,7 @@ async function writeThumbnail(input, destination) {
   }
 }
 
-const thumbnailObject = db.prepare(`SELECT 1 FROM objects WHERE hash=? AND ${catalogVisible}`);
+const thumbnailObject = db.prepare(`SELECT 1 FROM objects WHERE hash=? AND ${catalogVisible()}`);
 const thumbnailRow = db.prepare('SELECT * FROM thumbnails WHERE object_hash=? AND version=?');
 const forgetThumbnail = db.prepare('DELETE FROM thumbnails WHERE object_hash=?');
 
@@ -170,7 +170,7 @@ function missingThumbnails(res, url) {
       FROM thumbnail_requests r
       JOIN objects o ON o.hash = r.object_hash
       LEFT JOIN thumbnails t ON t.object_hash = o.hash AND t.version = ?
-      WHERE r.requested_at >= ? AND o.${catalogVisible} AND t.object_hash IS NULL
+      WHERE r.requested_at >= ? AND ${catalogVisible('o')} AND t.object_hash IS NULL
         AND EXISTS (SELECT 1 FROM sources s WHERE s.object_hash = o.hash AND s.import_id IN (${importMarks}) AND ${declarationSql})
       ORDER BY r.requested_at DESC, r.object_hash DESC
       LIMIT ?
@@ -179,13 +179,13 @@ function missingThumbnails(res, url) {
     const extensionSql = extensions.map(extension => `lower(s.filename) LIKE '%${extension}'`).join(' OR ');
     // Advance over active hashes even when this slice has no missing previews.
     // LIMIT on the matches alone could scan the entire catalog to return zero.
-    const window = db.prepare(`SELECT hash FROM objects WHERE ${catalogVisible} AND hash>? ORDER BY hash LIMIT 1024`).all(after);
+    const window = db.prepare(`SELECT hash FROM objects WHERE ${catalogVisible()} AND hash>? ORDER BY hash LIMIT 1024`).all(after);
     const end = window.at(-1)?.hash;
     objects = end ? db.prepare(`
       SELECT o.hash, o.size, o.mime, NULL AS requestedAt, (${originalStored}) AS serverStored
       FROM objects o
       LEFT JOIN thumbnails t ON t.object_hash = o.hash AND t.version = ?
-      WHERE o.${catalogVisible} AND o.hash > ? AND o.hash <= ? AND t.object_hash IS NULL
+      WHERE ${catalogVisible('o')} AND o.hash > ? AND o.hash <= ? AND t.object_hash IS NULL
         AND EXISTS (SELECT 1 FROM sources s WHERE s.object_hash=o.hash AND s.import_id IN (${importMarks})
           AND ${declarationSql} AND (o.mime LIKE 'image/%' OR o.mime LIKE 'video/%' OR ${extensionSql}))
       ORDER BY o.hash LIMIT ?
@@ -219,7 +219,7 @@ function thumbnailStatuses(hashes, includeSource) {
     FROM objects o
     LEFT JOIN thumbnails t ON t.object_hash = o.hash AND t.version = ?
     LEFT JOIN thumbnail_backfill_failures f ON f.object_hash=o.hash
-    WHERE o.${catalogVisible} AND o.hash IN (${marks})
+    WHERE ${catalogVisible('o')} AND o.hash IN (${marks})
   `).all(THUMB_VERSION, ...hashes);
 }
 

@@ -39,7 +39,7 @@ const date = row => sourceTimeline(row);
 
 const sources = db.prepare('SELECT MIN(id) AS id, source_name AS sourceName FROM imports GROUP BY source_name ORDER BY source_name COLLATE NOCASE, source_name');
 const origin = db.prepare('SELECT source_name AS name FROM imports WHERE id=?');
-const visible = `${catalogVisible} AND (state='active' OR EXISTS(SELECT 1 FROM sources WHERE object_hash=objects.hash))`;
+const visible = `${catalogVisible()} AND (state='active' OR EXISTS(SELECT 1 FROM sources WHERE object_hash=objects.hash))`;
 const visibleFile = db.prepare(`SELECT 1 FROM objects WHERE hash=? AND ${visible}`);
 const fileFields = `o.hash, o.size, o.mime, o.created_at AS createdAt, o.created_at AS addedAt,
   ${filename} AS filename, ${path} AS originalPath, ${root} AS rootPath, ${mtime} AS mtime,
@@ -55,7 +55,7 @@ const cards = db.prepare(`SELECT ${fileFields},
   FROM json_each(?) j CROSS JOIN objects o ON o.hash=j.value ${metadataJoin}
   LEFT JOIN thumbnails th ON th.object_hash=o.hash AND th.version=${THUMB_VERSION}
   LEFT JOIN renditions rd ON rd.original_hash=o.hash
-  WHERE o.${catalogVisible} AND (o.state='active' OR EXISTS(SELECT 1 FROM sources WHERE object_hash=o.hash))`);
+  WHERE ${catalogVisible('o')} AND (o.state='active' OR EXISTS(SELECT 1 FROM sources WHERE object_hash=o.hash))`);
 
 function cardRows(hashes, includeRoot = false) {
   const rows = new Map(cards.all(JSON.stringify(hashes)).map(row => {
@@ -206,7 +206,7 @@ async function browse(req, res, params) {
     FROM json_each(?) j CROSS JOIN objects o ON o.hash=j.value ${metadataJoin}
     LEFT JOIN thumbnails th ON th.object_hash=o.hash AND th.version=${THUMB_VERSION}
     LEFT JOIN renditions rd ON rd.original_hash=o.hash
-    WHERE o.${catalogVisible} ${scope.map(sql => `AND ${sql}`).join(' ')}`);
+    WHERE ${catalogVisible('o')} ${scope.map(sql => `AND ${sql}`).join(' ')}`);
   const names = query ? sources.all() : [];
   const terms = queryTerms(query, names.map(row => ({ value:row.id, textContent:row.sourceName })));
   const sourceNames = new Map(names.map(row => [row.id, row.sourceName]));
@@ -280,7 +280,7 @@ export async function handleBrowse(req, res, url) {
     const prefix = path ? `${path}/` : '';
     const folders = db.prepare(`WITH paths AS (
       SELECT substr(s.original_path, length(?) + 1) AS rest
-      FROM sources s JOIN objects o ON o.hash=s.object_hash AND o.${catalogVisible}
+      FROM sources s JOIN objects o ON o.hash=s.object_hash AND ${catalogVisible('o')}
       WHERE s.import_id IN (SELECT id FROM imports WHERE source_name=?) ${path ? 'AND s.original_path>=? AND s.original_path<?' : ''}
     ) SELECT DISTINCT substr(rest,1,instr(rest,'/')-1) AS name FROM paths WHERE instr(rest,'/')>1
     ORDER BY name COLLATE NOCASE, name`).all(prefix, folder, ...(path ? [prefix, `${path}0`] : []));

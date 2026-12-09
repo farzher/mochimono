@@ -107,7 +107,7 @@ function dateRows(hashes) {
     LEFT JOIN sources s ON s.object_hash = o.hash
     LEFT JOIN import_roots ir ON ir.import_id = s.import_id
     LEFT JOIN media_metadata mm ON mm.object_hash = o.hash
-    WHERE o.${catalogVisible} AND o.hash IN (${marks})
+    WHERE ${catalogVisible('o')} AND o.hash IN (${marks})
     GROUP BY o.hash, o.created_at, mm.captured_at, mm.source
   `).all(...hashes).map(withFileDate).map(({ hash, fileDate, dateSource, capturedAt }) => ({ hash, fileDate, dateSource, capturedAt }));
 }
@@ -166,11 +166,12 @@ function missingMetadata(url) {
 
 function details(hash) {
   const object = db.prepare(`
-    SELECT o.hash, o.size, o.mime, o.state, o.created_at AS createdAt,
+    SELECT o.hash, o.size, o.mime, CASE WHEN o.state='active' THEN 'active' ELSE 'pending' END AS state,
+           o.created_at AS createdAt,
            EXISTS (SELECT 1 FROM reviewed_hashes rh WHERE rh.hash = o.hash) AS reviewed,
            COALESCE((SELECT oi.status FROM object_integrity oi WHERE oi.hash = o.hash), 'unknown') AS integrityStatus,
            (SELECT oi.verified_at FROM object_integrity oi WHERE oi.hash = o.hash) AS integrityVerifiedAt
-    FROM objects o WHERE o.hash = ? AND o.${catalogVisible}
+    FROM objects o WHERE o.hash = ? AND ${catalogVisible('o')}
   `).get(hash);
   if (!object) return null;
   const sources = db.prepare(`

@@ -105,7 +105,6 @@ db.exec(`
   CREATE TABLE IF NOT EXISTS protection_trash (
     object_hash TEXT PRIMARY KEY REFERENCES objects(hash) ON DELETE CASCADE,
     trashed_at TEXT NOT NULL,
-    previous_state TEXT NOT NULL CHECK (previous_state IN ('active','pending')),
     ignored INTEGER NOT NULL DEFAULT 0 CHECK (ignored IN (0,1))
   ) STRICT;
 
@@ -363,7 +362,9 @@ export function protectionAfterRemovingCopy(hash, id) {
 }
 
 function protectionState(hash, { excludeSourceDevice = '' } = {}) {
-  const object = db.prepare('SELECT hash,size,mime,state FROM objects WHERE hash=?').get(hash);
+  const object = db.prepare(`SELECT o.hash,o.size,o.mime,
+    CASE WHEN o.state='active' THEN 'active' WHEN ${catalogVisible('o')} THEN 'pending' ELSE 'deleted' END AS state
+    FROM objects o WHERE o.hash=?`).get(hash);
   if (!object) return null;
   const overrideLevel = db.prepare('SELECT level FROM object_protection WHERE object_hash=?').get(hash)?.level || null;
   const inherited = inheritedLevel(hash);
@@ -423,7 +424,7 @@ function protectionSnapshot(simulated = false, readOnly = false, hashes = null, 
 
   const scope = column => hashes ? ` AND ${column} IN (SELECT value FROM json_each(?))` : '';
   const params = hashes ? [JSON.stringify(hashes)] : [];
-  const objects = page?.objects ?? db.prepare(`SELECT hash,size,mime FROM objects WHERE ${hashes ? catalogVisible : "state='active'"}${scope('hash')} ORDER BY hash`).all(...params);
+  const objects = page?.objects ?? db.prepare(`SELECT hash,size,mime FROM objects WHERE ${hashes ? catalogVisible() : "state='active'"}${scope('hash')} ORDER BY hash`).all(...params);
   const intents = page ? [] : snapshotIntents(hashes ? " AND intent.object_hash <> ''" + scope('intent.object_hash') : '', params);
   const remoteOnly = new Set();
   const levelsByHash = new Map();
@@ -958,16 +959,17 @@ async function trashObjects(hashes, ignore) {
   const unique = [...new Set((hashes || []).map(String).filter(validHash))];
   const stamp = now();
   const mark = db.prepare("UPDATE objects SET state='deleted' WHERE hash=?");
-  const previous = db.prepare(`SELECT state FROM objects WHERE hash=? AND ${catalogVisible}`);
-  const save = db.prepare(`INSERT INTO protection_trash(object_hash,trashed_at,previous_state,ignored) VALUES(?,?,?,?)`);
+  const visible = db.prepare(`SELECT 1 FROM objects WHERE hash=? AND ${catalogVisible()}`);
+  const hidePending = db.prepare('UPDATE pending_originals SET trashed=1 WHERE hash=?');
+  const save = db.prepare('INSERT INTO protection_trash(object_hash,trashed_at,ignored) VALUES(?,?,?)');
   let count = 0;
   try {
     db.exec('BEGIN IMMEDIATE');
     for (const hash of unique) {
-      const object = previous.get(hash);
-      if (!object) continue;
+      if (!visible.get(hash)) continue;
       mark.run(hash);
-      save.run(hash, stamp, object.state, Number(Boolean(ignore)));
+      hidePending.run(hash);
+      save.run(hash, stamp, Number(Boolean(ignore)));
       db.prepare('DELETE FROM reviewed_hashes WHERE hash=?').run(hash);
       if (ignore) db.prepare('INSERT OR REPLACE INTO ignored_hashes(hash,ignored_at) VALUES(?,?)').run(hash, stamp);
       count++;
@@ -997,6 +999,7 @@ async function purgeObjects(hashes) {
       // working source on the next scan. Never delete that source implicitly.
       db.prepare('INSERT OR REPLACE INTO ignored_hashes(hash,ignored_at) VALUES(?,?)').run(hash, stamp);
       db.prepare('DELETE FROM protection_trash WHERE object_hash=?').run(hash);
+      db.prepare('DELETE FROM pending_originals WHERE hash=?').run(hash);
       db.prepare('DELETE FROM object_integrity WHERE hash=?').run(hash);
       db.exec('COMMIT');
     } catch (error) {
@@ -1020,8 +1023,10 @@ export function removeProtectionStorage(id) {
   invalidate();
 }
 
-const publishObject = db.prepare(`INSERT INTO objects(hash,size,mime,state,created_at) VALUES(?,?,?,'pending',?)
-  ON CONFLICT(hash) DO UPDATE SET size=excluded.size,mime=excluded.mime,state='pending' WHERE objects.state='deleted'`);
+const publishObject = db.prepare(`INSERT INTO objects(hash,size,mime,state,created_at) VALUES(?,?,?,'deleted',?)
+  ON CONFLICT(hash) DO UPDATE SET size=excluded.size,mime=excluded.mime,state='deleted'
+  WHERE objects.state!='active' AND (objects.state!='deleted' OR objects.size!=excluded.size OR objects.mime!=excluded.mime)`);
+const stageOriginal = db.prepare('INSERT OR IGNORE INTO pending_originals(hash) VALUES(?)');
 const publishSource = sourceUpsert(db);
 
 async function checkCloudObjects(req, res, publish) {
@@ -1049,7 +1054,7 @@ async function checkCloudObjects(req, res, publish) {
     if ([...hashes].some(hash => !records.has(hash))) return bad('Checked hashes must appear in sources');
   }
   const includePreviews = publish || body.includePreviews === true;
-  const rows = db.prepare(`SELECT h.value AS hash,o.size,
+  const rows = db.prepare(`SELECT h.value AS hash,o.size,o.state,
     (EXISTS(SELECT 1 FROM ignored_hashes WHERE hash=h.value) OR
      EXISTS(SELECT 1 FROM protection_trash WHERE object_hash=h.value) OR
      EXISTS(SELECT 1 FROM source_deletions WHERE object_hash=h.value)) AS suppressed,
@@ -1057,7 +1062,7 @@ async function checkCloudObjects(req, res, publish) {
     ${includePreviews ? ', t.object_hash IS NOT NULL AS previewReady' : ''}
     ${publish ? ', r.requested_at AS requestedAt' : ''}
     FROM json_each(?) h LEFT JOIN objects o ON o.hash=h.value
-    ${includePreviews ? `LEFT JOIN thumbnails t ON t.object_hash=o.hash AND t.version=${THUMB_VERSION} AND o.${catalogVisible}` : ''}
+    ${includePreviews ? `LEFT JOIN thumbnails t ON t.object_hash=o.hash AND t.version=${THUMB_VERSION} AND ${catalogVisible('o')}` : ''}
     ${publish ? 'LEFT JOIN thumbnail_requests r ON r.object_hash=o.hash' : ''}
   `).all(JSON.stringify(records ? [...records.keys()] : [...hashes]));
   const ignored = new Set(rows.filter(row => row.suppressed).map(row => row.hash));
@@ -1065,7 +1070,12 @@ async function checkCloudObjects(req, res, publish) {
     const timestamp = now();
     db.exec('BEGIN IMMEDIATE');
     try {
-      for (const { hash, size, mime } of records.values()) if (!ignored.has(hash)) publishObject.run(hash, size, mime, timestamp);
+      for (const { hash, state, suppressed } of rows) {
+        if (suppressed || state === 'active') continue;
+        const { size, mime } = records.get(hash);
+        publishObject.run(hash, size, mime, timestamp);
+        stageOriginal.run(hash);
+      }
       for (const source of sources) if (!ignored.has(source.hash)) {
         publishSource.run(source.hash, importId, source.path, source.filename, source.mtime || null, timestamp);
       }
@@ -1411,9 +1421,11 @@ export async function handleProtectionServer(req, res, url) {
     try {
       db.exec('BEGIN IMMEDIATE');
       for (const hash of hashes) {
-        const trashed = db.prepare('SELECT previous_state FROM protection_trash WHERE object_hash=?').get(hash);
-        if (!trashed) continue;
-        db.prepare('UPDATE objects SET state=? WHERE hash=?').run(trashed.previous_state, hash);
+        if (!db.prepare('SELECT 1 FROM protection_trash WHERE object_hash=?').get(hash)) continue;
+        // Restoring the catalog cannot make an original that was never uploaded available.
+        if (!db.prepare('UPDATE pending_originals SET trashed=0 WHERE hash=?').run(hash).changes) {
+          db.prepare("UPDATE objects SET state='active' WHERE hash=?").run(hash);
+        }
         db.prepare('DELETE FROM protection_trash WHERE object_hash=?').run(hash);
         db.prepare('DELETE FROM ignored_hashes WHERE hash=?').run(hash);
       }
