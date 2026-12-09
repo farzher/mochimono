@@ -333,6 +333,7 @@ function renderFolders(folders) {
   renderFolderStatuses(protectionSummary);
 }
 
+let protectionSummaryPending = false;
 function renderFolderStatuses(summary) {
   renderStorageFilesTotal();
   protectionSummary=summary;
@@ -369,7 +370,7 @@ function renderFolderStatuses(summary) {
       continue;
     }
     if (!summary) {
-      setFolderStatus(row, 'Cloud backup totals unavailable', 'warning');
+      setFolderStatus(row, protectionSummaryPending ? 'Checking backup records…' : 'Cloud backup totals unavailable', protectionSummaryPending ? 'working' : 'warning');
       continue;
     }
     if (summary.sourceError) {
@@ -392,7 +393,7 @@ function renderFolderStatuses(summary) {
     if(!stats?.lastSynced){
       setFolderStatus(row, 'Waiting for first backup', 'working');
     }else if(coverageStale){
-      setFolderStatus(row, 'Backup records out of date', 'warning');
+      setFolderStatus(row, 'Updating backup records…', 'working');
     }else if(!files){
       setFolderStatus(row, 'No selected files');
     }else if(preparing||Number(source.pendingFiles)){
@@ -729,7 +730,10 @@ if (storagePane) {
   }).observe(storagePane, { attributes:true, attributeFilter:['hidden'] });
 }
 
-window.addEventListener('mochimono:protection-summary',event=>renderFolderStatuses(event.detail));
+window.addEventListener('mochimono:protection-summary', ({detail}) => {
+  protectionSummaryPending = Boolean(detail.pending);
+  renderFolderStatuses(detail.summary);
+});
 window.addEventListener('mochimono:sources-changed',()=>{ wakeState(); refreshFolderStats(); });
 
 window.addEventListener('mochimono:activity-model', event => {

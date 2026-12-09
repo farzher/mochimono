@@ -1,4 +1,4 @@
-import { buildSearchText, defaultFileSort, defaultFileType, fileKind, isVisualMedia, matchesDetails, matchesSmart, normalizeText, queryTerms } from './search-query.js';
+import { buildSearchText, defaultFileType, fileKind, isVisualMedia, matchesDetails, matchesSmart, normalizeText, queryTerms } from './search-query.js';
 import { sortRandom } from './random-sort.js';
 import { installRailHover, nameRailEntries, nameRailLabel } from './rail-hover.js';
 import { preferDate } from './local-date.js';
@@ -81,8 +81,7 @@ const selectedSourceScope = () => localScopes.get(sourcePath) || browserScopes.g
 let locationHashes = null;
 let protectionFilter = $('#protectionFilter')?.value || '';
 let view = 'grid';
-let sort = defaultFileSort(CLIENT);
-$('#sort').value = sort;
+let sort = 'date-desc';
 let selected = null;
 let folderImportId = '';
 let folderPath = '';
@@ -1540,7 +1539,7 @@ window.mochimonoLibrary = {
       paintCatalogUpdates();
     }
   },
-  setSort(value) { sort = String(value || defaultFileSort(CLIENT)); $('#sort').value = sort; applyFilters(true); },
+  setSort(value) { sort = String(value || 'date-desc'); $('#sort').value = sort; applyFilters(true); },
   setSourcePath(path, { scope, browserId, folderHashes = null, folderStatus = '' } = {}) {
     sourcePath = normalizedPath(path);
     sourceFolderHashes = folderHashes;

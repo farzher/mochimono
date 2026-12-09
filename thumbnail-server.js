@@ -76,6 +76,8 @@ async function serveThumbnail(req, res, hash, url) {
     if (revision && revision !== row.created_at) return null;
     const etag = `"${hash}-thumb-${THUMB_VERSION}-${row.created_at}"`;
     const cacheControl = revision ? 'private, max-age=31536000, immutable' : 'private, no-cache';
+    // A matching private ETag already identifies the bytes the client has.
+    if (req.headers['if-none-match'] === etag) return { etag, cacheControl, notModified:true };
     const file = await open(thumbPath(hash), 'r').catch(error => {
       if (error.code !== 'ENOENT') throw error;
       forgetThumbnail.run(hash);
@@ -98,10 +100,10 @@ async function serveThumbnail(req, res, hash, url) {
     return;
   }
 
-  const { row, file, etag, cacheControl } = entry;
+  const { row, file, etag, cacheControl, notModified } = entry;
   try {
     if (res.destroyed) return;
-    if (req.headers['if-none-match'] === etag) {
+    if (notModified) {
       res.writeHead(304, { etag, 'cache-control':cacheControl, 'server-timing':lookup });
       return res.end();
     }

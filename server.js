@@ -25,18 +25,21 @@ import { warmStorageIdentity } from './lib/storage-identity.js';
 
 const socketPath = process.env.MOCHIMONO_LIBRARY_SOCKET;
 const handleFriendSignaling = socketPath ? null : (await import('./friend-signaling-server.js')).handleFriendSignaling;
-let quotaReady, quotaLoaded = false;
-function ensureQuota() {
+let quotaReady, quotaLoaded = false, quotaRetryAt = 0;
+const quotaUnavailable = () => Object.assign(new Error('Could not check server storage. Try again shortly.'), { status:503, code:'QUOTA_INVENTORY' });
+async function ensureQuota() {
+  if (Date.now() < quotaRetryAt) throw quotaUnavailable();
   const started = Date.now();
   return quotaReady ||= initializeQuota(DATA_DIR).then(() => {
     quotaLoaded = true;
     if (socketPath) console.info(`Library quota initialization: ${Date.now() - started} ms`);
   }).catch(error => {
-    console.error('Library quota initialization failed:', error);
-    process.exit(1);
+    quotaReady = null;
+    quotaRetryAt = Date.now() + 30_000;
+    console.error(`Library quota initialization failed after ${Date.now() - started} ms:`, error);
+    throw quotaUnavailable();
   });
 }
-if (!socketPath) await ensureQuota();
 const PORT = Number(process.env.PORT || 8642);
 const HOST = process.env.HOST || '127.0.0.1';
 const featureRoutes = [handleThumbnails, handleCollections, handleBackupPolicy, handleSourceScopeServer, handleCompressionServer, handleRepresentationPolicyServer, handleBrowse, handleMetadata, handleIntegrity];
@@ -289,6 +292,10 @@ async function handleCoreApi(req, res, url) {
       return stillPublished ? json(res, 201, { hash, size: stored.size }) : removed();
     } catch (error) {
       if (res.destroyed) return;
+      if (error.code === 'HASH_MISMATCH') {
+        console.warn(`Object PUT${trace ? ` ${uploadId}` : ''}: SHA-256 mismatch for ${hash}; rejected`);
+        return json(res, error.status, { error:error.message, code:error.code });
+      }
       if (error.status) return json(res, error.status, { error:error.message });
       if (error.code === 'ENOSPC' || error.code === 'EDQUOT') return json(res, 507, { error:'Server storage is full' });
       throw error;
@@ -481,10 +488,10 @@ const server = http.createServer({ requestTimeout:30 * 60_000 }, async (req, res
     if (!socketPath && await handleServerAuth(req, res, url)) return;
     if (url.pathname.startsWith('/api/')) {
       if (!requireAuth(req, res)) return;
-      // Read the catalog and existing previews without waiting for the disk
-      // inventory. Writes and other work still wait for quota accounting.
+      // Catalog metadata can be read or published without taking inventory.
+      // Operations that change media files still wait for quota accounting.
       const read = req.method === 'GET' || req.method === 'HEAD';
-      const catalogOnly = req.method === 'POST' && /^\/api\/(?:thumbs\/check|imports(?:\/\d+)?|import-roots|import-scope|protection\/rules\/import\/\d+)$/.test(url.pathname);
+      const catalogOnly = req.method === 'POST' && /^\/api\/(?:thumbs\/check|objects\/check|sources(?:\/publish)?|imports(?:\/\d+)?|import-roots|import-scope|file-dates|media-metadata\/[a-f0-9]{64}|protection\/(?:plan|rules\/import\/\d+|(?:intents|source-replicas)\/[^/]+))$/.test(url.pathname);
       const needsInventory = read ? ['/api/stats', '/api/catalog/export'].includes(url.pathname) : !catalogOnly;
       if (needsInventory) await ensureQuota();
       if (res.destroyed) return;
@@ -506,6 +513,10 @@ const server = http.createServer({ requestTimeout:30 * 60_000 }, async (req, res
   } catch (error) {
     if (error.code === 'ERR_STREAM_PREMATURE_CLOSE' ||
         (error.code === 'ERR_STREAM_UNABLE_TO_PIPE' && res.destroyed)) return;
+    if (error.code === 'QUOTA_INVENTORY') {
+      if (!res.destroyed) json(res, 503, { error:error.message }, { 'retry-after':'30' });
+      return;
+    }
     console.error(error);
     if (res.destroyed) return;
     if (!res.headersSent) json(res, error.status || 500, { error: error.status ? error.message : 'Internal server error' });

@@ -9,7 +9,6 @@ const TYPE_ALIASES = new Map([
 
 export const isVisualMedia = kind => kind === 'image' || kind === 'video';
 export const defaultFileType = view => view === 'list' ? '' : 'media';
-export const defaultFileSort = client => client ? 'date-desc' : 'date-added';
 
 export function extension(name) {
   return String(name || '').toLowerCase().match(/\.([^.]+)$/)?.[1] || '';

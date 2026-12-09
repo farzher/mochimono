@@ -1,4 +1,4 @@
-import { db, json, now, readJson, DATA_DIR, devPreview } from './lib/server-context.js';
+import { db, json, now, readJson, DATA_DIR, devPreview, catalogVersion } from './lib/server-context.js';
 import { objectPath, removeObject } from './lib/store.js';
 import { stat } from 'node:fs/promises';
 import { setImmediate as yieldToRequests } from 'node:timers/promises';
@@ -131,8 +131,7 @@ db.exec(`
   CREATE INDEX IF NOT EXISTS source_deletions_device ON source_deletions(device_name, requested_at);
 `);
 
-let snapshot, summaryCache, summaryPending;
-let summaryReaders = 0;
+let snapshot, summaryCache, summaryPending, summaryFailure;
 let protectionRevision = 0;
 const invalidate = () => { snapshot = summaryCache = null; protectionRevision++; };
 const bumpCatalog = () => db.prepare('UPDATE catalog_revision SET revision = revision + 1 WHERE singleton = 1').run();
@@ -565,22 +564,23 @@ function protectionSnapshot(simulated = false, readOnly = false, hashes = null, 
 }
 
 function protectionSummary() {
-  if (summaryCache && Date.now() - summaryCache.at < 10_000) return summaryCache.value;
-  summaryPending ||= buildProtectionSummary().finally(() => { summaryPending = null; });
-  return summaryPending;
+  if (summaryCache) {
+    const age = Date.now() - summaryCache.at;
+    if (age < 15_000 || (age < 5 * 60_000 && summaryCache.version === catalogVersion())) return summaryCache.value;
+  }
+  if (summaryFailure && Date.now() - summaryFailure.at < 15_000) throw summaryFailure.error;
+  summaryPending ||= buildProtectionSummary().catch(error => {
+    summaryFailure = { error, at:Date.now() };
+  }).finally(() => { summaryPending = null; });
+  return null;
 }
 
 async function buildProtectionSummary() {
   const started = Date.now();
-  const noReaders = async () => {
-    await yieldToRequests();
-    if (summaryReaders) return false;
-    console.info(`Protection summary abandoned after ${Date.now() - started} ms (no readers)`);
-    return true;
-  };
-  if (await noReaders()) return null;
+  await yieldToRequests();
   const primary = primaryLocation();
   const revision = protectionRevision;
+  const version = catalogVersion();
   const goals = folderGoals();
   const intents = [];
   const references = new Map();
@@ -593,7 +593,7 @@ async function buildProtectionSummary() {
   let cursor;
   let intentSqlMs = 0, slowestIntentPageMs = 0;
   for (;;) {
-    if (await noReaders()) return null;
+    await yieldToRequests();
     const readAt = Date.now();
     const batch = cursor ? readMore.all(cursor.deviceName, cursor.rootPath, cursor.relativePath) : readFirst.all();
     const readMs = Date.now() - readAt;
@@ -631,7 +631,7 @@ async function buildProtectionSummary() {
   let after = '';
   for (;;) {
     // Bound both the catalog scan and copy evaluation between yields.
-    if (await noReaders()) return null;
+    await yieldToRequests();
     const objects = readObjects.all(after);
     const wanted = [];
     for (const row of objects) {
@@ -673,7 +673,7 @@ async function buildProtectionSummary() {
     }
   };
   for (let index = 0; index < intents.length; index++) {
-    if (index % 1000 === 0 && await noReaders()) return null;
+    if (index % 1000 === 0) await yieldToRequests();
     const intent = intents[index];
     const hash = references.has(intent.hash) ? intent.hash : '';
     const sourceKey=`${intent.deviceName}\0${intent.rootPath}`;
@@ -701,7 +701,7 @@ async function buildProtectionSummary() {
   let protectedFiles=0,protectedBytes=0,needsProtection=0,needsBytes=0,pendingFiles=0,preparingFiles=0,storedFiles=0,totalBytes=0;
   let aggregated = 0;
   for(const [hash,item] of desired){
-    if (aggregated++ % 1000 === 0 && await noReaders()) return null;
+    if (aggregated++ % 1000 === 0) await yieldToRequests();
     const size=Math.max(0,Number(item.size)||0);
     const bucket=levels[levelFor(item)]||levels.normal;
     bucket.files++;bucket.bytes+=size;totalBytes+=size;
@@ -721,7 +721,7 @@ async function buildProtectionSummary() {
 
   let remoteOnlyNeedsProtection = 0;
   for(const object of remote){
-    if (aggregated++ % 1000 === 0 && await noReaders()) return null;
+    if (aggregated++ % 1000 === 0) await yieldToRequests();
     const size=Number(object.size)||0;
     const level=levelsByHash.get(object.hash)||'normal';
     const bucket=levels[level]||levels.normal;
@@ -747,7 +747,7 @@ async function buildProtectionSummary() {
   };
   const finished = Date.now();
   if (finished - started >= 1000) console.warn(`Protection summary (${intents.length} intents, ${states.size} evaluated objects): prepare ${preparedAt - started} ms (intent queries ${intentSqlMs} ms, slowest page ${slowestIntentPageMs} ms), scan/evaluate ${evaluatedAt - preparedAt} ms, aggregate ${finished - evaluatedAt} ms`);
-  if (revision === protectionRevision) summaryCache = { value:summary, at:finished };
+  if (revision === protectionRevision) summaryCache = { value:summary, at:finished, version };
   return summary;
 }
 
@@ -1089,21 +1089,29 @@ async function checkCloudObjects(req, res, publish) {
   for (const row of checked) {
     if (!row.available) continue;
     const path = objectPath(DATA_DIR, row.hash);
-    // Publish runs after quota initialization. Don't stat a confirmed original
-    // twice on resume. Explicit object checks still inspect the filesystem.
+    // Use an existing quota inventory, but don't start a full media scan
+    // just to check this batch. Explicit checks still inspect the filesystem.
     if (publish && inventoriedMediaSize(path) === row.size) active.add(row.hash);
     else diskChecks.push({ ...row, path });
   }
   const inventoryHits = active.size;
   const catalogReadAt = Date.now();
-  let at = 0;
-  await Promise.all(Array.from({ length:Math.min(8,diskChecks.length) }, async () => {
-    while (!res.destroyed && at < diskChecks.length) {
+  let at = 0, diskError;
+  await Promise.all(Array.from({ length:Math.min(4,diskChecks.length) }, async () => {
+    while (!res.destroyed && !diskError && at < diskChecks.length) {
       const { hash, path, size } = diskChecks[at++];
-      const info = await stat(path).catch(() => null);
-      if (info?.isFile() && info.size === size) active.add(hash);
+      try {
+        const info = await stat(path);
+        if (info.isFile() && info.size === size) active.add(hash);
+      } catch (error) {
+        if (error.code !== 'ENOENT') diskError = error;
+      }
     }
   }));
+  if (diskError && !res.destroyed) {
+    console.error('Cloud object check could not read storage:', diskError);
+    return json(res, 503, { error:'Could not check server storage. Try again shortly.' });
+  }
   if (Date.now() - started >= 5000) console.warn(`Cloud ${publish ? 'publish' : 'check'} (${rows.length} hashes, ${inventoryHits} inventory hits, ${at} disk checks): body ${bodyReadAt - started} ms, catalog ${catalogReadAt - bodyReadAt} ms, disk ${Date.now() - catalogReadAt} ms`);
   if (res.destroyed) return;
   const demandSince = publish && new Date(Date.now() - PRIORITY_WINDOW_MS).toISOString();
@@ -1124,18 +1132,9 @@ export async function handleProtectionServer(req, res, url) {
 
   if (req.method === 'GET' && url.pathname === '/api/protection/summary') {
     if (res.destroyed) return true;
-    summaryReaders++;
-    let reading = true;
-    const detach = () => {
-      if (reading) summaryReaders--;
-      reading = false;
-      res.off('close', detach);
-    };
-    res.once('close', detach);
-    try {
-      const summary = await protectionSummary();
-      if (!res.destroyed) json(res, 200, summary);
-    } finally { detach(); }
+    const summary = protectionSummary();
+    if (summary) json(res, 200, summary);
+    else json(res, 202, { pending:true }, { 'retry-after':'5' });
     return true;
   }
 
@@ -1151,12 +1150,14 @@ export async function handleProtectionServer(req, res, url) {
     if (!db.prepare('SELECT 1 FROM imports WHERE id=?').get(importId)) return void json(res, 404, { error: 'Import not found' });
     const level = String((await readJson(req)).level || 'normal');
     if (!validLevel(level)) return void json(res, 400, { error: 'Invalid protection level' });
-    if (level === 'normal') db.prepare("DELETE FROM protection_rules WHERE scope_type='import' AND scope_id=?").run(String(importId));
-    else db.prepare(`
-      INSERT INTO protection_rules(scope_type,scope_id,level,updated_at) VALUES('import',?,?,?)
-      ON CONFLICT(scope_type,scope_id) DO UPDATE SET level=excluded.level,updated_at=excluded.updated_at
-    `).run(String(importId), level, now());
-    invalidate();
+    const result = level === 'normal'
+      ? db.prepare("DELETE FROM protection_rules WHERE scope_type='import' AND scope_id=?").run(String(importId))
+      : db.prepare(`
+        INSERT INTO protection_rules(scope_type,scope_id,level,updated_at) VALUES('import',?,?,?)
+        ON CONFLICT(scope_type,scope_id) DO UPDATE SET level=excluded.level,updated_at=excluded.updated_at
+        WHERE protection_rules.level IS NOT excluded.level
+      `).run(String(importId), level, now());
+    if (result.changes) invalidate();
     json(res, 200, { ok: true, level });
     return true;
   }

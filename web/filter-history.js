@@ -1,6 +1,6 @@
-import { defaultFileSort, defaultFileType } from './search-query.js';
+import { defaultFileType } from './search-query.js';
 
-const defaultSort = defaultFileSort(document.documentElement.classList.contains('client-library'));
+const defaultSort = 'date-desc';
 
 const search = document.querySelector('#search');
 const source = document.querySelector('#source');

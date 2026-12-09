@@ -335,7 +335,7 @@ async function handleLocalApi(req, res, url) {
     json(res, 200, {
       settings:{
         server:settings.server, hasToken:Boolean(settings.token), device:settings.device,
-        uploadWorkers:settings.uploadWorkers, folders:visibleFolders(),
+        uploadWorkers:settings.uploadWorkers, idleOnly:settings.idleOnly, folders:visibleFolders(),
         lanAccess:activeHost !== '127.0.0.1' && activeHost !== 'localhost',
         lanAccessLocked:Boolean(HOST_OVERRIDE),
         lanUrls:lanUrls()
@@ -359,6 +359,7 @@ async function handleLocalApi(req, res, url) {
 
   if (req.method === 'POST' && url.pathname === '/api/settings') {
     const body = await readJson(req);
+    if (body.idleOnly !== undefined && typeof body.idleOnly !== 'boolean') return json(res, 400, { error:'idleOnly must be a boolean' });
     const previousDevice = settings.device;
     const previousServer = settings.server;
     const previousToken = settings.token;
@@ -375,14 +376,17 @@ async function handleLocalApi(req, res, url) {
       if (![1, 2, 4].includes(workers)) return json(res, 400, { error:'Upload concurrency must be 1, 2, or 4' });
       settings.uploadWorkers = workers;
     }
+    if (body.idleOnly !== undefined) settings.idleOnly = body.idleOnly;
     if (body.lanAccess !== undefined && !HOST_OVERRIDE) settings.lanAccess = body.lanAccess === true;
     await persistSettings();
 
     const connectionChanged = settings.server !== previousServer || settings.token !== previousToken;
     const deviceChanged = settings.device !== previousDevice;
     const lanChanged = !HOST_OVERRIDE && settings.lanAccess !== previousLanAccess;
-    if (connectionChanged || deviceChanged) deviceIdentityReconciled = false;
-    await reconcileDeviceIdentity();
+    if (connectionChanged || deviceChanged) {
+      deviceIdentityReconciled = false;
+      await reconcileDeviceIdentity();
+    }
 
     if (settings.token && deviceChanged) {
       const ids = [...new Set(settings.folders.map(folder => folder.importId).filter(Boolean))];

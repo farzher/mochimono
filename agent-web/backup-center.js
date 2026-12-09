@@ -74,7 +74,7 @@ function render(localState, stats) {
     runError.textContent = '';
     setDetailsOpen(false);
     setMapOpen(false);
-    window.dispatchEvent(new CustomEvent('mochimono:protection-summary', {detail:null}));
+    window.dispatchEvent(new CustomEvent('mochimono:protection-summary', {detail:{ summary:null }}));
     window.dispatchEvent(new CustomEvent('mochimono:backup-state', {detail:model}));
     return;
   }
@@ -117,7 +117,9 @@ function render(localState, stats) {
   run.textContent = working ? 'Working…' : 'Back up now';
   if (!summary) {
     const reconnect = model.summaryStatus === 401 || model.summaryStatus === 403;
-    unavailable(reconnect ? '' : model.summaryError, working ? workingTitle : '', reconnect);
+    const slow = model.summaryStatus === 504;
+    unavailable(reconnect || slow ? '' : model.summaryError,
+      working ? workingTitle : '', reconnect, model.summaryPending, slow);
     window.dispatchEvent(new CustomEvent('mochimono:backup-state', {detail:model}));
     return;
   }
@@ -166,18 +168,18 @@ function render(localState, stats) {
   toggle.hidden = !rows.length;
   if (toggle.hidden) setDetailsOpen(false);
   section.hidden = mapToggle.hidden && health.hidden && counts.hidden && toggle.hidden && run.hidden && !runError.textContent;
-  window.dispatchEvent(new CustomEvent('mochimono:protection-summary', {detail:summary}));
+  window.dispatchEvent(new CustomEvent('mochimono:protection-summary', {detail:{ summary }}));
   window.dispatchEvent(new CustomEvent('mochimono:backup-state', {detail:model}));
 }
 
-function unavailable(message = '', phase = '', reconnect = false) {
+function unavailable(message = '', phase = '', reconnect = false, pending = false, slow = false) {
   section.hidden = mapToggle.hidden && run.hidden && !phase;
   health.hidden = false;
-  const title = phase || (reconnect ? 'Reconnect to Cloud' : 'Cloud backup totals unavailable');
-  update(health, `<div class="backup-status-strip ${phase ? 'working' : 'needs'}"><strong>${esc(title)}</strong>${message ? `<p>${esc(message)}</p>` : ''}</div>`);
+  const status = reconnect ? 'Reconnect to Cloud' : pending ? 'Checking backup records…' : slow ? 'Cloud is slow to respond. Retrying…' : 'Cloud backup totals unavailable';
+  update(health, `<div class="backup-status-strip ${phase || pending ? 'working' : 'needs'}"><strong>${esc(phase || status)}</strong>${phase || message ? `<p>${esc(message || status)}</p>` : ''}</div>`);
   counts.hidden = toggle.hidden = true;
   setDetailsOpen(false);
-  window.dispatchEvent(new CustomEvent('mochimono:protection-summary', {detail:null}));
+  window.dispatchEvent(new CustomEvent('mochimono:protection-summary', {detail:{ summary:null, pending }}));
 }
 
 async function refresh() {
@@ -193,7 +195,7 @@ async function refresh() {
     window.dispatchEvent(new CustomEvent('mochimono:backup-state', {detail:null}));
   } finally {
     busy = false;
-    if (!document.hidden && !pane.hidden) timer = setTimeout(refresh, 60_000);
+    if (!document.hidden && !pane.hidden) timer = setTimeout(refresh, model?.summaryPending ? 5000 : model?.summaryStatus === 504 ? 15_000 : 60_000);
   }
 }
 

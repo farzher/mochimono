@@ -82,13 +82,14 @@ function decorate(onlyRow) {
     const showCoverage = enabled && checked && !stale && files > 0;
     const backedUp = showCoverage && protectedFiles === files;
     const label = issue || (!enabled ? 'No backup'
-      : !model?.summary ? 'Backup status unavailable'
+      : !model?.summary ? model?.summaryPending ? 'Checking backup records…' : 'Backup status unavailable'
       : checked && !files && row.dataset.sourceFiles === '0' ? 'No selected files'
       : showCoverage ? backedUp ? 'Backed up' : 'Needs backup'
       : model.config.background === 'paused' ? 'Backup paused'
-      : stale ? 'Backup records out of date'
+      : stale ? 'Updating backup records…'
       : 'No backup recorded');
-    const tone = backedUp ? 'good' : issue || (enabled && label !== 'No selected files') ? 'warning' : '';
+    const tone = backedUp ? 'good' : !issue && enabled && (stale || model?.summaryPending) ? 'working'
+      : issue || (enabled && label !== 'No selected files') ? 'warning' : '';
     setFolderStatus(row, label, tone, showCoverage && !backedUp);
     detail.textContent = issue && row.dataset.sourceHealth === 'bad' ? row.dataset.sourceError
       : row.dataset.previewError || (showCoverage && !backedUp ? `${protectedFiles.toLocaleString()} of ${files.toLocaleString()} meet goal` : '');

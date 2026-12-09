@@ -77,6 +77,17 @@ MOCHIMONO_TURN_PASSWORD        TURN password when the URLs do not contain creden
 
 The Agent stores its local settings in `~/.mochimono/agent.json`. Its friend-storage recovery keys, peer identity, and chosen Friend Drive rendezvous stay local to the Agent.
 
+## Local performance benchmark
+
+```bash
+npm run --silent bench             # 256 files
+npm run --silent bench -- 2000     # larger catalog
+```
+
+Runs the Agent's sync jobs and a real library server on localhost against disposable files and settings. Reports JSON for first backup, unchanged backup, a one-file change, catalog response times, and preview cache revalidation. Compare before and after with the same file count; use file counts and uploaded bytes to separate extra work from timing noise.
+
+“Cold” means a restarted server process, not an empty OS disk cache. The benchmark doesn't launch a browser or model the production gateway, network, or VPS disk contention.
+
 ## Friend storage
 
 Friend signaling is served at `/friend-signal` on the normal Mochimono Cloud origin, so the same HTTPS/reverse-proxy setup used by the rest of Mochimono also carries pairing and ICE signaling. No separate public signaling port is required. `MOCHIMONO_SIGNAL_URL` can provide another signaling endpoint when needed.

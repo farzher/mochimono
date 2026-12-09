@@ -1,4 +1,4 @@
-import { defaultFileSort, defaultFileType } from './search-query.js';
+import { defaultFileType } from './search-query.js';
 
 const homeButton = document.querySelector('#homeButton');
 const headerBrand = document.querySelector('.topbar .app-brand');
@@ -39,7 +39,7 @@ function showLibraryHome(historyMode = 'push') {
 
     // Keep the controls' normal side effects, but publish the grid only once.
     search.value = collection.value = locationFilter.value = protectionFilter.value = source.value = '';
-    sort.value = defaultFileSort(document.documentElement.classList.contains('client-library'));
+    sort.value = 'date-desc';
     dispatch(search, 'input');
     for (const control of [collection, locationFilter, protectionFilter, source, sort]) dispatch(control);
     type.value = defaultFileType(cleanUrl.searchParams.get('view'));
