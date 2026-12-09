@@ -1,5 +1,5 @@
 import { openConnection } from './client-shell.js';
-import { folderUploadProgress } from './folder-status.js';
+import { folderUploadProgress, previewUploadProgress } from './folder-status.js';
 
 const storagePane = document.querySelector('#storagePane');
 const sourceSection = document.querySelector('.storage-folders-section');
@@ -226,15 +226,17 @@ if (storagePane && sourceSection && backupSection) {
     const node = list.querySelector('[data-cloud-transfer]');
     if (!node) return;
     const progress = transferJob?.status === 'running' ? transferJob.progress : null;
-    const transfer = folderUploadProgress(progress, bytes, duration);
-    node.hidden = !transfer || (!progress.upload.active && !transfer.moving);
+    const previews = previewUploadProgress(progress);
+    const transfer = previews || folderUploadProgress(progress, bytes, duration);
+    node.hidden = !transfer || (previews ? !previews.active : !progress.upload.active && !transfer.moving);
     if (node.hidden) return;
-    for (const [field, text] of [['label', transfer.confirming ? 'Confirming' : 'Uploading'],
-      ['detail', [transfer.amount, transfer.rate].filter(Boolean).join(' · ')], ['note', transfer.warning]]) {
+    for (const [field, text] of [['label', previews?.label || (transfer.confirming ? 'Confirming' : 'Uploading')],
+      ['detail', previews ? previews.rate : [transfer.amount, transfer.rate].filter(Boolean).join(' · ')],
+      ['note', previews ? '' : transfer.warning]]) {
       const element = node.querySelector(`[data-transfer-${field}]`);
       if (element.textContent !== text) element.textContent = text;
     }
-    node.toggleAttribute('data-moving', transfer.moving);
+    node.toggleAttribute('data-moving', Boolean(transfer.moving));
     node.toggleAttribute('data-indeterminate', transfer.fraction == null);
     const meter = node.querySelector('[data-transfer-meter]');
     if (transfer.fraction != null) meter.style.setProperty('--transfer-progress', `${transfer.fraction * 100}%`);

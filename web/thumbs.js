@@ -143,18 +143,12 @@ function pending(card) {
   box.prepend(item);
 }
 
-function setFailedVisual(hash, failed, terminal = false) {
-  for (const card of cardsByHash.get(String(hash || '')) || []) {
+function setThumbnailFailureTitle(hash, message = '') {
+  for (const card of cardsByHash.get(hash) || []) {
     const box = mediaBox(card);
     if (!box) continue;
-    if (failed) {
-      pending(card);
-      box.classList.add('thumb-failed');
-      box.title = terminal ? 'Thumbnail unavailable' : stateFor(hash).unavailable ? 'Source unavailable' : 'Waiting for thumbnail';
-    } else {
-      box.classList.remove('thumb-failed');
-      box.removeAttribute('title');
-    }
+    if (message) box.title = message;
+    else box.removeAttribute('title');
   }
 }
 
@@ -169,7 +163,7 @@ function markFailed(hash, failure) {
   state.terminal = terminal;
   state.nextTry = retryAt;
   state.nextCheck = retryAt;
-  setFailedVisual(hash, true, terminal);
+  setThumbnailFailureTitle(hash, terminal ? 'Thumbnail unavailable' : state.unavailable ? 'Source unavailable' : 'Waiting for thumbnail');
 }
 
 function takePooledImage(hash) {
@@ -264,7 +258,6 @@ function adoptPooledImage(card, hash, box) {
   image.style.opacity = '1';
   image.dataset.thumbHash = hash;
   box.querySelector('.video-thumb-pending')?.remove();
-  box.classList.remove('thumb-failed');
   box.removeAttribute('title');
   box.prepend(image);
   const state = stateFor(hash);
@@ -311,7 +304,6 @@ async function revealLoadedImage(hash, card, image) {
     image.animate([{ opacity:0.15 }, { opacity:1 }], { duration:170, easing:'ease-out' });
   }
   const box = mediaBox(card);
-  box?.classList.remove('thumb-failed');
   box?.removeAttribute('title');
   box?.querySelector('.video-thumb-pending')?.remove();
   loadHash(hash, card);
@@ -363,7 +355,7 @@ function startImage(card, tier) {
   if (state.failed && now >= (state.nextTry || 0)) {
     state.failed = false;
     state.terminal = false;
-    setFailedVisual(hash, false);
+    setThumbnailFailureTitle(hash);
   }
   if (state.terminal || now < (state.nextTry || 0) || now < (state.networkRetryAt || 0) || state.loading) {
     pending(card);
@@ -753,7 +745,7 @@ function markReady({ hash, width, height, previewRevision, local }) {
   state.failed = state.terminal = false;
   state.nextCheck = state.nextTry = 0;
   externalQueue.delete(hash);
-  if (wasFailed) setFailedVisual(hash, false);
+  if (wasFailed) setThumbnailFailureTitle(hash);
   rememberDimensions(hash, width, height);
   loadHash(hash);
   settleHashWaiters(hash);
@@ -788,12 +780,12 @@ async function checkBatch(hashes, background, localOnly) {
       if (failure.unavailable && [...(cardsByHash.get(hash) || [])].some(isVisible)) repairBrowserPreview(hash);
     } else {
       state.ready = false;
+      if (state.failed) setThumbnailFailureTitle(hash);
       state.failed = false;
       state.terminal = false;
       const delay = CLIENT ? Math.max(RECHECK_DELAY, Number(pendingByHash.get(hash)?.retryAfterMs) || 1000) : HOSTED_MISS_RECHECK;
       const promoted = background && [...(cardsByHash.get(hash) || [])].some(isVisible);
       state.nextCheck = promoted ? now : now + delay;
-      setFailedVisual(hash, !CLIENT);
     }
     settleHashWaiters(hash);
   }
@@ -1061,7 +1053,7 @@ if (files) {
     if (state.ready || state.loading) return;
     state.failed = state.terminal = false;
     state.nextCheck = state.nextTry = 0;
-    setFailedVisual(hash, false);
+    setThumbnailFailureTitle(hash);
     scheduleCheck(0);
   });
   if (viewer && typeof MutationObserver === 'function') {

@@ -5,6 +5,7 @@ import { compareText, packOutline, sortHostedFiles, sqliteLower, unpackOutline }
 const idle = () => new Promise(resolve => setTimeout(resolve, 0));
 let records, imports, stamp, byName, byId, sourceNames, sourceOptions, search;
 let started, timer, task, foreground = 0, lastConfirmed = 0, restoreBlocked = false;
+const outlineKey = 'file-date-outline';
 const stateKey = item => `${item?.epoch}/${item?.seq}/${item?.after}/${item?.ready}`;
 
 export async function readHostedOutline(library, params) {
@@ -12,7 +13,7 @@ export async function readHostedOutline(library, params) {
   const db = await hostedDb(library);
   if (!db) return null;
   const store = db.transaction('state').objectStore('state');
-  const [state, outline] = await Promise.all([idbResult(store.get('mirror')), idbResult(store.get('outline'))]);
+  const [state, outline] = await Promise.all([idbResult(store.get('mirror')), idbResult(store.get(outlineKey))]);
   if (hostedLibrary() !== library || outline?.params !== params) return null;
   const current = Boolean(state?.ready && outline.key === stateKey(state));
   if (current) lastConfirmed = Date.now();
@@ -39,7 +40,7 @@ export async function saveHostedOutline(params, files, local) {
   }
   if (!local && stamp) return;
   const tx = db.transaction('state', 'readwrite');
-  tx.objectStore('state').put({ key, params, rows, savedAt:Date.now() }, 'outline');
+  tx.objectStore('state').put({ key, params, rows, savedAt:Date.now() }, outlineKey);
   await idbDone(tx);
   savedOutline = id;
 }
@@ -212,7 +213,7 @@ async function syncPage(library) {
         if (retryError?.name === 'QuotaExceededError') {
           publish(null, null, null);
           const tx = db.transaction('state', 'readwrite');
-          tx.objectStore('state').delete('outline');
+          tx.objectStore('state').delete(outlineKey);
           await idbDone(tx);
         }
         throw retryError;

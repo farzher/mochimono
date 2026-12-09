@@ -5,7 +5,7 @@ import { preferDate } from './local-date.js';
 import { previewUrl } from './preview-url.js';
 import { hostedFetch, hostedLibrary, hostedPreview, hostedSession } from './hosted-cache.js';
 import { canBrowseLocally, hostedMirrorFile, hostedMirrorSources, localHostedFiles, nudgeHostedMirror, readHostedOutline, restoreHostedMirror, saveHostedOutline, startHostedMirror } from './hosted-mirror.js';
-import { sortHostedFiles, unpackOutline } from './hosted-outline.js';
+import { hostedFileDate, sortHostedFiles, unpackOutline } from './hosted-outline.js';
 
 const $ = selector => document.querySelector(selector);
 const $$ = selector => [...document.querySelectorAll(selector)];
@@ -243,7 +243,7 @@ function viewerMedia(file, rapid = false) {
 }
 
 function rememberFileMetadata(file) {
-  fileDates.set(file.hash, { fileDate: file.fileDate || file.createdAt, addedAt: file.addedAt || file.createdAt });
+  fileDates.set(file.hash, { fileDate:CLIENT ? file.fileDate || file.createdAt : hostedFileDate(file), addedAt:file.addedAt || file.createdAt });
   // Classify during ingestion, which already yields between catalog batches.
   kind(file);
   return file;
@@ -255,7 +255,7 @@ function normalizeFile(file) {
   if (file.dateSource === 'filesystem.unknown') file = { ...file, fileDate:null, createdAt:null, addedAt:null };
   const importIds = Array.isArray(file.importIds) ? file.importIds.map(Number).filter(Boolean) : String(file.importIds || '').split(',').map(Number).filter(Boolean);
   const exactImportIds = Array.isArray(file.exactImportIds) ? file.exactImportIds.map(Number).filter(Boolean) : String(file.exactImportIds || '').split(',').map(Number).filter(Boolean);
-  const fileDate = new Date(file.fileDate || file.createdAt || 0);
+  const fileDate = new Date((CLIENT ? file.fileDate || file.createdAt : hostedFileDate(file)) || 0);
   const addedDate = new Date(file.addedAt || file.createdAt || 0);
   return rememberFileMetadata({
     ...file,
@@ -334,7 +334,7 @@ function renderFileCount(count = filtered.length) {
   element.title = 'Files in this view';
 }
 
-function timelineMs(file) { return (CLIENT ? sort === 'date-added' : sort === 'date-desc') ? file.addedMs || file.dateMs || 0 : file.dateMs || 0; }
+function timelineMs(file) { return sort === 'date-added' ? file.addedMs || file.dateMs || 0 : file.dateMs || 0; }
 const timelineDate = file => new Date(timelineMs(file));
 const fileDate = file => new Date(file.dateMs || 0);
 const shortDate = file => file.dateMs ? fileDate(file).toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' }) : 'Unknown date';
@@ -898,7 +898,7 @@ async function fetchHostedOutline(params, signal, library, showFirst) {
   if ([401, 403].includes(response.status)) void hostedSession(true);
   if (!response.ok) throw Object.assign(new Error(`Library outline unavailable (${response.status})`), { unauthorized:response.status === 401 });
   const sort = params.get('sort');
-  if (sort !== 'date-desc' && sort !== 'size-desc') showFirst = null;
+  if (sort !== 'date-added' && sort !== 'size-desc') showFirst = null;
   const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
   const files = [];
   let pending = '';
@@ -1034,8 +1034,7 @@ function startBrowse(force = false, preserve = false, restore = false) {
   if (!force && browseParams === params && !browseController?.signal.aborted) return browseTask;
   let reorder;
   const viewParams = new URLSearchParams(params);
-  if (!force && !browseTask && catalog.length && renderedBrowseParams && !viewParams.has('protection') &&
-      viewParams.get('sort') !== 'date-captured' && !canBrowseLocally(viewParams)) {
+  if (!force && !browseTask && catalog.length && renderedBrowseParams && !viewParams.has('protection') && !canBrowseLocally(viewParams)) {
     const previous = new URLSearchParams(renderedBrowseParams);
     const sortChanged = previous.get('sort') !== viewParams.get('sort');
     previous.delete('sort');
@@ -1768,11 +1767,6 @@ if (!CLIENT) {
       void startBrowse(true, params === browseParams && Boolean(local));
     }
   });
-  const order = $('#sort');
-  order.querySelector('[value="date-desc"]').textContent = 'Recently added';
-  const captured = order.querySelector('[value="date-added"]');
-  captured.value = 'date-captured';
-  captured.textContent = 'Capture date';
   browseStatus.querySelector('button').onclick = () => { void startBrowse(true); };
   const stats = $('#showStorage');
   stats.hidden = false;

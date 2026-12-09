@@ -32,11 +32,22 @@ export function cloudBatchDetail(progress) {
   return waitingForServer(progress) ? 'Waiting for server' : '';
 }
 
+export function previewUploadProgress(progress) {
+  const previews = progress?.phase === 'Uploading previews' && progress.previewUpload;
+  if (!previews) return null;
+  const { active, uploaded, deferred, speedBps } = previews;
+  return { active, label:'Uploading previews', fraction:null, moving:active && speedBps > 0,
+    rate:`${(speedBps / 1_000_000).toFixed(2)} MB/s`,
+    detail:uploaded ? `${uploaded.toLocaleString()} uploaded` : '',
+    warning:deferred ? `${deferred.toLocaleString()} deferred` : '' };
+}
+
 export function cloudFolderActivity(progress) {
+  const preview = previewUploadProgress(progress);
+  if (preview) return { ...preview, detail:[preview.detail, preview.warning].filter(Boolean).join(' · ') };
   const files = progress?.backupFiles;
   if (!files?.total) return null;
   const { phase } = progress;
-  if (phase === 'Uploading previews') return { label:phase, detail:'' };
   if (phase !== 'Uploading to Cloud' && !['Publishing Cloud catalog', 'Retrying Cloud catalog'].includes(phase)) return null;
   const uploading = phase === 'Uploading to Cloud';
   const label = uploading ? 'Uploading originals' : phase;

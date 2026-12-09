@@ -35,7 +35,7 @@ const path = "COALESCE((SELECT MIN(original_path) FROM sources WHERE object_hash
 const root = `(SELECT CASE WHEN MIN(COALESCE(ir.root_path,''))=MAX(COALESCE(ir.root_path,'')) THEN MIN(ir.root_path) END
   FROM sources s LEFT JOIN import_roots ir ON ir.import_id=s.import_id WHERE s.object_hash=o.hash)`;
 const mtime = '(SELECT MIN(mtime) FROM sources WHERE object_hash=o.hash)';
-const date = row => sourceTimeline(row);
+const date = row => sourceTimeline({ ...row, createdAt:null });
 
 const sources = db.prepare('SELECT MIN(id) AS id, source_name AS sourceName FROM imports GROUP BY source_name ORDER BY source_name COLLATE NOCASE, source_name');
 const origin = db.prepare('SELECT source_name AS name FROM imports WHERE id=?');
@@ -158,7 +158,6 @@ function mirror(req, res, params) {
 
 async function browse(req, res, params) {
   const started = Date.now();
-  const captureDate = params.get('sort') === 'date-captured';
   const type = params.get('type');
   const protection = params.get('protection');
   const where = params.get('where');
@@ -189,7 +188,7 @@ async function browse(req, res, params) {
   // scan and sort the library for Name or Capture date.
   const candidates = db.prepare(`SELECT hash FROM objects WHERE ${visible} AND hash>? ORDER BY hash LIMIT ${OUTLINE_BATCH}`);
   const sort = params.get('sort');
-  const orderKey = sort === 'size-desc' ? 'size' : sort === 'date-desc' ? 'created_at' : null;
+  const orderKey = sort === 'size-desc' ? 'size' : sort === 'date-added' ? 'created_at' : null;
   const ordered = `SELECT hash, ${orderKey} AS key FROM objects WHERE ${visible}`;
   const first = orderKey && db.prepare(`${ordered} ORDER BY ${orderKey} DESC, hash LIMIT ?`);
   const tied = orderKey && db.prepare(`${ordered} AND ${orderKey}=? AND hash>? ORDER BY hash LIMIT ?`);
@@ -197,12 +196,12 @@ async function browse(req, res, params) {
   const outline = db.prepare(`SELECT o.hash, o.mime, o.size, o.created_at AS createdAt,
     (SELECT json_array(MIN(s.filename), MIN(s.original_path),
       CASE WHEN MIN(COALESCE(ir.root_path,''))=MAX(COALESCE(ir.root_path,'')) THEN MIN(ir.root_path) END,
-      ${captureDate ? 'MIN(s.mtime)' : 'NULL'})
+      MIN(s.mtime))
       FROM sources s LEFT JOIN import_roots ir ON ir.import_id=s.import_id WHERE s.object_hash=o.hash) AS source,
     COALESCE(NULLIF(mm.width,0), th.width, 0) AS width, COALESCE(NULLIF(mm.height,0), th.height, 0) AS height,
     th.created_at AS previewRevision, rd.rendition_hash AS compactHash,
-    ${stored} AS serverStored, ${replicas} AS backupCount
-    ${captureDate ? ', mm.captured_at AS capturedAt, mm.source AS embeddedSource' : ''}
+    ${stored} AS serverStored, ${replicas} AS backupCount,
+    mm.captured_at AS capturedAt, mm.source AS embeddedSource
     FROM json_each(?) j CROSS JOIN objects o ON o.hash=j.value ${metadataJoin}
     LEFT JOIN thumbnails th ON th.object_hash=o.hash AND th.version=${THUMB_VERSION}
     LEFT JOIN renditions rd ON rd.original_hash=o.hash
@@ -231,7 +230,7 @@ async function browse(req, res, params) {
         const [name, originalPath, rootPath, mtime] = JSON.parse(source);
         const file = { ...row, filename:name || row.hash, originalPath:originalPath || '' };
         if (/(?:^|[\\/])\$recycle\.bin(?:[\\/]|$)/i.test(`${rootPath || ''}/${file.originalPath}`) || !matchesType(file, type)) continue;
-        if (captureDate) file.fileDate = date({ ...file, rootPath, mtime }).fileDate;
+        file.fileDate = date({ ...file, rootPath, mtime }).fileDate;
         if (searchFields) {
           const fields = searchFields.get(file.hash);
           const text = ` ${buildSearchText({ ...fields, ...date(fields), importIds:String(fields.importIds || '').split(',').filter(Boolean) }, sourceNames)} `;

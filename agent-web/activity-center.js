@@ -153,7 +153,7 @@ if (host) {
     const p=job?.progress||{};
     const upload=folderUploadProgress(p,bytes,duration);
     const backup=cloudFolderActivity(p);
-    if(backup)return {percent:backup.fraction*100,detail:`${backup.label} · ${backup.detail}`,indeterminate:false,upload};
+    if(backup)return {percent:backup.fraction==null?null:backup.fraction*100,detail:[backup.label,backup.detail].filter(Boolean).join(' · '),indeterminate:backup.fraction==null,upload};
     const batch=cloudBatchDetail(p);
     if(p.phase==='Scanning'&&p.scanned!=null)return {percent:null,detail:folderScanDetail(p,duration,job.source==='agent'?lastStateAt:folderStatsAt),indeterminate:true};
     const totalBytes=Number(p.totalBytes)||0;
