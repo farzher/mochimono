@@ -11,8 +11,8 @@ const EVENT_RECHECK_DELAY = 60_000;
 const CARD_PRELOAD_MARGIN = Math.max(900, Math.round(innerHeight * 2.25));
 const IMAGE_POOL_MAX = 512;
 const IMAGE_POOL_BYTES = 128 * 1024 * 1024;
-const MAX_IMAGE_LOADS = 16;
-const NEAR_LOAD_LIMIT = CLIENT ? 12 : 8;
+const MAX_IMAGE_LOADS = CLIENT ? 16 : 6;
+const NEAR_LOAD_LIMIT = CLIENT ? 12 : 2;
 const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
 
 const states = new Map();
@@ -362,7 +362,7 @@ function startImage(card, tier) {
     state.terminal = false;
     setFailedVisual(hash, false);
   }
-  if (state.terminal || now < (state.nextTry || 0) || state.loading) {
+  if (state.terminal || now < (state.nextTry || 0) || now < (state.networkRetryAt || 0) || state.loading) {
     pending(card);
     return false;
   }
@@ -406,7 +406,18 @@ function startImage(card, tier) {
       }
       load.url = src;
       image.src = src;
-    }).catch(() => { if (!load.controller.signal.aborted) failImage(card, image); });
+    }).catch(error => {
+      if (load.controller.signal.aborted) return;
+      if (error.status === 404) return failImage(card, image);
+      // A busy worker or interrupted transfer does not make a known preview
+      // missing. Retry its bytes, not the status/generation pipeline.
+      finishNetwork(image);
+      image.remove();
+      state.loadFailures = (state.loadFailures || 0) + 1;
+      const delay = Math.min(30_000, 1000 * 2 ** Math.min(5, state.loadFailures - 1));
+      state.networkRetryAt = performance.now() + delay;
+      setTimeout(() => { state.networkRetryAt = 0; loadHash(hash); }, delay);
+    });
   }
   return true;
 }
@@ -932,6 +943,7 @@ window.mochimonoThumbnails = {
   retarget:retargetCard,
   previewChanged,
   ensureHashes,
+  busy:() => activeImageLoads > 0 || loadWork[0].size > 0,
   resume() {
     scheduleImageLoads();
     scheduleOutstanding();

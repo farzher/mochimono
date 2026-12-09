@@ -172,7 +172,7 @@ export async function hostedPreview(hash, revision, url, signal, priority) {
     return URL.createObjectURL(cached.blob);
   }
   const response = await hostedFetch(url, library, { signal:AbortSignal.any([signal, AbortSignal.timeout(35_000)]), priority });
-  if (!response.ok || !response.headers.get('content-type')?.startsWith('image/')) throw new Error('Preview unavailable');
+  if (!response.ok || !response.headers.get('content-type')?.startsWith('image/')) throw Object.assign(new Error('Preview unavailable'), { status:response.status });
   const blob = await response.blob();
   if (signal.aborted || hostedLibrary() !== library) throw new DOMException('Preview canceled', 'AbortError');
   savePreview(db, library, { hash, revision, blob, used:Date.now() });

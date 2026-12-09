@@ -25,17 +25,18 @@ import { warmStorageIdentity } from './lib/storage-identity.js';
 
 const socketPath = process.env.MOCHIMONO_LIBRARY_SOCKET;
 const handleFriendSignaling = socketPath ? null : (await import('./friend-signaling-server.js')).handleFriendSignaling;
-const quotaStarted = Date.now();
-let quotaLoaded = false;
-const quotaReady = initializeQuota(DATA_DIR).then(() => {
-  quotaLoaded = true;
-  const elapsed = Date.now() - quotaStarted;
-  if (socketPath) console.info(`Library quota initialization: ${elapsed} ms`);
-}).catch(error => {
-  console.error('Library quota initialization failed:', error);
-  process.exit(1);
-});
-if (!socketPath) await quotaReady;
+let quotaReady, quotaLoaded = false;
+function ensureQuota() {
+  const started = Date.now();
+  return quotaReady ||= initializeQuota(DATA_DIR).then(() => {
+    quotaLoaded = true;
+    if (socketPath) console.info(`Library quota initialization: ${Date.now() - started} ms`);
+  }).catch(error => {
+    console.error('Library quota initialization failed:', error);
+    process.exit(1);
+  });
+}
+if (!socketPath) await ensureQuota();
 const PORT = Number(process.env.PORT || 8642);
 const HOST = process.env.HOST || '127.0.0.1';
 const featureRoutes = [handleThumbnails, handleCollections, handleBackupPolicy, handleSourceScopeServer, handleCompressionServer, handleRepresentationPolicyServer, handleBrowse, handleMetadata, handleIntegrity];
@@ -460,14 +461,15 @@ const server = http.createServer({ requestTimeout:30 * 60_000 }, async (req, res
       if (!requireAuth(req, res)) return;
       // Read the catalog and existing previews without waiting for the disk
       // inventory. Writes and other work still wait for quota accounting.
-      const catalogRead = req.method === 'GET' && (url.pathname.startsWith('/api/browse') || ['/api/catalog', '/api/catalog/version'].includes(url.pathname));
-      const previewRead = (req.method === 'GET' || req.method === 'HEAD') && /^\/api\/thumbs\/[a-f0-9]{64}$/.test(url.pathname);
-      if (!catalogRead && !previewRead) await quotaReady;
+      const read = req.method === 'GET' || req.method === 'HEAD';
+      const needsInventory = read ? ['/api/stats', '/api/catalog/export'].includes(url.pathname) :
+        !(req.method === 'POST' && url.pathname === '/api/thumbs/check');
+      if (needsInventory) await ensureQuota();
       if (res.destroyed) return;
       if (req.method === 'POST' && ['/api/objects/check', '/api/sources'].includes(url.pathname)) lastBackupRequestAt = Date.now();
       if (req.method === 'GET' && url.pathname === '/api/browse/mirror' &&
           (!url.searchParams.has('epoch') || url.searchParams.has('after')) &&
-          (!quotaLoaded || activeUploads || Date.now() - Math.max(lastUploadAt, lastBackupRequestAt) < 3000)) {
+          ((quotaReady && !quotaLoaded) || activeUploads || Date.now() - Math.max(lastUploadAt, lastBackupRequestAt) < 3000)) {
         return json(res, 429, { error:'Catalog sync paused' }, { 'retry-after':'10' });
       }
       for (const route of featureRoutes) if (await route(req, res, url) || res.headersSent) return;
@@ -489,7 +491,7 @@ function listening() {
   if (socketPath) process.send('ready');
   else console.log(`Mochimono listening on http://${HOST}:${PORT}`);
   void warmStorageIdentity();
-  void quotaReady.then(() => startServerThumbnailWorker(() => activeUploads > 0 || Date.now() - lastUploadAt < 2000));
+  startServerThumbnailWorker(() => activeUploads > 0 || Date.now() - lastUploadAt < 2000, ensureQuota);
 }
 if (socketPath) {
   process.on('disconnect', () => {

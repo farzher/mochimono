@@ -239,6 +239,7 @@ function schedule(delay, latest = Date.now() + delay + 4000) {
     const now = Date.now();
     const quiet = Math.min(latest, foreground + 1000) - now;
     if (quiet > 0) { schedule(quiet, latest); return; }
+    if (!records && window.mochimonoThumbnails?.busy()) { schedule(1500); return; }
     let next = 30_000;
     try {
       task = navigator.locks.request(`mochimono-mirror-${library}`, { ifAvailable:true }, lock => lock ? syncPage(library) : 3000);

@@ -868,10 +868,19 @@ function openHostedApp() {
   finishBoot();
 }
 
-async function fetchHostedOutline(params, signal) {
+let browseCursor;
+async function fetchHostedOutline(params, signal, page, after) {
+  if (page) {
+    params.set('page', '1');
+    if (after) { params.set('after', after.hash); params.set('key', after.key); }
+  }
   const response = await fetch(`/api/browse?${params}`, { signal:AbortSignal.any([signal, AbortSignal.timeout(120_000)]) });
   if ([401, 403].includes(response.status)) void hostedSession(true);
   if (!response.ok) throw Object.assign(new Error(`Library outline unavailable (${response.status})`), { unauthorized:response.status === 401 });
+  if (page) {
+    const { rows, cursor } = await response.json();
+    return { rows:sortHostedFiles(rows.map(unpackOutline), params.get('sort')), cursor };
+  }
   const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
   const files = [];
   let pending = '';
@@ -888,10 +897,10 @@ async function fetchHostedOutline(params, signal) {
     await reader.cancel().catch(() => {});
     throw error;
   } finally { reader.releaseLock(); }
-  return sortHostedFiles(files, params.get('sort'));
+  return { rows:sortHostedFiles(files, params.get('sort')) };
 }
 
-function loadHostedView(preserve, restore, reorder) {
+function loadHostedView(preserve, restore, reorder, after = null) {
   const controller = browseController;
   const query = browseParams;
   const params = new URLSearchParams(query);
@@ -903,7 +912,7 @@ function loadHostedView(preserve, restore, reorder) {
   browseTask = (async () => {
     try {
       let saved = null;
-      if (!reorder && !params.has('protection') && !canBrowseLocally(params)) {
+      if (!after && !reorder && !params.has('protection') && !canBrowseLocally(params)) {
         const library = (await hostedSession())?.library;
         if (restore && library) saved = await readHostedOutline(library, query).catch(() => null);
         if (library && !saved && !controller.signal.aborted && await restoreHostedMirror(library).catch(() => false)) {
@@ -912,18 +921,20 @@ function loadHostedView(preserve, restore, reorder) {
         }
       }
       controller.signal.throwIfAborted();
-      const local = !reorder && !saved && canBrowseLocally(params);
-      const rows = reorder ? await Promise.resolve(sortHostedFiles(reorder.files, params.get('sort'))) : saved ||
-        (local ? await localHostedFiles(params, controller.signal) : await fetchHostedOutline(params, controller.signal));
+      const local = !after && !reorder && !saved && canBrowseLocally(params);
+      const remote = !local && !saved && !reorder && await fetchHostedOutline(params, controller.signal,
+        ['date-desc', 'size-desc'].includes(params.get('sort')), after);
+      const rows = remote ? remote.rows : reorder ? await Promise.resolve(sortHostedFiles(reorder.files, params.get('sort'))) : saved || await localHostedFiles(params, controller.signal);
       controller.signal.throwIfAborted();
-      const files = [], index = new Map();
-      if (!reorder) fileDates.clear();
+      const files = after ? catalog.slice() : [], index = after ? new Map(catalogIndex) : new Map();
+      if (!reorder && !after) fileDates.clear();
       for (let i = 0; i < rows.length; i++) {
         if (i && i % 4000 === 0) {
           await new Promise(resolve => setTimeout(resolve, 0));
           controller.signal.throwIfAborted();
         }
-        index.set(rows[i].hash, i);
+        if (index.has(rows[i].hash)) continue;
+        index.set(rows[i].hash, files.length);
         files.push(reorder ? rows[i] : normalizeFile(rows[i]));
       }
       renderedBrowseParams = query;
@@ -933,7 +944,11 @@ function loadHostedView(preserve, restore, reorder) {
       catalogIndex = filteredIndex = index;
       renderOffset = preserve ? Math.min(renderOffset, Math.max(0, filtered.length - PAGE)) : 0;
       renderEnd = Math.min(filtered.length, Math.max(renderOffset + PAGE, renderEnd));
-      browseStatus.hidden = true;
+      browseCursor = remote?.cursor;
+      browseStatus.hidden = !browseCursor;
+      status.textContent = '';
+      button.textContent = 'Load more';
+      button.hidden = !browseCursor;
       browseTask = null;
       if (local && selected && !hostedMirrorFile(selected.hash)) closeViewer({ reveal:false });
       if (view === 'list') renderFileCount();
@@ -954,6 +969,7 @@ function loadHostedView(preserve, restore, reorder) {
       }
       openHostedApp();
       browseStatus.hidden = false;
+      button.textContent = 'Retry';
       status.textContent = 'Couldn’t load the library.';
       button.hidden = false;
       console.warn(error);
@@ -973,7 +989,7 @@ function startBrowse(force = false, preserve = false, restore = false) {
   if (!force && browseParams === params && !browseController?.signal.aborted) return browseTask;
   let reorder;
   const viewParams = new URLSearchParams(params);
-  if (!force && catalog.length && renderedBrowseParams && !viewParams.has('protection') &&
+  if (!force && !browseTask && !browseCursor && catalog.length && renderedBrowseParams && !viewParams.has('protection') &&
       viewParams.get('sort') !== 'date-captured' && !canBrowseLocally(viewParams)) {
     const previous = new URLSearchParams(renderedBrowseParams);
     const sortChanged = previous.get('sort') !== viewParams.get('sort');
@@ -985,8 +1001,9 @@ function startBrowse(force = false, preserve = false, restore = false) {
   browseController = new AbortController();
   browseTask = null;
   browseParams = params;
+  browseCursor = null;
+  renderedBrowseParams = null;
   if (!preserve) {
-    renderedBrowseParams = null;
     browseSaved = browseLocal = false;
     catalog = filtered = browseFiles = [];
     catalogIndex = filteredIndex = new Map();
@@ -1683,7 +1700,11 @@ if (!CLIENT) {
   const captured = order.querySelector('[value="date-added"]');
   captured.value = 'date-captured';
   captured.textContent = 'Capture date';
-  browseStatus.querySelector('button').onclick = () => { void startBrowse(true); };
+  browseStatus.querySelector('button').onclick = () => {
+    if (browseTask) return;
+    if (browseCursor) void loadHostedView(true, false, null, browseCursor);
+    else void startBrowse(true);
+  };
   const stats = $('#showStorage');
   stats.hidden = false;
   stats.onclick = loadStats;
