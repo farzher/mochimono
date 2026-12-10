@@ -14,7 +14,7 @@ export async function backupRequest(path, options = {}) {
 export function sourcesChanged() {
   window.dispatchEvent(new CustomEvent('mochimono:sources-changed'));
 }
-export async function setFolderGoal(path, scope, goal) {
+export async function setFolderGoal(path, scope, goal, backupSchedule) {
   const state = await backupRequest('/api/state?local=1');
   const source = state.settings?.folders?.find(folder => String(folder.path).replace(/[\\/]+$/,'').toLowerCase() === path.replace(/[\\/]+$/,'').toLowerCase());
   if (goal === 'browse') {
@@ -22,8 +22,8 @@ export async function setFolderGoal(path, scope, goal) {
     else await backupRequest('/api/browse-folders',{method:'POST',body:{path,scope}});
   } else if (source?.protected === false) {
     await backupRequest('/api/browse-folders',{method:'POST',body:{path,scope}});
-    await backupRequest('/api/browse-folders/protect',{method:'POST',body:{path,level:goal}});
-  } else await backupRequest('/api/folders',{method:'POST',body:{path,scope,level:goal}});
+    await backupRequest('/api/browse-folders/protect',{method:'POST',body:{path,level:goal,backupSchedule}});
+  } else await backupRequest('/api/folders',{method:'POST',body:{path,scope,level:goal,backupSchedule}});
   sourcesChanged();
 }
 
@@ -76,7 +76,7 @@ function renderItem(item) {
   row.querySelector('[data-review-detail]').classList.toggle('backup-error', Boolean(item.error || estimate?.unreadable || estimate?.truncated));
   totals();
 }
-export async function reviewFolders(paths, { goal, scope } = {}) {
+export async function reviewFolders(paths, { goal, scope, backupSchedule } = {}) {
   if (!paths.length) return;
   if (saving) {
     notify('Folder changes are still being applied.');
@@ -101,16 +101,19 @@ export async function reviewFolders(paths, { goal, scope } = {}) {
   items = [...new Set(paths)].map(path => {
     const existing=state.settings?.folders?.find(folder=>key(folder.path)===key(path));
     const inherited=existing?.protected!==false&&existing ? existing.protectionLevel || rules.find(rule=>Number(rule.scopeId)===Number(existing.importId))?.level || 'normal' : 'browse';
-    return {path,goal:goal ?? inherited,scope:scope ?? existing?.scope ?? 'all',wasProtected:Boolean(existing&&existing.protected!==false)};
+    return {path,goal:goal ?? inherited,scope:scope ?? existing?.scope ?? 'all',
+      backupSchedule:backupSchedule ?? existing?.backupSchedule ?? 'on-change',wasProtected:Boolean(existing&&existing.protected!==false)};
   });
   list.innerHTML = items.map((item,index) => `<section class="folder-review-row" data-review-index="${index}"><strong>${esc(item.path.split(/[\\/]/).filter(Boolean).at(-1) || item.path)}</strong><div class="folder-review-path" title="${esc(item.path)}">${esc(item.path)}</div>
     <p data-review-detail>Scanning locally…</p>
     <div class="backup-fields"><label>Backup plan<select data-review-goal><option value="browse">Don’t back up</option><option value="normal">Back up</option><option value="${item.goal === 'critical' ? 'critical' : 'important'}">Back up off-site</option>${item.goal==='disposable'?'<option value="disposable">Keep current storage setting</option>':''}</select></label>
-    <label>Include<select data-review-scope><option value="all">All files</option><option value="media">Media</option></select></label></div></section>`).join('');
+    <label>Include<select data-review-scope><option value="all">All files</option><option value="media">Media</option></select></label>
+    <label data-review-schedule-field ${item.goal === 'browse' ? 'hidden' : ''}>Automatic backup<select data-review-schedule><option value="on-change">On change</option><option value="daily">Daily</option></select></label></div></section>`).join('');
   for (const [index,item] of items.entries()) {
     const row = list.children[index];
     row.querySelector('[data-review-goal]').value = item.goal;
     row.querySelector('[data-review-scope]').value = item.scope;
+    row.querySelector('[data-review-schedule]').value = item.backupSchedule;
   }
   totals();
   for (const item of items) {
@@ -127,6 +130,8 @@ list.addEventListener('change', event => {
   const item = items[Number(row.dataset.reviewIndex)];
   item.goal = row.querySelector('[data-review-goal]').value;
   item.scope = row.querySelector('[data-review-scope]').value;
+  item.backupSchedule = row.querySelector('[data-review-schedule]').value;
+  row.querySelector('[data-review-schedule-field]').hidden = item.goal === 'browse';
   totals();
 });
 close.onclick = () => dialog.close();
@@ -148,7 +153,7 @@ start.onclick = async () => {
   try {
     for (const item of items) {
       if (item.applied) continue;
-      await setFolderGoal(item.path,item.scope,item.goal);
+      await setFolderGoal(item.path,item.scope,item.goal,item.backupSchedule);
       item.applied = true;
     }
     document.querySelector('#filesFrame')?.contentWindow?.mochimonoClientBridge?.followLocalIndex?.(items.map(item => item.path));

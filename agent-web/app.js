@@ -1,4 +1,4 @@
-import { cloudBatchDetail, cloudFolderActivity, folderScanDetail, folderThumbnailProgress, setFolderActivity, setFolderStatus } from './folder-status.js';
+import { cloudBatchDetail, cloudFolderActivity, folderScanDetail, folderThumbnailProgress, formatBackupTime, setFolderActivity, setFolderStatus } from './folder-status.js';
 
 const $ = selector => document.querySelector(selector);
 const $$ = selector => [...document.querySelectorAll(selector)];
@@ -141,7 +141,7 @@ function folderRow(folder) {
     <a class="storage-folder-samples storage-source-link" href="#" tabindex="-1" aria-label="View ${esc(name)} in Library"></a>
     <div class="storage-copy">
       <button type="button" class="source-path" data-open-source-folder title="${esc(folder.path)}" aria-label="Open ${esc(name)} in file manager">${parent ? `<span class="source-path-parent"><bdi dir="ltr">${esc(parent)}</bdi></span>` : ''}<span class="source-path-name" dir="auto">${esc(parent ? name : folder.path)}</span></button>
-      <div class="source-meta"><span class="source-stats" data-folder-stats></span><span class="source-scope">Media</span><button type="button" class="source-ignored" data-edit-ignored aria-haspopup="dialog" title="Edit ignored paths" hidden></button></div>
+      <div class="source-meta"><span class="source-stats" data-folder-stats></span><span class="source-scope">Media</span><span data-folder-schedule hidden>Daily backup</span><button type="button" class="source-ignored" data-edit-ignored aria-haspopup="dialog" title="Edit ignored paths" hidden></button></div>
     </div>
     <div class="source-controls">
       <div><div class="source-status-line"><span class="item-state" data-folder-status>Checking…</span><span class="source-coverage" data-folder-coverage hidden></span></div><div class="progress-bar" data-folder-progress aria-hidden="true" hidden><i></i></div></div>
@@ -324,6 +324,9 @@ function renderFolders(folders) {
     if (!folder) continue;
     row.dataset.sourceScope = folder.scope === 'media' ? 'media' : 'all';
     row.dataset.protectionLevel = folder.protectionLevel || '';
+    row.dataset.backupSchedule = folder.backupSchedule || '';
+    row.dataset.nextBackupAt = folder.nextBackupAt || '';
+    row.querySelector('[data-folder-schedule]').hidden = folder.backupSchedule !== 'daily';
     const ignored = row.querySelector('[data-edit-ignored]');
     const count = folder.ignoredPathCount;
     const label = count ? `${count.toLocaleString()} ignored` : '';
@@ -370,7 +373,12 @@ function renderFolderStatuses(summary) {
       continue;
     }
     if (!summary) {
-      setFolderStatus(row, protectionSummaryPending ? 'Checking backup records…' : 'Cloud backup totals unavailable', protectionSummaryPending ? 'working' : 'warning');
+      const coverageStatus = protectionSummaryPending ? 'Checking backup coverage…' : 'Backup coverage unavailable';
+      setFolderStatus(row, stats?.lastSynced ? 'Last Cloud sync complete' : coverageStatus, stats?.lastSynced ? '' : protectionSummaryPending ? 'working' : 'warning');
+      if (stats?.lastSynced) {
+        detail.textContent = stats.backupBlock || coverageStatus;
+        detail.hidden = false;
+      }
       continue;
     }
     if (summary.sourceError) {
@@ -390,10 +398,18 @@ function renderFolderStatuses(summary) {
     const needs=Number(source.needsProtection)||0;
     const remaining=Math.max(0,files-protectedFiles);
     const coverageStale = source.publishing || (stats && (files > stats.files || summary.sourceRevision == null || summary.sourceRevision !== stats.sourceRevision));
+    const scheduled = stats?.backupSchedule === 'daily' && stats.nextBackupAt > Date.now() && !stats.backupBlock;
     if(!stats?.lastSynced){
       setFolderStatus(row, 'Waiting for first backup', 'working');
+    }else if(scheduled && (preparing || Number(source.pendingFiles))){
+      setFolderStatus(row, 'Next backup');
+      detail.textContent = formatBackupTime(stats.nextBackupAt);
+      detail.hidden = false;
+      continue;
     }else if(coverageStale){
-      setFolderStatus(row, 'Updating backup records…', 'working');
+      setFolderStatus(row, 'Last Cloud sync complete');
+      detail.textContent = stats.backupBlock || 'Updating backup coverage…';
+      detail.hidden = false;
     }else if(!files){
       setFolderStatus(row, 'No selected files');
     }else if(preparing||Number(source.pendingFiles)){

@@ -133,7 +133,13 @@ db.exec(`
 
 let snapshot, summaryCache, summaryPending, summaryFailure;
 let protectionRevision = 0;
+let summaryRefreshAfter = 0;
 const invalidate = () => { snapshot = summaryCache = null; protectionRevision++; };
+function invalidateSourcePublication(final) {
+  invalidate();
+  // Don't start a library-wide pass between batches of the same inventory.
+  if (!final) summaryRefreshAfter = Date.now() + 2000;
+}
 const bumpCatalog = () => db.prepare('UPDATE catalog_revision SET revision = revision + 1 WHERE singleton = 1').run();
 
 function locationJson(row) {
@@ -568,6 +574,7 @@ function protectionSummary() {
     const age = Date.now() - summaryCache.at;
     if (age < 15_000 || (age < 5 * 60_000 && summaryCache.version === catalogVersion())) return summaryCache.value;
   }
+  if (Date.now() < summaryRefreshAfter) return null;
   if (summaryFailure && Date.now() - summaryFailure.at < 15_000) throw summaryFailure.error;
   summaryPending ||= buildProtectionSummary().catch(error => {
     summaryFailure = { error, at:Date.now() };
@@ -594,6 +601,7 @@ async function buildProtectionSummary() {
   let intentSqlMs = 0, slowestIntentPageMs = 0;
   for (;;) {
     await yieldToRequests();
+    if (revision !== protectionRevision) return;
     const readAt = Date.now();
     const batch = cursor ? readMore.all(cursor.deviceName, cursor.rootPath, cursor.relativePath) : readFirst.all();
     const readMs = Date.now() - readAt;
@@ -632,6 +640,7 @@ async function buildProtectionSummary() {
   for (;;) {
     // Bound both the catalog scan and copy evaluation between yields.
     await yieldToRequests();
+    if (revision !== protectionRevision) return;
     const objects = readObjects.all(after);
     const wanted = [];
     for (const row of objects) {
@@ -673,7 +682,10 @@ async function buildProtectionSummary() {
     }
   };
   for (let index = 0; index < intents.length; index++) {
-    if (index % 1000 === 0) await yieldToRequests();
+    if (index % 1000 === 0) {
+      await yieldToRequests();
+      if (revision !== protectionRevision) return;
+    }
     const intent = intents[index];
     const hash = references.has(intent.hash) ? intent.hash : '';
     const sourceKey=`${intent.deviceName}\0${intent.rootPath}`;
@@ -701,7 +713,10 @@ async function buildProtectionSummary() {
   let protectedFiles=0,protectedBytes=0,needsProtection=0,needsBytes=0,pendingFiles=0,preparingFiles=0,storedFiles=0,totalBytes=0;
   let aggregated = 0;
   for(const [hash,item] of desired){
-    if (aggregated++ % 1000 === 0) await yieldToRequests();
+    if (aggregated++ % 1000 === 0) {
+      await yieldToRequests();
+      if (revision !== protectionRevision) return;
+    }
     const size=Math.max(0,Number(item.size)||0);
     const bucket=levels[levelFor(item)]||levels.normal;
     bucket.files++;bucket.bytes+=size;totalBytes+=size;
@@ -721,7 +736,10 @@ async function buildProtectionSummary() {
 
   let remoteOnlyNeedsProtection = 0;
   for(const object of remote){
-    if (aggregated++ % 1000 === 0) await yieldToRequests();
+    if (aggregated++ % 1000 === 0) {
+      await yieldToRequests();
+      if (revision !== protectionRevision) return;
+    }
     const size=Number(object.size)||0;
     const level=levelsByHash.get(object.hash)||'normal';
     const bucket=levels[level]||levels.normal;
@@ -1323,7 +1341,7 @@ export async function handleProtectionServer(req, res, url) {
       throw error;
     }
     if(materialChange)bumpCatalog();
-    invalidate();
+    invalidateSourcePublication(body.final === true);
     if (body.final === true && device.startsWith('Browser:')) res.setHeader('x-mochimono-browser-intents', 'complete');
     json(res,200,{ok:true,accepted:entries.length,final:body.final===true});
     return true;
@@ -1377,7 +1395,7 @@ export async function handleProtectionServer(req, res, url) {
       try { db.exec('ROLLBACK'); } catch {}
       throw error;
     }
-    invalidate();
+    invalidateSourcePublication(body.final === true);
     json(res, 200, { ok: true, accepted: known.size, final: body.final === true });
     return true;
   }

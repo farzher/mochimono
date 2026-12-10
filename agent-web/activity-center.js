@@ -97,7 +97,7 @@ if (host) {
     if(!job?.id||job.status==='running'||job.status==='queued')return;
     const recent=savedRecent();
     if(recent.some(item=>item.id===job.id))return;
-    recent.unshift({id:job.id,type:job.type,label:job.label,status:job.status,error:job.error||'',startedAt:job.startedAt||null,finishedAt:job.finishedAt||new Date().toISOString()});
+    recent.unshift({id:job.id,type:job.type,label:job.label,status:job.status,error:job.error||'',startedAt:job.startedAt||null,finishedAt:job.finishedAt||new Date().toISOString(),result:job.type==='sync'?job.result:undefined});
     saveRecent(recent);
   }
 
@@ -115,7 +115,17 @@ if (host) {
     if(job?.type==='restore')return {kind:'Restore',title:label.replace(/^Restore /,'')};
     return {kind:'Work',title:label||job?.type||'Background work'};
   }
-  function jobItem(job, source, cancelable=false){const op=operation(job);return {...job,source,kind:op.kind,title:op.title,cancelable};}
+  function jobItem(job, source, cancelable=false){
+    const op=operation(job);
+    const result=job.type==='sync' && job.status==='done' ? job.result : null;
+    const detail=result ? [
+      `${Number(result.scanned ?? result.changed ?? 0).toLocaleString()} scanned`,
+      `${Number(result.hashed ?? 0).toLocaleString()} hashed`,
+      result.catalogPaths != null && !result.localOnly ? `${result.catalogPaths.toLocaleString()} Cloud paths` : '',
+      `${bytes(result.uploadedBytes ?? 0)} uploaded`, result.uploadProblem
+    ].filter(Boolean).join(' · ') : '';
+    return {...job,source,kind:op.kind,title:op.title,cancelable,detail};
+  }
 
   function taskTitle(item){
     const title=String(item?.title||'').trim();
@@ -164,16 +174,16 @@ if (host) {
     const detail=[];
     if(p.phase)detail.push(p.phase);
     if(totalBytes)detail.push(`${bytes(doneBytes)} / ${bytes(totalBytes)}`);
-    else if(total)detail.push(`${checked.toLocaleString()} / ${total.toLocaleString()} files`);
+    else if(total)detail.push(`${checked.toLocaleString()} / ${total.toLocaleString()} ${p.unit || 'files'}`);
     else if(p.scanned!=null){
-      detail.push(`${Number(p.scanned).toLocaleString()} ${p.phase==='Checking files'?'checked':'found'}`);
+      detail.push(`${Number(p.scanned).toLocaleString()} ${p.unit || (p.phase==='Checking files'?'checked':'found')}`);
       if(p.reused>0)detail.push(`${Number(p.reused).toLocaleString()} unchanged`);
       if(p.added>0)detail.push(`${Number(p.added).toLocaleString()} new or changed`);
     }
     if(p.copied!=null)detail.push(`${Number(p.copied).toLocaleString()} copied`);
     if(p.speedBps>0)detail.push(`${bytes(p.speedBps)}/s`);
     const staleScan=p.scanned!=null&&p.updatedAt&&Date.now()-p.updatedAt>5000&&job.status==='running';
-    if(staleScan)detail.push(`Last scan update ${duration((Date.now()-p.updatedAt)/1000)} ago`);
+    if(staleScan)detail.push(`Last progress ${duration((Date.now()-p.updatedAt)/1000)} ago`);
     else if(p.filesPerSecond>0)detail.push(`${Number(p.filesPerSecond).toLocaleString()} files/s`);
     if(p.elapsedSeconds>0)detail.push(duration(p.elapsedSeconds));
     if(p.etaSeconds>0)detail.push(`${duration(p.etaSeconds)} left`);
@@ -331,7 +341,7 @@ if (host) {
     const statusClass=item.status==='error'?'error':item.status==='running'?'running':'';
     const cancel=item.cancelable&&!recent?`<button class="activity-cancel" data-cancel="${esc(item.id)}" aria-label="Cancel"></button>`:'';
     const bar=!recent&&(item.status==='running'||!indeterminate)?`<div class="activity-progress ${indeterminate?'indeterminate':''}"><i style="width:${indeterminate?'34%':`${Math.max(1,pct(percent))}%`}"></i></div>`:'';
-    const concise=item.error||(item.progress||item.source==='folder'?detail:compactDetail(item,detail));
+    const concise=item.error||(item.progress||item.source==='folder'||item.type==='sync'?detail:compactDetail(item,detail));
     const transfer=!recent&&upload?`<div class="activity-transfer"><strong>Upload</strong><span>${esc([upload.amount,upload.timing].filter(Boolean).join(' · '))}</span></div>`:'';
     const current=item.progress?.current||'';
     const sidePercent=!recent&&!indeterminate?`<span class="activity-percent">${Math.floor(pct(percent))}%</span>`:'';

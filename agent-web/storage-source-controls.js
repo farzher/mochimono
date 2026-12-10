@@ -1,7 +1,7 @@
 import { backupRequest, reviewFolders, setFolderGoal, sourcesChanged } from './folder-review.js';
 import { removeNativeFolder } from './protection-guards.js';
 import { openExclusions } from './source-exclusions.js';
-import { setFolderStatus } from './folder-status.js';
+import { formatBackupTime, setFolderStatus } from './folder-status.js';
 
 const folders = document.querySelector('#folders');
 const labels = {browse:'Don’t back up',normal:'Back up',important:'Back up off-site',critical:'Back up off-site',disposable:'Keep current storage setting',checking:'Unavailable'};
@@ -29,6 +29,13 @@ dialog.innerHTML = `<div class="dialog-head">
       <span id="sourceScopeLabel" class="source-setting-label" data-scope-label>Library includes</span>
       <fieldset class="source-options" name="source-scope" data-source-selection aria-labelledby="sourceScopeLabel"></fieldset>
     </div>
+    <div class="source-setting" data-schedule-setting hidden>
+      <span id="sourceScheduleLabel" class="source-setting-label">Automatic backup</span>
+      <div>
+        <fieldset class="source-options" name="source-schedule" data-source-schedule aria-labelledby="sourceScheduleLabel" aria-describedby="sourceScheduleDetail"></fieldset>
+        <p id="sourceScheduleDetail" data-source-schedule-detail></p>
+      </div>
+    </div>
   </div>
   <details data-subfolder-controls hidden><summary>Subfolder protection</summary>
     <ul data-subfolder-rules></ul>
@@ -48,6 +55,8 @@ document.body.append(dialog);
 const find = selector => dialog.querySelector(selector);
 const plan = find('[data-source-goal]');
 const scope = find('[data-source-selection]');
+const schedule = find('[data-source-schedule]');
+const scheduleSetting = find('[data-schedule-setting]');
 const save = find('[data-source-save]');
 const saveActions = find('.source-save-actions');
 const refresh = find('[data-source-refresh]');
@@ -103,8 +112,15 @@ function updateEditor() {
   const starting = !current.enabled && goal !== 'browse';
   find('[data-scope-label]').textContent = goal === 'browse' ? 'Library includes' : 'Backup includes';
   save.textContent = starting ? (current.browserId ? 'Start backup' : 'Review backup') : 'Save changes';
-  saveActions.hidden = goal === current.goal && choice(scope) === current.scope;
-  save.disabled = saving || current.goal === 'checking';
+  scheduleSetting.hidden = Boolean(current.browserId) || goal === 'browse';
+  const daily = !scheduleSetting.hidden && choice(schedule) === 'daily';
+  find('[data-source-schedule-detail]').textContent = !daily ? ''
+    : current.backupSchedule === 'daily' && current.nextBackupAt > Date.now()
+      ? `Next backup: ${formatBackupTime(current.nextBackupAt)}`
+      : 'Backs up once a day while the Agent is running.';
+  const scheduleChanged = !scheduleSetting.hidden && choice(schedule) !== current.backupSchedule;
+  saveActions.hidden = !scheduleChanged && goal === current.goal && choice(scope) === current.scope;
+  save.disabled = saving;
   updateRefresh();
 }
 
@@ -121,7 +137,8 @@ function openSettings(row) {
   const importId = Number(folderImportId);
   const rule = model?.rules?.find(rule => Number(rule.scopeId) === importId);
   let goal = !enabled ? 'browse' : rule?.level || protectionLevel || (importId && !model?.summary ? 'checking' : 'normal');
-  current = {row,path,browserId,importId,enabled,goal,scope:sourceScope === 'all' ? 'all' : 'media',needsAccess:sourceHealth === 'warn'};
+  current = {row,path,browserId,importId,enabled,goal,scope:sourceScope === 'all' ? 'all' : 'media',needsAccess:sourceHealth === 'warn',
+    backupSchedule:row.dataset.backupSchedule === 'daily' ? 'daily' : 'on-change', nextBackupAt:Number(row.dataset.nextBackupAt)};
   const title = document.createElement(browserId ? 'span' : 'button');
   title.className = 'source-path';
   title.append(...row.querySelector('.source-path').cloneNode(true).children);
@@ -149,6 +166,7 @@ function openSettings(row) {
   const goals = goal === 'checking' ? [goal] : ['browse','normal',goal === 'critical' ? goal : 'important',...(goal === 'disposable' ? [goal] : [])];
   setChoices(plan, goals.map(value => [value, labels[value]]), goal);
   setChoices(scope, [['media', 'Media'], ['all', 'All files']], current.scope);
+  setChoices(schedule, [['on-change', 'On change'], ['daily', 'Daily']], current.backupSchedule);
   plan.disabled = scope.disabled = goal === 'checking';
   error.textContent = '';
   find('[data-source-link]').hidden = !browserId || enabled;
@@ -221,10 +239,10 @@ dialog.addEventListener('cancel',event => { if (saving) event.preventDefault(); 
 dialog.addEventListener('change',updateEditor);
 save.onclick = () => {
   const {row,path,browserId,enabled,scope:oldScope} = current;
-  const goal = choice(plan), selection = choice(scope);
+  const goal = choice(plan), selection = choice(scope), backupSchedule = choice(schedule);
   if (!browserId && !enabled && goal !== 'browse') {
     dialog.close();
-    void reviewFolders([path],{goal,scope:selection});
+    void reviewFolders([path],{goal,scope:selection,backupSchedule});
     return;
   }
   void perform(async () => {
@@ -234,7 +252,9 @@ save.onclick = () => {
       const shell = window.mochimonoBrowserFolderShell;
       if (selection !== oldScope) await shell.setScope(browserId,selection);
       if (goal !== current.goal) await shell.setCloud(browserId,goal !== 'browse',goal);
-    } else await setFolderGoal(path,selection,goal);
+    } else if (goal === current.goal && selection === oldScope) {
+      await backupRequest('/api/folders',{method:'POST',body:{path,backupSchedule}});
+    } else await setFolderGoal(path,selection,goal,backupSchedule);
     row.dataset.sourceScope = selection;
   });
 };

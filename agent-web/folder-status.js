@@ -14,10 +14,13 @@ export function browserFolderProgress({ state, phase, scanned, transferred, tota
   return { label:'Indexing', detail:scanned == null ? '' : scanned.toLocaleString() };
 }
 
+const backupTime = new Intl.DateTimeFormat(undefined, { weekday:'short', hour:'numeric', minute:'2-digit' });
+export const formatBackupTime = at => backupTime.format(at);
+
 export function folderScanDetail(progress, duration, observedAt = Date.now()) {
   const found = Number(progress.scanned) || 0;
   const age = (observedAt - progress.updatedAt) / 1000;
-  return [found ? found.toLocaleString() : '',
+  return [found ? `${found.toLocaleString()} found` : '', progress.scanReason,
     age >= 8 ? `No scan progress for ${duration(age)}` : '',
     progress.backupBlock].filter(Boolean).join(' · ');
 }
@@ -52,7 +55,7 @@ export function cloudFolderActivity(progress) {
   const uploading = phase === 'Uploading to Cloud';
   const label = uploading ? 'Uploading originals' : phase;
   const done = uploading ? files.done : progress.checked;
-  const count = done == null ? '' : `${done.toLocaleString()} / ${files.total.toLocaleString()}`;
+  const count = done == null ? '' : `${done.toLocaleString()} / ${files.total.toLocaleString()} ${uploading ? 'files' : 'paths'}`;
   return { label, fraction:done == null ? null : done / files.total, detail:[count, cloudBatchDetail(progress)].filter(Boolean).join(' · ') };
 }
 

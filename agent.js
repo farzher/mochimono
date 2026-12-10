@@ -458,7 +458,7 @@ async function handleLocalApi(req, res, url) {
     const body = await readJson(req);
     if (!body.path) json(res, 400, { error:'Choose a folder' });
     else {
-      const folder = await addFolder(body.path, body.scope, body.level);
+      const folder = await addFolder(body.path, body.scope, body.level, body.backupSchedule);
       ensureSyncService();
       invalidateClientProviders();
       json(res, 200, { folder });
@@ -571,7 +571,7 @@ async function handleLocalApi(req, res, url) {
     const body = await readJson(req);
     if (!body.path) json(res, 400, { error:'Folder required' });
     else {
-      const folder = await (await browseFolders(true)).protectBrowseFolder(body.path, (path,scope) => addFolder(path,scope,body.level));
+      const folder = await (await browseFolders(true)).protectBrowseFolder(body.path, (path,scope) => addFolder(path,scope,body.level,body.backupSchedule));
       ensureSyncService();
       invalidateClientProviders();
       json(res, 200, { folder });

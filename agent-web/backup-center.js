@@ -1,5 +1,5 @@
 import { backupRequest, sourcesChanged } from './folder-review.js';
-import { cloudFolderActivity } from './folder-status.js';
+import { cloudBatchDetail, cloudFolderActivity } from './folder-status.js';
 import { storageMap, setStorageMapOpen, updateStorageMap } from './storage-map.js';
 
 const pane = document.querySelector('#storagePane');
@@ -110,7 +110,13 @@ function render(localState, stats) {
   const active = localState.job?.status === 'running' ? localState.job : null;
   const job = active && (['protection', 'backup'].includes(active.type) || selected.some(folder => pathKey(folder.path) === pathKey(active.progress?.path))) ? active : null;
   const working = runningManual || Boolean(job);
-  const workingTitle = cloudFolderActivity(job?.progress)?.label || job?.progress?.phase || 'Backing up…';
+  const progress = job?.progress;
+  const workingTitle = cloudFolderActivity(progress)?.label || progress?.phase || 'Backing up…';
+  const coverageDetail = job?.type === 'protection' && progress ? [
+    progress.total && progress.unit ? `${number(progress.checked)} / ${number(progress.total)} ${progress.unit}`
+      : progress.scanned != null && progress.unit ? `${number(progress.scanned)} ${progress.unit}` : '',
+    cloudBatchDetail(progress)
+  ].filter(Boolean).join(' · ') : '';
   const hasWork = Boolean(working || summary?.files || selected.length || browserRoots.length);
   run.hidden = !hasWork;
   run.disabled = working || !hasWork;
@@ -119,7 +125,7 @@ function render(localState, stats) {
     const reconnect = model.summaryStatus === 401 || model.summaryStatus === 403;
     const slow = model.summaryStatus === 504;
     unavailable(reconnect || slow ? '' : model.summaryError,
-      working ? workingTitle : '', reconnect, model.summaryPending, slow);
+      working ? workingTitle : '', reconnect, model.summaryPending, slow, coverageDetail);
     window.dispatchEvent(new CustomEvent('mochimono:backup-state', {detail:model}));
     return;
   }
@@ -144,7 +150,7 @@ function render(localState, stats) {
     : oneCopy ? 'Backup goals met' : 'Backups up to date';
   const tone = working ? 'working' : needsAttention || unchecked.length || paused || oneCopy ? 'needs' : total ? 'good' : '';
   health.hidden = !title;
-  update(health, title ? `<div class="backup-status-strip ${tone}"><strong>${esc(title)}</strong></div>` : '');
+  update(health, title ? `<div class="backup-status-strip ${tone}"><strong>${esc(title)}</strong>${coverageDetail ? `<p>${esc(coverageDetail)}</p>` : ''}</div>` : '');
   counts.hidden = !total || Boolean(unchecked.length);
   update(counts, [
     backupTotal
@@ -172,11 +178,11 @@ function render(localState, stats) {
   window.dispatchEvent(new CustomEvent('mochimono:backup-state', {detail:model}));
 }
 
-function unavailable(message = '', phase = '', reconnect = false, pending = false, slow = false) {
+function unavailable(message = '', phase = '', reconnect = false, pending = false, slow = false, detail = '') {
   section.hidden = mapToggle.hidden && run.hidden && !phase;
   health.hidden = false;
   const status = reconnect ? 'Reconnect to Cloud' : pending ? 'Checking backup records…' : slow ? 'Cloud is slow to respond. Retrying…' : 'Cloud backup totals unavailable';
-  update(health, `<div class="backup-status-strip ${phase || pending ? 'working' : 'needs'}"><strong>${esc(phase || status)}</strong>${phase || message ? `<p>${esc(message || status)}</p>` : ''}</div>`);
+  update(health, `<div class="backup-status-strip ${phase || pending ? 'working' : 'needs'}"><strong>${esc(phase || status)}</strong>${phase || message ? `<p>${esc([detail, message || status].filter(Boolean).join(' · '))}</p>` : ''}</div>`);
   counts.hidden = toggle.hidden = true;
   setDetailsOpen(false);
   window.dispatchEvent(new CustomEvent('mochimono:protection-summary', {detail:{ summary:null, pending }}));
