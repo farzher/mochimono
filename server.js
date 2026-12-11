@@ -1,5 +1,5 @@
 import { createReadStream } from 'node:fs';
-import { mkdir, rm, stat, statfs } from 'node:fs/promises';
+import { mkdir, rm, stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import http from 'node:http';
 import { pipeline } from 'node:stream/promises';
@@ -7,7 +7,8 @@ import { backupCatalog, catalogVisible, originalStored, sourceUpsert } from './l
 import { objectPath, readObject, removeObject, validHash, writeVerifiedObject } from './lib/store.js';
 import { DATA_DIR, TOKEN, db, json, now, readJson, requireAuth, prioritizeBrowseRead } from './lib/server-context.js';
 import { handleServerAuth } from './server-auth.js';
-import { initializeQuota, quotaStats } from './lib/server-quota.js';
+import { initializeQuota } from './lib/server-quota.js';
+import { storageStats } from './lib/server-stats.js';
 import { serveWeb } from './lib/server-web.js';
 import { handleThumbnails, cleanupThumbnail, THUMB_VERSION } from './thumbnail-server.js';
 import { handleCollections } from './collections-server.js';
@@ -32,10 +33,6 @@ let exportingCatalog = false;
 let activeUploads = 0;
 let lastUploadAt = 0;
 let lastBackupRequestAt = 0;
-const countActiveObjects = db.prepare("SELECT COUNT(*) AS objects, COALESCE(SUM(size), 0) AS bytes FROM objects INDEXED BY objects_active_size WHERE state='active'");
-const countDamagedObjects = db.prepare(`SELECT COUNT(*) AS count FROM object_integrity i WHERE i.status IN ('missing','corrupt')
-  AND EXISTS(SELECT 1 FROM objects WHERE hash=i.hash AND state='active')`);
-let statsTotals, statsTotalsAt = 0, statsDiskPending;
 const upsertObject = db.prepare(`
   INSERT INTO objects(hash, size, mime, state, created_at) VALUES(?, ?, ?, 'active', ?)
   ON CONFLICT(hash) DO UPDATE SET size = excluded.size, mime = excluded.mime, state = 'active'
@@ -132,37 +129,7 @@ async function serveObject(req, res, hash) {
 async function handleCoreApi(req, res, url) {
   if (req.method === 'GET' && url.pathname === '/api/health') return json(res, 200, { ok: true });
 
-  if (req.method === 'GET' && url.pathname === '/api/stats') {
-    const started = Date.now();
-    const cached = statsTotals && started - statsTotalsAt < 10_000;
-    if (!cached) {
-      statsTotals = countActiveObjects.get();
-      statsTotalsAt = Date.now();
-    }
-    const totals = statsTotals;
-    const catalogReadAt = Date.now();
-    let storage;
-    try {
-      statsDiskPending ||= statfs(DATA_DIR).catch(() => null).finally(() => { statsDiskPending = null; });
-      storage = await statsDiskPending;
-    } finally {
-      const finished = Date.now();
-      if (finished - started >= 1000) console.warn(`Stats: catalog ${catalogReadAt - started} ms${cached ? ' (cached)' : ''}, statfs ${finished - catalogReadAt} ms`);
-    }
-    if (res.destroyed) return;
-    const quota = quotaStats();
-    return json(res, 200, {
-      ...totals,
-      ...quota,
-      damagedOriginals:countDamagedObjects.get().count,
-      usageBasis: quota.storedMediaBytes == null ? 'catalog-originals' : 'stored-media',
-      diskCapacityBytes: storage ? Number(storage.blocks) * Number(storage.bsize) : null,
-      diskFreeBytes: storage ? Number(storage.bavail) * Number(storage.bsize) : null,
-      capacityBytes: quota.quotaBytes ?? (storage ? Number(storage.blocks) * Number(storage.bsize) : null),
-      freeBytes: storage && (!quota.quotaBytes || quota.quotaFreeBytes != null)
-        ? Math.min(quota.quotaFreeBytes ?? Infinity, Number(storage.bavail) * Number(storage.bsize)) : null
-    });
-  }
+  if (req.method === 'GET' && url.pathname === '/api/stats') return json(res, 200, storageStats());
 
   if (req.method === 'GET' && url.pathname === '/api/imports') {
     const rows = db.prepare(`
@@ -481,6 +448,8 @@ const server = http.createServer({ requestTimeout:30 * 60_000 }, async (req, res
     if (!socketPath && await handleServerAuth(req, res, url)) return;
     if (url.pathname.startsWith('/api/')) {
       if (!requireAuth(req, res)) return;
+      // Don't dispatch status through the feature routes or wait for disk work.
+      if (req.method === 'GET' && (url.pathname === '/api/health' || url.pathname === '/api/stats')) return await handleCoreApi(req, res, url);
       const read = req.method === 'GET' || req.method === 'HEAD';
       if (read && /^\/api\/(?:thumbs|objects|browse\/file|representations)\/[a-f0-9]{64}(?:\/|$)/.test(url.pathname)) {
         prioritizeBrowseRead(res);

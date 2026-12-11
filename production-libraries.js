@@ -61,7 +61,11 @@ export async function libraryWorkers(dataDir, limit) {
   }
 
   const sweep = setInterval(() => {
-    for (const worker of workers.values()) if (!worker.active && !worker.streams && Date.now() - worker.lastUsed > 120_000) void worker.stop();
+    const live = [...workers.values()].filter(worker => !worker.stopping);
+    const warm = live.reduce((latest, worker) => !latest || worker.lastUsed > latest.lastUsed ? worker : latest, null);
+    // Keep one library warm when idle. The acquire path can still evict it for
+    // another library; don't repeatedly discard the write-side quota inventory.
+    for (const worker of live) if (worker !== warm && !worker.active && !worker.streams && Date.now() - worker.lastUsed > 120_000) void worker.stop();
   }, 30_000);
   sweep.unref();
 

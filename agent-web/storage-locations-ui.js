@@ -14,7 +14,7 @@ if (storagePane && sourceSection && backupSection) {
   let cloudState;
   let localSettings;
   let cloudStatusFailed = false;
-  let usageAt = 0, usageFailedAt = 0, locationsRequested = false, locationError;
+  let nextUsageAt = 0, usageFailedAt = 0, locationsRequested = false, locationError;
   const cloudDetails = new Map();
   let transferJob;
   let backups = [];
@@ -226,7 +226,7 @@ if (storagePane && sourceSection && backupSection) {
     return `<button class="managed-storage-card" type="button" data-location-id="${esc(location.id)}" data-location-type="${location.type}" aria-haspopup="dialog">
       ${cardHeading(location.type, title(location), caption)}
       ${showUsage ? `<span class="managed-storage-usage"><span><strong>${used}${cloudLimit ? ` · ${cloudLimit} limit` : ''}</strong>${hasSpace ? `<span>${free} ${cloud ? cloudLimit ? 'available' : 'free on server disk' : 'free'}</span>` : ''}</span>
-        ${location.statsStale ? '<small>Last known usage</small>' : ''}${meter ? `<span class="managed-storage-meter" aria-hidden="true"><i style="width:${u.percent}%"></i></span>` : ''}</span>` : ''}
+        ${location.statsStale || location.usageStale ? '<small>Last known usage</small>' : ''}${meter ? `<span class="managed-storage-meter" aria-hidden="true"><i style="width:${u.percent}%"></i></span>` : ''}</span>` : location.usagePending ? '<span class="managed-storage-meta">Checking usage…</span>' : ''}
       ${location.type === 'cloud' ? `<span class="managed-upload" data-cloud-transfer hidden>
         <span class="managed-upload-head">
           <strong><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 13V3m-4 4 4-4 4 4"/></svg><span data-transfer-label>Uploading</span></strong>
@@ -274,6 +274,11 @@ if (storagePane && sourceSection && backupSection) {
       if (focusedId) shareCardById(focusedId)?.focus({ preventScroll:true });
     }
     if (shareDialog.open) renderShareDialog();
+    if (inspectDialog.open && inspectDialog.dataset.locationId === 'cloud') {
+      const rows = inspectDialog.querySelector('.storage-location-detail-list');
+      const html = cloudRows(locations[0]);
+      if (rows && rows.dataset.rendered !== html) { rows.innerHTML = html; rows.dataset.rendered = html; }
+    }
   }
   function shareStatus(share) {
     return [share.paired ? share.peerName || 'Paired' : 'Not paired', share.paused ? 'Paused' : share.invitePending ? 'Invite pending' : ''].filter(Boolean);
@@ -404,18 +409,24 @@ if (storagePane && sourceSection && backupSection) {
     inspectDialog.querySelector('[data-inspect-subtitle]').textContent = subtitle;
   }
 
+  function cloudRows(location) {
+    const pending = location.usagePending ? 'Checking…' : 'Unavailable';
+    const stale = location.statsStale || location.usageStale;
+    return [row('Server', location.server || localSettings?.server), row('Status', locationStatus(location)),
+      row('Storage limit', location.quotaBytes ? bytes(location.quotaBytes) : ''),
+      row('Usage', location.mochimonoBytes == null ? pending : `${bytes(location.mochimonoBytes)} ${location.estimated ? 'cataloged originals (estimate)' : 'stored media'}${stale ? ' · last known' : ''}`),
+      row(location.quotaBytes ? 'Available' : 'Disk free', location.freeBytes == null ? (location.diskPending ? 'Checking…' : 'Unavailable') : `${bytes(location.freeBytes)}${location.statsStale ? ' · last known' : ''}`),
+      row('Integrity', location.damagedOriginals ? `${location.damagedOriginals.toLocaleString()} originals missing or corrupt${stale ? ' · last known' : ''}` : ''),
+      row('Health check', cloudState?.server?.error), row('Usage request', cloudState?.server?.statsError), row('Location list', locationError)].join('');
+  }
+
   function openLocation(location) {
     const u = usage(location);
     const protectionId = location.type === 'cloud' ? 'primary' : location.type === 'backup' ? location.protectionId || location.backup?.meta?.id : location.type === 'friend' ? location.targetId : '';
     const details = [];
     let actions = '';
     if (location.type === 'cloud') {
-      details.push(row('Server', location.server || localSettings?.server), row('Status', locationStatus(location)),
-        row('Storage limit', location.quotaBytes ? bytes(location.quotaBytes) : ''),
-        row('Usage', location.mochimonoBytes == null ? 'Unavailable' : `${bytes(u.used)} ${location.estimated ? 'cataloged originals (estimate)' : 'stored media'}${location.statsStale ? ' · last known' : ''}`),
-        row(location.quotaBytes ? 'Available' : 'Disk free', location.freeBytes == null ? 'Unavailable' : `${bytes(u.free)}${location.statsStale ? ' · last known' : ''}`),
-        row('Integrity', location.damagedOriginals ? `${location.damagedOriginals.toLocaleString()} originals missing or corrupt${location.statsStale ? ' · last known' : ''}` : ''),
-        row('Health check', cloudState?.server?.error), row('Usage request', cloudState?.server?.statsError), row('Location list', locationError));
+      details.push(cloudRows(location));
       actions = '<button class="secondary" data-action="cloud">Connection</button>';
     } else if (location.type === 'local') {
       details.push(row('Path', location.path || ''), row('Contains', 'Thumbnails · local metadata'), row('Status', location.online ? 'Online' : 'Offline'));
@@ -579,7 +590,8 @@ if (storagePane && sourceSection && backupSection) {
       statsStale:Boolean(stats && (cloudStatusFailed || state.server.statsStale)), server:state?.settings?.server || localSettings?.server || '' };
     return stats ? { ...location, capacityBytes:stats.capacityBytes, freeBytes:stats.freeBytes,
       quotaBytes:stats.quotaBytes, mochimonoBytes:stats.storedMediaBytes ?? stats.bytes, estimated:stats.storedMediaBytes == null,
-      damagedOriginals:stats.damagedOriginals } : location;
+      damagedOriginals:stats.damagedOriginals, usagePending:location.online && stats.catalogPending,
+      diskPending:location.online && stats.diskPending, usageStale:stats.usageStale } : location;
   }
 
   function mergeLocations(raw, state) {
@@ -642,7 +654,7 @@ if (storagePane && sourceSection && backupSection) {
           if (health) {
             const previous = cloudState?.settings?.server === health.settings.server && health.settings.hasToken &&
               ![401,403].includes(health.server.status) ? cloudState.server : null;
-            if (!previous?.online && health.server.online) usageAt = 0;
+            if (!previous?.online && health.server.online) nextUsageAt = 0;
             cloudState = { ...health, server:{ ...health.server, stats:previous?.stats,
               statsError:previous?.statsError, statsStatus:previous?.statsStatus,
               statsStale:Boolean(previous?.stats && (!health.server.online || previous.statsStale)) } };
@@ -652,11 +664,12 @@ if (storagePane && sourceSection && backupSection) {
           const checked = cloudState;
           await Promise.all([
             (async () => {
-              if (Date.now() - usageAt < 60_000) return;
+              if (Date.now() < nextUsageAt) return;
               const state = await main('/api/state?usage=1', {signal:AbortSignal.timeout(25_000)}).catch(error => ({server:{statsStatus:error.status,statsError:error.message}}));
               if (cloudState !== checked) return;
               usageFailedAt = state.server.statsError ? Date.now() : 0;
-              usageAt = usageFailedAt ? Infinity : Date.now();
+              // Poll the inexpensive snapshot, not a new scan. Back off on a failed request.
+              nextUsageAt = Date.now() + (!usageFailedAt && state.server.stats?.usagePending ? 10_000 : 60_000);
               if (usageFailedAt) Object.assign(checked.server, {statsStale:Boolean(checked.server.stats), ...state.server});
               else cloudState = state;
               renderLocations();
@@ -757,7 +770,7 @@ if (storagePane && sourceSection && backupSection) {
       window.dispatchEvent(new CustomEvent('mochimono:protection-locations', {detail:remembered}));
       locationError = undefined;
       locationsRequested = false;
-      usageAt = 0;
+      nextUsageAt = 0;
       renderLocations();
       schedule(0);
     } else renderCloudTransfer();
@@ -769,7 +782,7 @@ if (storagePane && sourceSection && backupSection) {
   });
   new MutationObserver(() => {
     if (!storagePane.hidden) {
-      usageAt = 0;
+      nextUsageAt = 0;
       locationsRequested = false;
       schedule(0);
     }

@@ -288,6 +288,7 @@ body .source-settings-health .item-state{font-size:13px}
 .map-folder-name small{margin-top:1px;font-variant-numeric:tabular-nums}
 .map-badge{color:var(--muted);font-size:12px;font-weight:500;line-height:1.3}
 .map-folder-head .map-badge{text-align:right;overflow-wrap:anywhere}
+.map-badge.good{color:var(--green)}
 .map-badge.warn{color:var(--amber)}
 .map-badge.lost{color:var(--red)}
 .map-folder-detail{display:grid;gap:8px;padding:1px 4px 12px 24px;overflow-wrap:anywhere}

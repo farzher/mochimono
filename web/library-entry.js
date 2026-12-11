@@ -67,9 +67,10 @@ async function loadLocalLibrary() {
   }
   const sources = configuredSources.length ? [...configuredSources] : [{ path:'', importId:0 }];
   sources.sort((a, b) => Number(pathKey(b.path) === pathKey(requested)) - Number(pathKey(a.path) === pathKey(requested)));
-  const initial = await page({ path:requested }, '', FIRST_PAGE);
+  // A restored catalog is already visible. Go straight to reconciling its sources.
+  const initial = restoredCount ? null : await page({ path:requested }, '', FIRST_PAGE);
   if (token !== generation) return;
-  if (!restoredCount) publish(initial.files);
+  if (initial) publish(initial.files);
   const cachedLocalHashes = window.mochimonoLibrary.allHashes().filter(hash => {
     const file = window.mochimonoLibrary.file(hash);
     return file?.localManaged && !file.cloudBacked;
@@ -81,10 +82,10 @@ async function loadLocalLibrary() {
     let paintedAt = performance.now();
     // Give every source a first page before loading the rest of a large drive.
     for (const source of sources) {
-      const sameFirstPage = requested ? pathKey(source.path) === pathKey(requested) : sources.length === 1;
-      const data = sameFirstPage ? initial : await page(source, '', FIRST_PAGE);
+      const reuseInitial = initial && (requested ? pathKey(source.path) === pathKey(requested) : sources.length === 1);
+      const data = reuseInitial ? initial : await page(source, '', FIRST_PAGE);
       if (token !== generation) return;
-      if (restoredCount || !sameFirstPage || source.importId) publish(data.files, source);
+      if (!reuseInitial || source.importId) publish(data.files, source);
       if (data.nextCursor) remaining.push({ source, cursor:data.nextCursor });
       await turn(0);
     }

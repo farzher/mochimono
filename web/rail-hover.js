@@ -20,8 +20,10 @@ export function installRailHover(rail, count, labelAt) {
   const preview = document.createElement('div');
   preview.className = 'rail-hover-label';
   preview.hidden = true;
+  preview.setAttribute('aria-hidden', 'true');
   preview.innerHTML = '<span></span><i></i>';
   const text = preview.querySelector('span');
+  const dateRail = rail.id === 'dateRail';
 
   function hide() {
     preview.hidden = true;
@@ -32,7 +34,9 @@ export function installRailHover(rail, count, labelAt) {
     const total = count();
     if (!total) return hide();
     const rect = rail.getBoundingClientRect();
-    const y = Math.max(0, Math.min(rect.height, event.clientY - rect.top));
+    const pointerY = event.clientY - rect.top;
+    if (dateRail && (pointerY < 0 || pointerY > rect.height || event.clientX < rect.left || event.clientX > rect.right)) return hide();
+    const y = Math.max(0, Math.min(rect.height, pointerY));
     const index = Math.round(y / Math.max(1, rect.height) * (total - 1));
     const label = labelAt(index);
     if (!label) return hide();

@@ -1,10 +1,12 @@
 import './startup-geometry.js';
+import { fileKind, isVisualMedia } from './search-query.js';
 
 const DB_NAME = 'mochimono-library';
 const DB_VERSION = 1;
 const SCHEMA = 1;
 const META_KEY = 'catalog';
 const WRITE_BATCH = 1500;
+const OPENING_PAGE = 240;
 const CLIENT = document.documentElement.classList.contains('client-library');
 const MEDIA_EXTENSIONS = new Set(['jpg','jpeg','png','gif','webp','heic','heif','avif','bmp','tif','tiff','mp4','mov','webm','mkv','avi','m4v','mpg','mpeg','3gp']);
 
@@ -73,27 +75,35 @@ function snapshot() {
     files:[...records.values()], savedAt:Number(meta.savedAt) || 0 };
 }
 
-async function loadFromDb() {
+async function loadFromDb(showOpeningPage) {
   const started = performance.now();
   const db = await openDb();
   if (!db) return null;
   const transaction = db.transaction(['meta', 'files'], 'readonly');
-  const [storedMeta, files] = await Promise.all([
-    requestResult(transaction.objectStore('meta').get(META_KEY)),
-    requestResult(transaction.objectStore('files').getAll()),
-    transactionDone(transaction)
-  ]);
+  const store = transaction.objectStore('files');
+  const storedMeta = await requestResult(transaction.objectStore('meta').get(META_KEY));
   if (!storedMeta || storedMeta.schema !== SCHEMA || !storedMeta.version) return null;
+  // Read both from one snapshot so a cache write in another tab cannot swap
+  // out rows between the opening page and the full restore.
+  const opening = showOpeningPage && storedMeta.complete !== false && storedMeta.openingHashes?.length
+    ? Promise.all(storedMeta.openingHashes.map(hash => requestResult(store.get(hash))))
+    : null;
+  const full = requestResult(store.getAll());
+  const [files] = await Promise.all([full, opening?.then(rows => {
+    if (rows.every(Boolean)) showOpeningPage(rows.map(mergeGeometry));
+  }), transactionDone(transaction)]);
   const complete = storedMeta.complete !== false && files.length === Number(storedMeta.count);
   meta = { ...storedMeta, complete, localVersion:complete ? storedMeta.localVersion : '' };
-  records = new Map(files.map(file => [file.hash, mergeGeometry(file)]));
+  const restored = new Map();
+  for (const file of files) restored.set(file.hash, mergeGeometry(file));
+  records = restored;
   lastFullLoadMs = performance.now() - started;
   return snapshot();
 }
 
-function load() {
+function load(showOpeningPage) {
   if (meta?.version && meta.complete !== false && records.size === Number(meta.count)) return Promise.resolve(snapshot());
-  loadPromise ||= loadFromDb().finally(() => { loadPromise = null; });
+  loadPromise ||= loadFromDb(showOpeningPage).finally(() => { loadPromise = null; });
   return loadPromise;
 }
 
@@ -106,13 +116,22 @@ async function saveNow(files, options) {
   const version = String(options.version || '');
   if (!db || !version || !Array.isArray(files)) return;
   const restored = new Map();
+  const buildOpeningPage = CLIENT && files.length > 4000;
+  let openingRows = [];
   for (let offset = 0; offset < files.length; offset += WRITE_BATCH) {
     for (const file of files.slice(offset, offset + WRITE_BATCH)) {
-      if (/^[a-f0-9]{64}$/.test(String(file?.hash || ''))) restored.set(file.hash, mergeGeometry(file));
+      if (!/^[a-f0-9]{64}$/.test(String(file?.hash || ''))) continue;
+      restored.set(file.hash, mergeGeometry(file));
+      if (buildOpeningPage && isVisualMedia(fileKind(file))) openingRows.push(file);
     }
+    if (openingRows.length > OPENING_PAGE) openingRows = openingRows
+      .sort((a, b) => (b.dateMs || 0) - (a.dateMs || 0) || (a.hash < b.hash ? -1 : a.hash > b.hash ? 1 : 0))
+      .slice(0, OPENING_PAGE);
     await idle();
   }
-  const nextMeta = { key:META_KEY, schema:SCHEMA, version, count:restored.size,
+  const rows = [...restored.values()];
+  const openingHashes = openingRows.map(file => file.hash);
+  const nextMeta = { key:META_KEY, schema:SCHEMA, version, count:restored.size, openingHashes,
     imports:Array.isArray(options.imports) ? options.imports : [],
     localVersion:String(options.localVersion ?? meta?.localVersion ?? ''), savedAt:Date.now() };
   // Keep the old rows usable, but don't treat a partially written cache as current.
@@ -122,7 +141,6 @@ async function saveNow(files, options) {
     transaction.objectStore('meta').put(meta);
     await transactionDone(transaction);
   }
-  const rows = [...restored.values()];
   for (let offset = 0; offset < rows.length; offset += WRITE_BATCH) {
     const batch = rows.slice(offset, offset + WRITE_BATCH).filter(file => {
       const cached = records.get(file.hash);

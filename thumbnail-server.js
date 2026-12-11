@@ -20,8 +20,9 @@ export function subscribeThumbnailDemand(callback) { onThumbnailDemand = callbac
 const thumbPath = hash => join(DATA_DIR, 'thumbs', hash.slice(0, 2), `${hash}.webp`);
 const isDeclarationName = name => /\.d\.(?:mts|cts|ts)$/i.test(String(name || ''));
 
-const staleRequestCutoff = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
-db.prepare('DELETE FROM thumbnail_requests WHERE requested_at < ?').run(staleRequestCutoff);
+const pruneRequests = db.prepare(`DELETE FROM thumbnail_requests WHERE object_hash IN (
+  SELECT object_hash FROM thumbnail_requests WHERE requested_at < ? ORDER BY requested_at LIMIT 256)`);
+let nextRequestPrune = 0;
 
 function integerHeader(req, name) {
   const value = Number(req.headers[name]);
@@ -63,19 +64,30 @@ async function writeThumbnail(input, destination) {
 const thumbnailObject = db.prepare(`SELECT 1 FROM objects WHERE hash=? AND ${catalogVisible()}`);
 const thumbnailRow = db.prepare('SELECT * FROM thumbnails WHERE object_hash=? AND version=?');
 const forgetThumbnail = db.prepare('DELETE FROM thumbnails WHERE object_hash=?');
+const thumbnailTag = (hash, revision) => `"${hash}-thumb-${THUMB_VERSION}-${revision}"`;
+const thumbnailCache = revision => revision ? 'private, max-age=31536000, immutable' : 'private, no-cache';
 
 async function serveThumbnail(req, res, hash, url) {
   const started = Date.now();
+  const revision = url.searchParams.get('rev');
+  const previous = uploadLocks.get(hash);
+  if (previous && req.headers['if-none-match']) {
+    // A revalidation of the committed preview doesn't need to open bytes or
+    // wait for a replacement upload. Body responses still use the file lock.
+    const current = thumbnailRow.get(hash, THUMB_VERSION)?.created_at;
+    if (current && (!revision || revision === current) && req.headers['if-none-match'] === thumbnailTag(hash,current)) {
+      res.writeHead(304, {etag:thumbnailTag(hash,current), 'cache-control':thumbnailCache(revision), 'server-timing':`thumb_lookup;dur=${Date.now() - started}`});
+      return res.end();
+    }
+  }
   // Open a stable byte stream before letting another upload replace the file.
-  const previous = uploadLocks.get(hash) || Promise.resolve();
-  const pending = previous.catch(() => {}).then(async () => {
+  const pending = (previous || Promise.resolve()).catch(() => {}).then(async () => {
     if (res.destroyed) return null;
     const row = thumbnailRow.get(hash, THUMB_VERSION);
     if (!row) return null;
-    const revision = url.searchParams.get('rev');
     if (revision && revision !== row.created_at) return null;
-    const etag = `"${hash}-thumb-${THUMB_VERSION}-${row.created_at}"`;
-    const cacheControl = revision ? 'private, max-age=31536000, immutable' : 'private, no-cache';
+    const etag = thumbnailTag(hash,row.created_at);
+    const cacheControl = thumbnailCache(revision);
     // A matching private ETag already identifies the bytes the client has.
     if (req.headers['if-none-match'] === etag) return { etag, cacheControl, notModified:true };
     const file = await open(thumbPath(hash), 'r').catch(error => {
@@ -280,15 +292,18 @@ function requestThumbnails(hashes) {
   try {
     db.exec('BEGIN IMMEDIATE');
     for (const hash of hashes) changed += Number(insert.run(hash, timestamp, refreshBefore).changes);
+    if (Date.now() >= nextRequestPrune) {
+      pruneRequests.run(new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString());
+      nextRequestPrune = Date.now() + 60_000;
+    }
     db.exec('COMMIT');
   } catch (error) {
     try { db.exec('ROLLBACK'); } catch {}
     throw error;
   }
-  if (changed) {
-    onThumbnailDemand?.();
-    for (const send of demandListeners) send('event: demand\ndata: {}\n\n');
-  }
+  // A requested original may have become available since the last demand.
+  onThumbnailDemand?.();
+  if (changed) for (const send of demandListeners) send('event: demand\ndata: {}\n\n');
 }
 
 async function uploadThumbnail(req, res, hash) {

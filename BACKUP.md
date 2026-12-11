@@ -194,7 +194,7 @@ Actual recovery destinations belong together:
 - backup drives;
 - Friend Drives / remote peers.
 
-The **Storage map** shows files selected for backup, excluding browse-only, storage-only, ignored, trashed, and unlinked files. It uses indexed source paths and cataloged replicas, not a scan of every backup drive. Expand a folder to see its copies by location. Complete coverage requires a current source check and a verified Original for every selected path at that location. The map reports Original sizes; location cards report drive usage separately.
+The **Storage map** shows files selected for backup, excluding browse-only, storage-only, ignored, trashed, and unlinked files. It uses indexed source paths and cataloged replicas, not a scan of every backup drive. Expand a folder to see its copies by location. A verified Cloud original confirms that the file is backed up to Mochimono, not that it meets its separate-drive or off-site goal. **Check protection** refreshes the source copy records; **Back up now** rechecks Cloud originals. The map reports Original sizes; location cards report drive usage separately.
 
 Open **Storage map** from the Backup header and turn off one or more drives under **Simulate drive loss**. The map updates in place to show backup status and known copies with those drives gone. Locations on the same known physical disk share a toggle, except that dev preview treats the Mochimono server as a separate drive. The simulation does not change storage or perform a live recovery check.
 

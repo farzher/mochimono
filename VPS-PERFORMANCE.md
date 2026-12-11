@@ -23,6 +23,13 @@ The service journal recorded cold quota initialization at 64.9 s and 22.2 s afte
 - The Agent acknowledges audits locally. A manual check bypasses coverage backoff, and a failed check is not presented as a scheduled retry. Storage shows the last Cloud sync separately from connectivity, usage freshness and protection results. Failed expensive details wait for an explicit retry; accepted background summary/plan requests can be polled without starting duplicate work.
 - No follow-up timings or memory figures were collected. These changes do not establish the cause of the measured disk stalls or quantify any gain.
 
+## Keep I/O off the status request — Agent update and VPS redeploy
+
+- `/api/stats` now returns the last available samples (or pending/unavailable) without waiting on SQLite sampling or `statfs`. One on-demand catalog sampler walks 512 entries at a time, yields to media requests, and normally reuses the result for five minutes. A separate on-demand disk sample is reused for a minute. Exact quota usage still comes only from loaded write-side accounting. The Agent refreshes the snapshot without marking a pending sample as an outage.
+- The quota scan issues at most two file metadata reads at a time, leaving filesystem worker slots for foreground reads. Production keeps one recently used library worker warm unless another library needs the slot, avoiding repeat cold scans after short gaps. Per-library enforcement and upload verification are unchanged.
+- Optional server-side FFmpeg now generates only requested previews, one at a time, rather than sweeping the library. It waits behind active uploads. A cache revalidation of the committed preview can return `304` even if a replacement upload is in progress. Existing thumbnail and original requests still serve their bytes normally.
+- No follow-up measurements were collected. If status still stalls after deployment, distinguish gateway acquisition/headers from a slow asynchronous `Storage statfs` sample, and correlate with the disk and worker logs.
+
 ## Changes and next steps
 
 ### Change-only Cloud sync — Agent update and VPS redeploy

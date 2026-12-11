@@ -379,12 +379,16 @@ const monthRailLabel = file => timelineMs(file) ? timelineDate(file).toLocaleDat
 const dayKey = file => timelineMs(file) ? `${timelineDate(file).getFullYear()}-${String(timelineDate(file).getMonth() + 1).padStart(2, '0')}-${String(timelineDate(file).getDate()).padStart(2, '0')}` : 'unknown';
 const dayLabel = file => timelineMs(file) ? timelineDate(file).toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' }) : 'Unknown date';
 
+function isHomeGrid() {
+  return CLIENT && !exactFolderFiles && !sourcePath && !folderImportId && !importId && type === defaultFileType('grid') && !locationFilter &&
+    !protectionFilter && !collectionHashes && sort === 'date-desc' && !$('#search').value.trim();
+}
+
 function gridModel() {
   return {
     version:catalogVersion,
     loading:!CLIENT && !filtered.length && !browseStatus.hidden && browseStatus.querySelector('button').hidden,
-    home:CLIENT && !exactFolderFiles && !sourcePath && !folderImportId && !importId && type === defaultFileType('grid') && !locationFilter &&
-      !protectionFilter && !collectionHashes && sort === 'date-desc' && !$('#search').value.trim(),
+    home:isHomeGrid(),
     sort:exactFolderFiles && !['date-desc', 'date-added', 'size-desc', 'name-asc', 'random'].includes(sort) ? 'date-desc' : sort,
     exactFolder:exactFolderFiles ? document.documentElement.dataset.exactFolder : '',
     sourceFolderStatus:exactFolderFiles ? '' : sourceFolderStatus,
@@ -879,8 +883,11 @@ function scrubFromPointer(event, final = false) {
   }
 }
 
-async function loadStats() {
-  if (CLIENT) return;
+let statsLoading = false, statsTimer;
+async function loadStats(retries = 3) {
+  if (CLIENT || statsLoading) return;
+  clearTimeout(statsTimer);
+  statsLoading = true;
   const header = $('#stats');
   header.hidden = false;
   if (!header.textContent) header.innerHTML = '<span>Loading storage…</span>';
@@ -889,23 +896,28 @@ async function loadStats() {
     const exact = stats.storedMediaBytes != null;
     const used = stats.storedMediaBytes ?? stats.bytes;
     const percent = exact && stats.quotaBytes ? Math.min(100, used / stats.quotaBytes * 100) : null;
-    const count = Number(stats.objects);
+    const count = stats.objects;
     const limit = stats.quotaBytes ? `${formatBytes(stats.quotaBytes)} limit` : '';
-    const usage = `${formatBytes(used)} ${exact ? 'used' : 'cataloged originals'}${limit ? ` · ${limit}` : ''}`;
-    const free = stats.freeBytes == null ? 'Available space unknown' : `${formatBytes(stats.freeBytes)} ${stats.quotaBytes ? 'available' : 'free on server disk'}`;
-    header.title = `${free}${limit ? ` · ${limit}` : ''}${exact ? '' : ' · Catalog estimate'}`;
+    const usage = `${used == null ? (stats.catalogPending ? 'Checking usage…' : 'Usage unavailable')
+      : `${formatBytes(used)} ${exact ? 'used' : 'cataloged originals'}${stats.usageStale ? ' · last known' : ''}`}${limit ? ` · ${limit}` : ''}`;
+    const free = stats.freeBytes == null ? (stats.diskPending ? 'Checking disk space…' : 'Available space unknown')
+      : `${formatBytes(stats.freeBytes)} ${stats.quotaBytes ? 'available' : 'free on server disk'}`;
+    header.title = `${free}${limit ? ` · ${limit}` : ''}${used != null && !exact ? ' · Catalog estimate' : ''}`;
     const breakdown = stats.originalBytes != null ? `<details class="storage-breakdown"><summary>${usage}</summary><dl>
       <dt>Stored originals</dt><dd>${formatBytes(stats.originalBytes)}</dd>
       <dt>Previews</dt><dd>${formatBytes(stats.previewBytes)}</dd>
       <dt>Optimized copies</dt><dd>${formatBytes(stats.renditionBytes)}</dd>
       <dt>Available</dt><dd>${stats.freeBytes == null ? 'Unavailable' : formatBytes(stats.freeBytes)}</dd>
     </dl></details>` : `<span>${usage}</span>`;
-    header.innerHTML = `<span>${count.toLocaleString()} ${count === 1 ? 'file' : 'files'}</span>${breakdown}${percent == null ? '' : `<i aria-hidden="true"><b style="width:${percent}%"></b></i>`}`;
+    header.innerHTML = `${count == null ? '' : `<span>${count.toLocaleString()} ${count === 1 ? 'file' : 'files'}</span>`}${breakdown}${percent == null ? '' : `<i aria-hidden="true"><b style="width:${percent}%"></b></i>`}${stats.damagedOriginals ? '<span>Originals need repair</span>' : ''}`;
+    if (stats.usagePending && retries > 0) statsTimer = setTimeout(() => {
+      if (!document.hidden && $('#drives').closest('details').open) void loadStats(retries - 1);
+    }, 5000);
   } catch (error) {
     header.removeAttribute('title');
     header.innerHTML = '<span>Usage unavailable</span>';
     console.warn('Could not load server usage.', error);
-  }
+  } finally { statsLoading = false; }
 }
 
 const catalogRequest = (path, timeout = 35_000) => CLIENT
@@ -1964,7 +1976,16 @@ async function boot() {
     app.hidden = false;
     logout.hidden = false;
     window.mochimonoCatalogRestored = (async () => {
-      const snapshot = await window.mochimonoCatalogCache?.load?.();
+      const opened = new Set();
+      const showOpeningPage = location.search ? undefined : files => {
+        if (generation !== bootGeneration || catalog.length || location.search || view !== 'grid' || !isHomeGrid()) return;
+        window.mochimonoLibrary.beginUpdates();
+        try {
+          window.mochimonoLibrary.upsertMany(files, { normalized:true });
+          for (const file of files) if (catalogIndex.has(file.hash)) opened.add(file.hash);
+        } finally { window.mochimonoLibrary.endUpdates(); }
+      };
+      const snapshot = await window.mochimonoCatalogCache?.load?.(showOpeningPage);
       if (generation !== bootGeneration || !snapshot?.files?.length) return;
       imports = snapshot.imports;
       sourceNames = new Map(imports.map(item => [Number(item.id), String(item.sourceName || '')]));
@@ -1977,7 +1998,7 @@ async function boot() {
           if (generation !== bootGeneration) return;
           const missing = snapshot.files.slice(offset, offset + chunk).filter(file => {
             const current = catalog[catalogIndex.get(file.hash)];
-            if (!current) return true;
+            if (!current) return !opened.has(file.hash);
             // Live local updates can install a row before its cached Cloud fields.
             if (file.cloudBacked && !current.cloudBacked) restoredCloud = false;
             return false;

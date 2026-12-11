@@ -749,10 +749,20 @@ const verifiedOriginal = copy => copy.verified && copy.representation === 'origi
 const folderIndex = db.prepare(`SELECT device_name AS deviceName,root_path AS path,MIN(import_id) AS importId,
     COUNT(*) AS indexed,MIN(updated_at) AS publishedAt
   FROM protection_intents GROUP BY device_name,root_path ORDER BY device_name,root_path`);
-let mapIndex;
+const mapRemoteOnly = db.prepare(`SELECT EXISTS(SELECT 1 FROM object_lifecycle l CROSS JOIN objects o ON o.hash=l.object_hash
+  WHERE l.mode='remote-only' AND o.state='active' AND NOT EXISTS(SELECT 1 FROM protection_intents intent
+    WHERE intent.object_hash <> '' AND intent.object_hash=l.object_hash AND ${includedIntent})) AS present`);
+let mapIndex, remoteIndex, mapVersion;
+const mapPages = new Map();
 function storageMap(excludedIds, query) {
-  const goals = folderGoals();
   const primary = primaryLocation(true);
+  const version = JSON.stringify([protectionRevision, catalogVersion(), primary.failureDomain, primary.place]);
+  if (version !== mapVersion) {
+    mapVersion = version;
+    remoteIndex = null;
+    mapPages.clear();
+  }
+  const goals = folderGoals();
   const registered = db.prepare(`SELECT sl.id,sl.name,COALESCE(sp.failure_domain,'') AS failureDomain
     FROM storage_locations sl LEFT JOIN storage_placement sp ON sp.location_id=sl.id
     WHERE sl.id!='primary' ORDER BY sl.kind,sl.name`).all();
@@ -766,29 +776,34 @@ function storageMap(excludedIds, query) {
   }
   const simulated = excludedDomains.size > 0, unknownDisk = excludedDomains.has('');
   if (!query.has('device') && !query.has('remote')) {
-    if (!mapIndex || mapIndex.revision !== protectionRevision || Date.now() - mapIndex.at >= 60_000) {
-      mapIndex = { revision:protectionRevision, at:Date.now(), folders:folderIndex.all() };
-    }
+    if (mapIndex?.revision !== protectionRevision) mapIndex = {revision:protectionRevision, folders:folderIndex.all()};
+    remoteIndex ??= mapRemoteOnly.get().present;
     const publishing = publishingDevices();
     return { folders:mapIndex.folders.map(folder => ({...folder, goal:goals.base(folder.importId), publishing:publishing.has(folder.deviceName)})),
-      remoteOnly:db.prepare(`SELECT EXISTS(SELECT 1 FROM object_lifecycle l JOIN objects o ON o.hash=l.object_hash
-        WHERE o.state='active' AND NOT EXISTS(SELECT 1 FROM protection_intents intent
-          WHERE intent.object_hash <> '' AND intent.object_hash=l.object_hash AND ${includedIntent})) AS present`).get().present,
-      drives:[...drives.values()], simulated, unknownDisk };
+      remoteOnly:remoteIndex, drives:[...drives.values()] };
   }
   const remote = query.has('remote');
   const after = query.get('after');
-  const rows = remote ? db.prepare(`SELECT o.hash, o.size, o.hash AS relativePath FROM object_lifecycle l
-      CROSS JOIN objects o ON o.hash=l.object_hash WHERE l.object_hash>? AND o.state='active'
-        AND NOT EXISTS(SELECT 1 FROM protection_intents intent WHERE intent.object_hash <> '' AND intent.object_hash=l.object_hash AND ${includedIntent})
-      ORDER BY l.object_hash LIMIT ${PAGE + 1}`).all(after || '')
-    : db.prepare(`${intentRows} AND device_name=? AND root_path=? ${after === null ? '' : 'AND relative_path>?'}
-      ORDER BY relative_path LIMIT ${PAGE + 1}`).all(query.get('device'), query.get('path') || '', ...(after === null ? [] : [after]));
-  const more = rows.length > PAGE;
-  if (more) rows.pop();
-  const page = protectionPage([...new Set(rows.map(row => row.hash).filter(validHash))], {primary, goals, compact:true});
-  const detail = {files:0, bytes:0, unchecked:0, noOriginal:0, needsBackup:0, needsOffsite:0, needsIndependentDrive:0,
-    exceptions:[], attention:[], locations:[], examined:rows.length, next:more ? rows.at(-1).relativePath : null};
+  const device = query.get('device'), path = query.get('path') || '';
+  const key = JSON.stringify([remote, device, path, after]);
+  let cached = mapPages.get(key);
+  if (!cached) {
+    const rows = remote ? db.prepare(`SELECT o.hash, o.size, o.hash AS relativePath FROM object_lifecycle l
+        CROSS JOIN objects o ON o.hash=l.object_hash WHERE l.object_hash>? AND l.mode='remote-only' AND o.state='active'
+          AND NOT EXISTS(SELECT 1 FROM protection_intents intent WHERE intent.object_hash <> '' AND intent.object_hash=l.object_hash AND ${includedIntent})
+        ORDER BY l.object_hash LIMIT ${PAGE + 1}`).all(after || '')
+      : db.prepare(`${intentRows} AND device_name=? AND root_path=? AND relative_path>?
+        ORDER BY relative_path LIMIT ${PAGE + 1}`).all(device, path, after || '');
+    const more = rows.length > PAGE;
+    if (more) rows.pop();
+    const page = protectionPage([...new Set(rows.map(row => row.hash).filter(validHash))], {primary, goals, compact:true});
+    cached = {rows, page, next:more ? rows.at(-1).relativePath : null};
+    if (mapPages.size >= 16) mapPages.delete(mapPages.keys().next().value);
+    mapPages.set(key, cached);
+  }
+  const {rows, page, next} = cached;
+  const detail = {files:0, bytes:0, unchecked:0, cloudVerified:0, noOriginal:0, needsOffsite:0, needsIndependentDrive:0,
+    exceptions:[], cloudUnconfirmed:[], attention:[], locations:[], simulated, next};
   const locations = new Map();
   for (const intent of rows) {
     let state = page.states.get(intent.hash);
@@ -796,15 +811,17 @@ function storageMap(excludedIds, query) {
     detail.files++;
     detail.bytes += intent.size;
     let copies = page.copiesByHash.get(intent.hash) || [];
+    const file = {path:intent.relativePath, hash:intent.hash};
     if (simulated) {
       copies = unknownDisk ? [] : copies.filter(copy => copy.failureDomain && !excludedDomains.has(copy.failureDomain));
       if (state) state = {...state, ...evaluate(state.level, copies, [...(page.references.get(intent.hash) || [])])};
-      if (state && !copies.some(verifiedOriginal)) detail.noOriginal++;
     }
     if (!intent.hash) detail.unchecked++;
-    if (!state?.meets) {
-      detail.needsBackup++;
-      if (state) detail.attention.push({path:intent.relativePath,hash:intent.hash});
+    else {
+      if (!copies.some(verifiedOriginal)) detail.noOriginal++;
+      if (copies.some(copy => copy.id === 'primary' && verifiedOriginal(copy))) detail.cloudVerified++;
+      else if (!simulated && !remote) detail.cloudUnconfirmed.push(file);
+      if (!state?.meets) detail.attention.push(file);
     }
     if (state?.missing.remote || state?.missing.sites) detail.needsOffsite++;
     if (state?.missing.devices && state.status.originals > state.status.qualifyingCopies) detail.needsIndependentDrive++;

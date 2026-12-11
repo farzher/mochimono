@@ -1,4 +1,4 @@
-import { cloudBatchDetail, cloudFolderActivity, folderScanDetail, folderThumbnailProgress, setFolderActivity, setFolderStatus } from './folder-status.js';
+import { ageLabel, cloudBatchDetail, cloudFolderActivity, exactDate, folderScanDetail, folderThumbnailProgress, setBackedUpStatus, setFolderActivity, setFolderStatus, setRelativeTime } from './folder-status.js';
 
 const $ = selector => document.querySelector(selector);
 const $$ = selector => [...document.querySelectorAll(selector)];
@@ -45,48 +45,6 @@ function duration(seconds) {
   const minutes = Math.floor(seconds / 60);
   if (minutes < 60) return `${minutes}m ${seconds % 60}s`;
   return `${Math.floor(minutes / 60)}h ${minutes % 60}m`;
-}
-
-function exactDate(value) {
-  if (!value) return '';
-  const date = new Date(value);
-  return Number.isNaN(date.getTime()) ? '' : date.toLocaleString(undefined, {
-    year:'numeric', month:'short', day:'numeric', hour:'numeric', minute:'2-digit', second:'2-digit'
-  });
-}
-
-function ageLabel(value) {
-  if (!value) return '';
-  const time = new Date(value).getTime();
-  if (!Number.isFinite(time)) return '';
-  const elapsed = Date.now() - time;
-  const seconds = Math.floor(Math.abs(elapsed) / 1000);
-  const minutes = Math.floor(seconds / 60);
-  const hours = Math.floor(minutes / 60);
-  const days = Math.floor(hours / 24);
-  const months = Math.floor(days / 30.44);
-  const amount = seconds < 60 ? `${seconds}s` : minutes < 60 ? `${minutes}m`
-    : hours < 48 ? `${hours}h` : days < 60 ? `${days}d`
-    : months < 24 ? `${months}mo` : `${Math.floor(months / 12)}y`;
-  return elapsed < 0 ? `in ${seconds === 0 ? '<1s' : amount}` : `${amount} ago`;
-}
-
-function setRelativeTime(node, value, fallback = '') {
-  if (!node) return;
-  if (!value || !ageLabel(value)) {
-    delete node.dataset.relativeTime;
-    delete node.dataset.relativePrefix;
-    delete node.dataset.relativeSuffix;
-    node.removeAttribute('datetime');
-    node.removeAttribute('title');
-    if (node.textContent !== fallback) node.textContent = fallback;
-    return;
-  }
-  node.dataset.relativeTime = String(value);
-  node.dateTime = String(value);
-  node.title = exactDate(value);
-  const text = ageLabel(value);
-  if (node.textContent !== text) node.textContent = text;
 }
 
 function refreshRelativeTimes() {
@@ -140,7 +98,6 @@ function folderRow(folder) {
       <button type="button" class="source-path" data-open-source-folder title="${esc(folder.path)}" aria-label="Open ${esc(name)} in file manager">${parent ? `<span class="source-path-parent"><bdi dir="ltr">${esc(parent)}</bdi></span>` : ''}<span class="source-path-name" dir="auto">${esc(parent ? name : folder.path)}</span></button>
       <div class="source-meta"><span class="source-stats" data-folder-stats></span><span class="source-scope">Media</span><button type="button" class="source-ignored" data-edit-ignored aria-haspopup="dialog" title="Edit ignored paths" hidden></button></div>
       <dl class="source-backup-times" data-backup-times hidden>
-        <div><dt>Last backup</dt><dd data-last-backup></dd></div>
         <div><dt>Next backup</dt><dd data-next-backup></dd></div>
       </dl>
     </div>
@@ -327,7 +284,6 @@ function renderFolders(folders) {
     row.dataset.sourceScope = folder.scope === 'media' ? 'media' : 'all';
     row.dataset.protectionLevel = folder.protectionLevel || '';
     row.dataset.backupSchedule = folder.backupSchedule || '';
-    row.dataset.lastSynced = folder.lastSynced || '';
     row.dataset.nextBackupAt = folder.nextBackupAt || '';
     const ignored = row.querySelector('[data-edit-ignored]');
     const count = folder.ignoredPathCount;
@@ -356,7 +312,6 @@ function renderBackupTimes(row, stats) {
   const times = row.querySelector('[data-backup-times]');
   times.hidden = row.dataset.folderProtected === '0';
   if (times.hidden) return;
-  renderBackupTime(times.querySelector('[data-last-backup]'), row.dataset.lastSynced, 'Not yet');
   const daily = row.dataset.backupSchedule === 'daily';
   const paused = stats?.backupBlock === 'Cloud backups paused';
   const running = Boolean(stats?.progress);
@@ -395,8 +350,8 @@ function renderFolderStatuses() {
       detail.hidden = false;
       continue;
     }
-    const status = !stats?.lastSynced ? 'Not yet synced' : stats.files === 0 ? 'No selected files' : 'Cloud synced';
-    setFolderStatus(row, status);
+    if (stats?.lastSynced && stats.files > 0) setBackedUpStatus(row, stats.lastSynced);
+    else setFolderStatus(row, stats?.lastSynced ? 'No selected files' : 'Not yet backed up');
   }
 }
 

@@ -1,7 +1,7 @@
 import { backupRequest, reviewFolders, setFolderGoal, sourcesChanged } from './folder-review.js';
 import { removeNativeFolder } from './protection-guards.js';
 import { openExclusions } from './source-exclusions.js';
-import { setFolderStatus } from './folder-status.js';
+import { setBackedUpStatus, setFolderStatus } from './folder-status.js';
 
 const folders = document.querySelector('#folders');
 const labels = {browse:'Don’t back up',normal:'Back up',important:'Back up off-site',critical:'Back up off-site',disposable:'Keep current storage setting',checking:'Unavailable'};
@@ -84,10 +84,9 @@ function decorate(onlyRow) {
     const detail = row.querySelector('[data-folder-coverage]');
     const issue = {warn:'Folder access needed',bad:enabled ? 'Backup incomplete' : 'Scan incomplete'}[row.dataset.sourceHealth];
     const checked = row.dataset.sourceChecked === '1' && row.dataset.sourceHealth === 'ok';
-    const label = issue || (!enabled ? 'No backup'
-      : checked ? row.dataset.sourceFiles === '0' ? 'No selected files' : 'Cloud synced'
-      : model?.config.background === 'paused' ? 'Backup paused' : 'Not yet synced');
-    setFolderStatus(row, label, issue ? 'warning' : '');
+    if (enabled && checked && row.dataset.sourceFiles !== '0') setBackedUpStatus(row, row.dataset.sourceConfirmed);
+    else setFolderStatus(row, issue || (!enabled ? 'No backup' : checked ? 'No selected files'
+      : model?.config.background === 'paused' ? 'Backup paused' : 'Backup pending'), issue ? 'warning' : '');
     detail.textContent = issue && row.dataset.sourceHealth === 'bad' ? row.dataset.sourceError : row.dataset.previewError || '';
     detail.hidden = !detail.textContent;
   }
@@ -142,7 +141,7 @@ function openSettings(row) {
   size.hidden = !size.textContent;
   const health = row.querySelector('[data-folder-status]');
   const healthLabel = find('[data-source-health]');
-  healthLabel.textContent = health.textContent;
+  healthLabel.replaceChildren(...health.cloneNode(true).childNodes);
   healthLabel.className = health.className;
   const coverage = find('[data-source-coverage]');
   coverage.textContent = row.querySelector('[data-folder-coverage]:not([hidden])')?.textContent || '';

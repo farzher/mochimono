@@ -1,6 +1,6 @@
 import { backupRequest, sourcesChanged } from './folder-review.js';
 import { cloudBatchDetail, cloudFolderActivity } from './folder-status.js';
-import { storageMap, setStorageMapOpen, updateStorageMap } from './storage-map.js';
+import { invalidateStorageMap, storageMap, setStorageMapOpen, updateStorageMap } from './storage-map.js';
 
 const pane = document.querySelector('#storagePane');
 const section = document.createElement('section');
@@ -105,7 +105,7 @@ function render(localState, stats) {
     return !source || source.publishing || summary.sourceRevision == null || summary.sourceRevision !== stat.sourceRevision;
   });
   for (const row of browserRoots) {
-    if (!row.dataset.sourceSynced || row.dataset.sourceHealth !== 'ok') {
+    if (row.dataset.sourceChecked !== '1' || row.dataset.sourceHealth !== 'ok') {
       unchecked.push({path:row.dataset.browserPath, browserId:row.dataset.browserFolder});
     } else if (summary && Number(row.dataset.sourceFiles) > 0) {
       const source = summary.sources?.find(item => item.importId && item.importId === Number(row.dataset.folderImportId));
@@ -118,7 +118,7 @@ function render(localState, stats) {
   }
   update(placeNames, [...places.values()].sort().map(place => `<option value="${esc(place)}"></option>`).join(''));
   const active = localState.job?.status === 'running' ? localState.job : null;
-  const job = active && (active.type === 'backup' || (active.type === 'protection' && showCoverage) ||
+  const job = active && (active.type === 'backup' || (active.type === 'protection' && (showCoverage || !storageMap.hidden)) ||
     (active.type === 'sync' && selected.some(folder => pathKey(folder.path) === pathKey(active.progress?.path)))) ? active : null;
   const working = runningManual || Boolean(job);
   const progress = job?.progress;
@@ -130,24 +130,36 @@ function render(localState, stats) {
   ].filter(Boolean).join(' · ') : '';
   const hasWork = Boolean(working || summary?.files || selected.length || browserRoots.length);
   coverageToggle.hidden = false;
-  audit.hidden = !showCoverage || !hasBackupFolders;
+  audit.hidden = (!showCoverage && storageMap.hidden) || !hasBackupFolders;
   audit.disabled = Boolean(active);
   run.hidden = !hasWork;
   run.disabled = runningManual || Boolean(job) || !hasWork;
   run.textContent = run.disabled && working ? 'Working…' : 'Back up now';
+  const paused = model.config.background === 'paused';
+  const retrying = stats.some(stat => stat.retryAt > Date.now());
+  const folderProblem = unchecked.some(({path, browserId}) => browserId
+    ? browserRoots.some(row => row.dataset.browserFolder === browserId && ['bad','warn'].includes(row.dataset.sourceHealth))
+    : statsByPath.get(pathKey(path))?.lastError || statsByPath.get(pathKey(path))?.available === false);
+  const cloudTitle = !hasBackupFolders ? 'No folders selected for backup'
+    : retrying ? 'Backup retry scheduled'
+    : folderProblem ? 'Folder backup needs attention'
+    : paused ? 'Automatic backup paused'
+    : unchecked.length || stats.some(stat => stat.protected && stat.pending) ? 'Cloud backup pending'
+    : 'Cloud backup confirmed';
+  const cloudTone = !hasBackupFolders ? '' : cloudTitle === 'Cloud backup confirmed' ? 'good' : 'needs';
+  const strip = (title, tone) => `<div class="backup-status-strip ${tone}"><strong>${esc(title)}</strong>${coverageDetail ? `<p>${esc(coverageDetail)}</p>` : ''}</div>`;
   if (!showCoverage) {
-    section.hidden = false;
+    section.hidden = health.hidden = false;
     counts.hidden = toggle.hidden = true;
     setDetailsOpen(false);
-    health.hidden = !working;
-    update(health, working ? `<div class="backup-status-strip working"><strong>${esc(workingTitle)}</strong></div>` : '');
+    update(health, strip(working ? workingTitle : cloudTitle, working ? 'working' : cloudTone));
     window.dispatchEvent(new CustomEvent('mochimono:backup-state', {detail:model}));
     return;
   }
   if (!summary) {
-    const title = working ? workingTitle : coverage?.summaryPending ? 'Loading protection details…' : '';
-    health.hidden = !title;
-    update(health,title ? `<div class="backup-status-strip working"><strong>${esc(title)}</strong>${coverageDetail ? `<p>${esc(coverageDetail)}</p>` : ''}</div>` : '');
+    const loading = coverage?.summaryPending;
+    health.hidden = false;
+    update(health, strip(working ? workingTitle : loading ? 'Loading protection details…' : cloudTitle, working || loading ? 'working' : cloudTone));
     const details = [coverage?.summaryError && failureDetails('Protection summary unavailable',coverage.summaryError),
       model.coverageError && failureDetails('Protection check did not finish',model.coverageError)].filter(Boolean);
     counts.hidden = true;
@@ -167,7 +179,6 @@ function render(localState, stats) {
   const backedUp = met - oneCopyMet;
   const backupTotal = total - oneCopy;
   const keys = protectionLocations.filter(location => location.encrypted && location.recoveryReady !== true);
-  const paused = model.config.background === 'paused';
   const needsAttention = remaining || keys.length || summary.unlinkedFiles || summary.remoteOnlyNeedsProtection;
   const title = working ? workingTitle
     : stats.some(stat => stat.retryAt > Date.now()) ? 'Backup retry scheduled'
@@ -175,8 +186,8 @@ function render(localState, stats) {
     : coveragePending || model.coverageError ? 'Protection check needed'
     : needsAttention ? 'Backup needs attention'
     : paused && hasWork ? 'Automatic backup paused'
-    : !total ? ''
-    : oneCopy ? 'Backup goals met' : 'Backups up to date';
+    : !total ? cloudTitle
+    : oneCopy ? 'Backup goals met' : 'Protection goals met';
   const tone = working ? 'working' : unchecked.length || coveragePending || model.coverageError ? 'needs'
     : needsAttention || paused || oneCopy ? 'needs' : total ? 'good' : '';
   health.hidden = !title;
@@ -184,9 +195,9 @@ function render(localState, stats) {
   counts.hidden = !total || Boolean(unchecked.length) || coveragePending;
   update(counts, [
     backupTotal
-      ? (backedUp ? fileCount(backedUp, 'backed up', 'managed', { total:backupTotal }) : '')
+      ? fileCount(backedUp, 'meet protection goals', 'managed', { total:backupTotal })
       : fileCount(oneCopyMet, 'one-copy goals met', 'managed', { total:oneCopy }),
-    fileCount(remaining, remaining === 1 ? 'file needs backup' : 'files need backup', 'needs-backup', { warning:true }),
+    fileCount(remaining, remaining === 1 ? 'file below goal' : 'files below goal', 'needs-backup', { warning:true }),
     backupTotal ? fileCount(oneCopyMet, 'one-copy goal met') : ''
   ].join(''));
 
@@ -278,11 +289,14 @@ function setMapOpen(open, source) {
   mapToggle.setAttribute('aria-expanded', String(open));
   setStorageMapOpen(open, source);
 }
-mapToggle.onclick = () => setMapOpen(storageMap.hidden);
+mapToggle.onclick = () => { setMapOpen(storageMap.hidden); renderLatest(); };
 
 pane.addEventListener('click', event => {
   const link = event.target.closest('[data-open-folder-map]');
-  if (link) setMapOpen(true, link.closest('.folder-item').dataset);
+  if (link) {
+    setMapOpen(true, link.closest('.folder-item').dataset);
+    renderLatest();
+  }
 });
 
 section.addEventListener('click', event => {
@@ -322,7 +336,10 @@ window.addEventListener('mochimono:activity-model', ({ detail }) => {
     if (finished) {
       auditId = null;
       void refresh().then(() => {
-        if (finished.status === 'done') void loadCoverage();
+        if (finished.status === 'done') {
+          invalidateStorageMap();
+          void loadCoverage();
+        }
         else if (showCoverage && model?.coverageError) setDetailsOpen(true);
       });
     }

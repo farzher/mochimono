@@ -27,6 +27,7 @@ const PORT = Number(process.env.MOCHIMONO_AGENT_PORT || 8646);
 const desiredHost = () => HOST_OVERRIDE || (settings.lanAccess ? '0.0.0.0' : '127.0.0.1');
 let activeHost = desiredHost();
 let deviceIdentityReconciled = false;
+let connectionRevision = 0;
 let providerThumbsPromise = null;
 let browseFoldersPromise = null;
 let clientImportPromise = null;
@@ -336,7 +337,7 @@ async function handleLocalApi(req, res, url) {
   if (req.method === 'GET' && url.pathname === '/api/state') {
     const usage = url.searchParams.get('usage') === '1';
     if (usage || url.searchParams.get('health') === '1') {
-      const connection = { server:settings.server, hasToken:Boolean(settings.token), device:settings.device };
+      const connection = { server:settings.server, hasToken:Boolean(settings.token), device:settings.device, connectionRevision };
       json(res, 200, { settings:connection, server:await serverState({stats:usage}) });
       return true;
     }
@@ -394,6 +395,7 @@ async function handleLocalApi(req, res, url) {
     const deviceChanged = settings.device !== previousDevice;
     const lanChanged = !HOST_OVERRIDE && settings.lanAccess !== previousLanAccess;
     if (connectionChanged || deviceChanged) {
+      connectionRevision++;
       deviceIdentityReconciled = false;
       await reconcileDeviceIdentity();
     }
@@ -412,6 +414,7 @@ async function handleLocalApi(req, res, url) {
   if (req.method === 'POST' && url.pathname === '/api/auth/revoke-self') {
     if (settings.token) await api('/api/auth/revoke-self', { method:'POST', signal:AbortSignal.timeout(3000) }).catch(() => {});
     settings.token = '';
+    connectionRevision++;
     deviceIdentityReconciled = false;
     await persistSettings();
     invalidateClientProviders();

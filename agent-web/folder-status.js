@@ -1,3 +1,35 @@
+export function exactDate(value) {
+  if (!value) return '';
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? '' : date.toLocaleString(undefined, {
+    year:'numeric', month:'short', day:'numeric', hour:'numeric', minute:'2-digit', second:'2-digit'
+  });
+}
+
+export function ageLabel(value) {
+  if (!value) return '';
+  const time = new Date(value).getTime();
+  if (!Number.isFinite(time)) return '';
+  const elapsed = Date.now() - time;
+  const seconds = Math.floor(Math.abs(elapsed) / 1000);
+  const minutes = Math.floor(seconds / 60);
+  const hours = Math.floor(minutes / 60);
+  const days = Math.floor(hours / 24);
+  const months = Math.floor(days / 30.44);
+  const amount = seconds < 60 ? `${seconds}s` : minutes < 60 ? `${minutes}m`
+    : hours < 48 ? `${hours}h` : days < 60 ? `${days}d`
+    : months < 24 ? `${months}mo` : `${Math.floor(months / 12)}y`;
+  return elapsed < 0 ? `in ${seconds === 0 ? '<1s' : amount}` : `${amount} ago`;
+}
+
+export function setRelativeTime(node, value) {
+  node.dataset.relativeTime = value;
+  node.dateTime = value;
+  node.title = exactDate(value);
+  const text = ageLabel(value);
+  if (node.textContent !== text) node.textContent = text;
+}
+
 export function browserFolderProgress({ state, phase, scanned, transferred, total }) {
   if (state === 'queued') return { label:'Queued', detail:'' };
   if (phase === 'checking-backup') return { label:'Checking backup', detail:'' };
@@ -127,5 +159,18 @@ export function setFolderStatus(row, label, tone = '', openMap = false) {
     status = next;
   }
   status.className = tone ? `item-state ${tone}` : 'item-state';
-  if (status.textContent !== label) status.textContent = label;
+  if (label != null && status.textContent !== label) status.textContent = label;
+  return status;
+}
+
+export function setBackedUpStatus(row, confirmedAt) {
+  const status = setFolderStatus(row, null, 'good', true);
+  let time = status.querySelector('time');
+  if (!time) {
+    time = document.createElement('time');
+    const label = document.createElement('span');
+    label.append('Backed up ', time);
+    status.replaceChildren(label);
+  }
+  setRelativeTime(time, confirmedAt);
 }

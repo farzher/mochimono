@@ -510,7 +510,7 @@ async function syncSource(id, { userGesture = false, forceUpload = false } = {})
     if (changed) await replaceManifest(source.id, next);
     let previewFiles = [];
     const cloudDirty = source.cloud && (changed || source.cloudDirty);
-    const cloudDue = Date.now() - (Date.parse(source.lastCloudChecked) || 0) >= CLOUD_RECHECK_MS;
+    const cloudDue = forceUpload || Date.now() - (Date.parse(source.lastCloudChecked) || 0) >= CLOUD_RECHECK_MS;
     const checkCloud = upload && (cloudDirty || cloudDue || !source.importId || source.lastError);
 
     if (checkCloud) {
