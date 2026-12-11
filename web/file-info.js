@@ -161,7 +161,9 @@ function renderCopies(data, local) {
   }
   const browserPaths = (window.mochimonoBrowserFolders?.sourcesForHash(data.object?.hash || currentHash()) || []).map(fullPath);
   if (browserPaths.length) cards.push(copyCard({ title:'Browser folders', icon:'browser', paths:[...new Set(browserPaths)], filePaths:true }));
-  if (data.serverStored !== false) cards.push(copyCard({ title:'Mochimono server', icon:'mochi' }));
+  if (data.serverStored === true || data.cloudConfirmedAt) cards.push(copyCard({ title:'Mochimono server', icon:'mochi',
+    status:data.serverStored === true ? '' : 'Last confirmed',
+    meta:data.serverStored === true ? '' : formatDate(data.cloudConfirmedAt) }));
   for (const backup of data.backups || []) cards.push(copyCard({ title:backup.name || 'Local backup',
     status:backup.verifiedAt ? 'Verified' : '', tone:'good', verifiedAt:backup.verifiedAt }));
   return cards.length ? `<div class="viewer-copy-grid">${cards.join('')}</div>` : '<p class="viewer-info-empty">No known copies.</p>';
@@ -198,12 +200,15 @@ function renderPanel(data, local, pending = false) {
   const sources = data.sources || [];
   const hash = object.hash || currentHash();
   const file = window.mochimonoLibrary?.file(hash);
-  const hasManagedCopies = data.serverStored === true || data.backups?.length > 0;
+  const serverStored = data.serverStored ?? file?.serverStored;
+  const cloudConfirmedAt = serverStored == null ? file?.cloudConfirmedAt : null;
+  const hasManagedCopies = serverStored === true || Boolean(cloudConfirmedAt) || data.backups?.length > 0;
   const localSources = localCopies(local);
   const backupIntent = localSources.length
     ? localSources.some(({ location }) => location.protected === true)
     : file?.backupIntent === true;
-  const waitingForBackup = !hasManagedCopies && backupIntent && ['pending', 'preparing'].includes(file?.protectionState);
+  const backupNote = !pending && !hasManagedCopies && backupIntent
+    ? serverStored === false ? 'Waiting for backup' : 'Backup status unavailable' : '';
   const filename = [object.filename, sources[0]?.filename, file?.filename, viewerFilename()].find(name => name?.trim() && name !== hash) || 'File details';
   const mime = object.mime || file?.mime;
   const size = object.size ?? file?.size;
@@ -215,10 +220,10 @@ function renderPanel(data, local, pending = false) {
   panel.innerHTML = `${panelHeader(filename, metadata, preview)}
     ${!pending && hasManagedCopies ? `<section class="viewer-info-section" data-copy-section>
       <div class="viewer-section-head"><h3>Copies</h3><span class="viewer-copy-check" data-copy-check>Checking…</span></div>
-      ${renderCopies(data, local)}
+      ${renderCopies({ ...data, serverStored, cloudConfirmedAt }, local)}
     </section>` : ''}
     <section class="viewer-info-section">
-      <div class="viewer-section-head"><h3>Sources</h3>${waitingForBackup ? '<span class="viewer-copy-check">Waiting for backup</span>' : ''}</div>
+      <div class="viewer-section-head"><h3>Sources</h3>${backupNote ? `<span class="viewer-copy-check">${backupNote}</span>` : ''}</div>
       <div data-info-sources>${renderSources()}</div>
     </section>
     <div data-info-groups data-editable="${editableGroups}">${renderGroups(viewerGroups(hash), editableGroups)}</div>
@@ -261,7 +266,7 @@ function lookupSummary(hash, signal) {
     locations
   ]).then(([data, local]) => ({
     data: data || {
-      sources: [], backups: [], serverStored: false
+      sources: [], backups: []
     },
     local
   }));
@@ -464,7 +469,9 @@ window.addEventListener('mochimono:viewer-groups', ({ detail }) => {
 
 window.mochimonoFileInfo = { copyDetails:hash => summaryFor(hash), foldersFor };
 
-window.addEventListener('mochimono:locations-updated', () => {
-  summaryCache.clear();
-  if (!viewer?.hidden && currentHash()) refresh();
-});
+for (const event of ['mochimono:locations-updated', 'mochimono:catalog-updated']) {
+  window.addEventListener(event, () => {
+    summaryCache.clear();
+    if (!viewer?.hidden && currentHash()) refresh();
+  });
+}

@@ -247,6 +247,7 @@ function backupBadge(item) {
   if(!state)return '';
   const value={
     protected:['','Backed up'],
+    'cloud-stored':['','Cloud copy confirmed · protection status unavailable'],
     'one-copy':['1','One copy · no redundancy'],
     'not-backed-up':['—','Not backed up'],
     'needs-backup':['','Needs backup'],

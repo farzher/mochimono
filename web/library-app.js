@@ -457,7 +457,7 @@ function backupBadgeState(file) {
   if(lifecycle==='remote-only')return file.protected===false?'needs-backup':file.protectionLevel==='disposable'?'one-copy':'remote-only';
   if(state==='protected'||file.protected===true)return file.protectionLevel==='disposable'?'one-copy':'protected';
   if(state==='needs-backup')return 'needs-backup';
-  // Local index rows indicate backup intent, not transfer progress or confirmed coverage.
+  if (file.serverStored === true || (file.serverStored !== false && file.cloudConfirmedAt)) return 'cloud-stored';
   return !file.backupIntent && file.serverStored===false && !file.backupCount ? 'not-backed-up' : '';
 }
 
@@ -466,6 +466,7 @@ function backupBadgeMarkup(file, viewer = false) {
   if(!state)return '';
   const value={
     protected:['','Backed up'],
+    'cloud-stored':['','Cloud copy confirmed · protection status unavailable'],
     'one-copy':['1','One copy · no redundancy'],
     'not-backed-up':['—','Not backed up'],
     'needs-backup':['','Needs backup'],
@@ -1858,7 +1859,7 @@ window.mochimonoLibrary = {
           incoming.protected = current.protected;
         }
         const previous = current.hash === hash ? current : { ...current, cloudBacked:false, serverStored:undefined,
-          backupCount:0, lifecycle:undefined, protectionState:undefined, protectionLevel:undefined, protected:undefined };
+          cloudConfirmedAt:null, backupCount:0, lifecycle:undefined, protectionState:undefined, protectionLevel:undefined, protected:undefined };
         const localRoots = [...new Set([...(current.localRoots || []), ...(incoming.localRoots || []), current.rootPath, incoming.rootPath].filter(Boolean))];
         const mergedImports = [...new Set([...(current.importIds || []), ...(incoming.importIds || [])])];
         catalog[index] = normalizeFile({ ...previous, ...incoming, localRoots, importIds:mergedImports,
@@ -2030,7 +2031,7 @@ if (!CLIENT) {
 $('#search').addEventListener('input', () => {
   if (!CLIENT && browseTask && hostedQuery() !== browseParams) browseController.abort();
   clearTimeout(searchTimer);
-  searchTimer = setTimeout(() => applyFilters(true), 55);
+  searchTimer = setTimeout(() => applyFilters(true), CLIENT ? 55 : 200);
 });
 $('#source').addEventListener('change', event => {
   importId = event.target.value;

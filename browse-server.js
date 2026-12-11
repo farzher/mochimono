@@ -15,8 +15,8 @@ import { fileCollections } from './collections-server.js';
 import { fileTags } from './tags-server.js';
 import { fileRendition } from './rendition-remote-server.js';
 import { sourceTimeline } from './web/local-date.js';
-import { buildSearchText, fileKind, isVisualMedia, queryTerms } from './web/search-query.js';
-import { packOutline } from './web/hosted-outline.js';
+import { buildSearchText, fileKind, isVisualMedia, normalizeText, queryTerms } from './web/search-query.js';
+import { compareText, packOutline, sqliteLower } from './web/hosted-outline.js';
 
 const OUTLINE_SLICE = 192;
 const OUTLINE_BATCH = 768;
@@ -39,8 +39,80 @@ const date = row => sourceTimeline({ ...row, createdAt:null });
 
 const sources = db.prepare('SELECT MIN(id) AS id, source_name AS sourceName FROM imports GROUP BY source_name ORDER BY source_name COLLATE NOCASE, source_name');
 const origin = db.prepare('SELECT source_name AS name FROM imports WHERE id=?');
+const importsForSource = db.prepare('SELECT id FROM imports WHERE source_name=? ORDER BY id');
+const sourcePaths = db.prepare(`SELECT object_hash AS hash, original_path AS path FROM sources
+  WHERE import_id=? AND original_path>? AND original_path<? ORDER BY original_path LIMIT ?`);
+
+const allSourcePaths = db.prepare(`SELECT object_hash AS hash, original_path AS path FROM sources
+  WHERE import_id=? AND original_path>? ORDER BY original_path LIMIT ?`);
 const visible = `${catalogVisible()} AND (state='active' OR EXISTS(SELECT 1 FROM sources WHERE object_hash=objects.hash))`;
 const visibleFile = db.prepare(`SELECT 1 FROM objects WHERE hash=? AND ${visible}`);
+const visiblePaths = db.prepare(`SELECT o.hash FROM json_each(?) j CROSS JOIN objects o ON o.hash=j.value
+  WHERE ${catalogVisible('o')}`);
+const remainingFolderPaths = db.prepare(`SELECT object_hash AS hash, original_path AS path FROM sources
+  WHERE import_id=? AND original_path>=? AND original_path<? ORDER BY original_path LIMIT ?`);
+const remainingSourcePaths = db.prepare(`SELECT object_hash AS hash, original_path AS path FROM sources
+  WHERE import_id=? AND original_path>=? ORDER BY original_path LIMIT ?`);
+
+async function* pathPages(res, source, relative, cursor) {
+  const prefix = relative ? `${relative}/` : '';
+  const range = relative ? [`${relative}0`] : [];
+  const seek = relative ? remainingFolderPaths : remainingSourcePaths;
+  const next = relative ? sourcePaths : allSourcePaths;
+  for (const { id } of importsForSource.all(source)) {
+    if (id < (cursor?.importId ?? 0)) continue;
+    let inclusive = id !== cursor?.importId;
+    let after = inclusive ? prefix : cursor.path;
+    while (!res.destroyed) {
+      const keys = (inclusive ? seek : next).all(id, after, ...range, OUTLINE_SLICE);
+      if (!keys.length) break;
+      yield { keys, cursor:{ ...keys.at(-1), importId:id } };
+      if (keys.length < OUTLINE_SLICE) break;
+      after = keys.at(-1).path;
+      inclusive = false;
+    }
+    if (res.destroyed) return;
+    await yieldToRequests();
+  }
+}
+
+async function browseFolders(res, source, path) {
+  const prefix = path ? `${path}/` : '';
+  const range = path ? [`${path}0`] : [];
+  const seek = path ? remainingFolderPaths : remainingSourcePaths;
+  const next = path ? sourcePaths : allSourcePaths;
+  const names = new Set();
+  const child = relative => {
+    const end = relative.indexOf('/', prefix.length);
+    return end > prefix.length ? relative.slice(prefix.length, end) : '';
+  };
+  for (const { id } of importsForSource.all(source)) {
+    let after = prefix, inclusive = true;
+    while (!res.destroyed) {
+      const keys = (inclusive ? seek : next).all(id, after, ...range, OUTLINE_SLICE);
+      if (!keys.length) break;
+      const candidates = keys.flatMap(({ hash, path }) => {
+        const name = child(path);
+        return name && !names.has(name) ? [{ hash, name }] : [];
+      });
+      if (candidates.length) {
+        const visible = new Set(visiblePaths.all(JSON.stringify(candidates.map(row => row.hash))).map(row => row.hash));
+        for (const { hash, name } of candidates) if (visible.has(hash)) names.add(name);
+      }
+      if (keys.length < OUTLINE_SLICE) break;
+      const last = keys.at(-1).path;
+      const name = child(last);
+      // Once a child is known to be visible, skip the rest of its subtree.
+      inclusive = names.has(name);
+      after = inclusive ? `${prefix}${name}0` : last;
+      await yieldToRequests();
+    }
+    if (res.destroyed) return;
+    await yieldToRequests();
+  }
+  if (!res.destroyed) json(res, 200, { folders:[...names].sort((a, b) =>
+    compareText(sqliteLower(a), sqliteLower(b)) || compareText(a, b)).map(name => ({ name })) });
+}
 const metadataJoin = 'LEFT JOIN media_metadata mm ON mm.object_hash=o.hash';
 const replicas = '(SELECT COUNT(*) FROM replicas WHERE object_hash=o.hash)';
 const sensitiveField = "EXISTS(SELECT 1 FROM tag_members tm JOIN tags t ON t.id=tm.tag_id WHERE tm.object_hash=o.hash AND t.name='sensitive')";
@@ -121,10 +193,28 @@ function hostedJournal() {
   };
 }
 
+const searchFields = db.prepare(`SELECT j.value AS hash,
+  (SELECT json_array(group_concat(DISTINCT s.filename || ' ' || s.original_path || ' ' || COALESCE(r.root_path,'')),
+    json_group_array(DISTINCT i.source_name))
+    FROM sources s JOIN imports i ON i.id=s.import_id LEFT JOIN import_roots r ON r.import_id=s.import_id
+    WHERE s.object_hash=j.value) AS source
+  FROM json_each(?) j`);
+const sourceKey = name => `n:${encodeURIComponent(name)}`;
+
+function addSearchText(files) {
+  if (!files.length) return files;
+  const fields = new Map(searchFields.all(JSON.stringify(files.map(file => file.hash))).map(row => [row.hash, JSON.parse(row.source)]));
+  return files.map(file => {
+    const [searchText, names] = fields.get(file.hash);
+    return { ...file, searchText:` ${buildSearchText({ ...file, searchText })} ${names.map(name =>
+      `${normalizeText(name)} __sourceid__${sourceKey(name)}`).join(' ')} ` };
+  });
+}
+
 let timeline;
 function hostedTimeline() {
   return timeline ||= openHostedTimeline(hostedJournal(), hashes => hashes.length ?
-    cardRows(hashes, true).filter(file => !recycleBin.test(`${file.rootPath || ''}/${file.originalPath}`)) : []);
+    addSearchText(cardRows(hashes, true).filter(file => !recycleBin.test(`${file.rootPath || ''}/${file.originalPath}`))) : []);
 }
 
 export function warmHostedTimeline() {
@@ -189,19 +279,21 @@ async function streamOutline(req, res, batches, started, ordered = false) {
   else await pipeline(stream, res);
 }
 
-async function browseIndexed(req, res, params, started) {
-  const indexed = hostedTimeline().read(params);
+async function browseIndexed(req, res, params, terms, started) {
+  const indexed = hostedTimeline().read(params, terms);
   if (!indexed) return false;
   try {
     await streamOutline(req, res, async function* () {
-      let batch = [];
+      let batch = [], scanned = 0, sentAt = Date.now();
       for (const { row } of indexed.rows()) {
         if (res.destroyed) return;
-        batch.push(row);
-        if (batch.length < OUTLINE_BATCH) continue;
-        yield `{"rows":[${batch.join(',')}]}\n`;
-        batch = [];
-        await yieldToRequests();
+        if (row !== null) batch.push(row);
+        if (batch.length >= OUTLINE_BATCH || (scanned % OUTLINE_SLICE === 0 && Date.now() - sentAt >= 1000)) {
+          yield `{"rows":[${batch.join(',')}]}\n`;
+          batch = [];
+          sentAt = Date.now();
+        }
+        if (++scanned % OUTLINE_SLICE === 0) await yieldToRequests();
       }
       if (!res.destroyed) yield `{"rows":[${batch.join(',')}],"done":true}\n`;
     }, started, params.get('sort') === 'date-desc');
@@ -211,12 +303,14 @@ async function browseIndexed(req, res, params, started) {
 
 async function browse(req, res, params) {
   const started = Date.now();
-  if (hostedEnabled && !params.has('cursor') && await browseIndexed(req, res, params, started)) return;
   const type = params.get('type');
   const protection = params.get('protection');
   const where = params.get('where');
   const query = (params.get('q') || '').trim();
   if (query.length > 1000) throw invalid('Search is too long');
+  const terms = queryTerms(query, /source:/i.test(query) ? sources.all().map(row => ({ value:sourceKey(row.sourceName), textContent:row.sourceName })) : [])
+    .map(term => term.startsWith('__sourceid__') ? ` ${term} ` : term);
+  if (hostedEnabled && !params.has('cursor') && await browseIndexed(req, res, params, terms, started)) return;
   const scope = [], args = [];
   let seed;
   for (const [name, table, column] of [['collection','collection_members','collection_id'], ['tag','tag_members','tag_id']]) {
@@ -241,13 +335,7 @@ async function browse(req, res, params) {
       WHERE s.object_hash=o.hash AND i.source_name=? ${relative ? 'AND s.original_path>=? AND s.original_path<?' : ''})`);
     const range = relative ? [`${relative}/`, `${relative}0`] : [];
     args.push(source, ...range);
-    if (relative || !seed) seed = {
-      byPath:true, args:[source, ...range],
-      sql:`SELECT object_hash AS hash, import_id AS importId, original_path AS path FROM sources
-        WHERE import_id IN (SELECT id FROM imports WHERE source_name=?)
-        ${relative ? 'AND original_path>=? AND original_path<?' : ''} AND (import_id,original_path)>(?,?)
-        ORDER BY import_id,original_path LIMIT ?`
-    };
+    if (relative || !seed) seed = { source, relative };
   }
   if (params.get('sensitive') !== 'show') scope.push("NOT EXISTS(SELECT 1 FROM tag_members tm JOIN tags t ON t.id=tm.tag_id WHERE tm.object_hash=o.hash AND t.name='sensitive')");
   // Known non-media MIME families cannot match. Application files still need their filename checked.
@@ -265,11 +353,11 @@ async function browse(req, res, params) {
     catch { throw invalid('Invalid browse cursor'); }
     if (!validHash(startCursor?.hash) || (orderKey === 'size' && !Number.isSafeInteger(startCursor.key)) ||
         (orderKey === 'created_at' && (typeof startCursor.key !== 'string' || startCursor.key.length > 64)) ||
-        (seed?.byPath && (!Number.isSafeInteger(startCursor.importId) || typeof startCursor.path !== 'string'))) {
+        (seed?.source && (!Number.isSafeInteger(startCursor.importId) || typeof startCursor.path !== 'string'))) {
       throw invalid('Invalid browse cursor');
     }
   }
-  const scoped = seed && db.prepare(seed.sql);
+  const scoped = seed?.sql && db.prepare(seed.sql);
   const orderIndex = orderKey === 'size' ? 'objects_browse_size' : 'objects_browse_recent';
   const ordered = `SELECT hash, ${orderKey} AS key FROM objects INDEXED BY ${orderIndex} WHERE ${visible}`;
   const first = orderKey && db.prepare(`${ordered} ORDER BY ${orderKey} DESC, hash LIMIT ?`);
@@ -290,15 +378,6 @@ async function browse(req, res, params) {
     FROM json_each(?) j CROSS JOIN objects o ON o.hash=j.value ${outlineJoins} WHERE ${outlineScope}`) : null;
   const hashOutline = !orderKey && !seed && db.prepare(`SELECT ${outlineFields} FROM objects o ${outlineJoins}
     WHERE o.hash>? AND o.hash<=? AND ${outlineScope} ORDER BY o.hash`);
-  const names = query ? sources.all() : [];
-  const terms = queryTerms(query, names.map(row => ({ value:row.id, textContent:row.sourceName })));
-  const sourceNames = new Map(names.map(row => [row.id, row.sourceName]));
-  const searchFields = terms.length ? db.prepare(`SELECT j.value AS hash,
-    (SELECT group_concat(DISTINCT s.filename || ' ' || s.original_path || ' ' || COALESCE(r.root_path,''))
-      FROM sources s LEFT JOIN import_roots r ON r.import_id=s.import_id WHERE s.object_hash=j.value) AS searchText,
-    (SELECT group_concat(DISTINCT (SELECT MIN(id) FROM imports WHERE source_name=i.source_name))
-      FROM sources s JOIN imports i ON i.id=s.import_id WHERE s.object_hash=j.value) AS importIds
-    FROM json_each(?) j`) : null;
   function outlineRows(rows) {
     const matches = [];
     for (const { source, ...row } of rows) {
@@ -308,12 +387,7 @@ async function browse(req, res, params) {
       file.fileDate = date({ ...file, rootPath, mtime }).fileDate;
       matches.push(file);
     }
-    const search = searchFields && matches.length ? new Map(searchFields.all(JSON.stringify(matches.map(file => file.hash))).map(row => [row.hash,row])) : null;
-    const filtered = search ? matches.filter(file => {
-      const { searchText, importIds } = search.get(file.hash);
-      const text = ` ${buildSearchText({ ...file, searchText, importIds:String(importIds || '').split(',').filter(Boolean) }, sourceNames)} `;
-      return terms.every(term => text.includes(term.startsWith('__sourceid__') ? ` ${term} ` : term));
-    }) : matches;
+    const filtered = terms.length ? addSearchText(matches).filter(file => terms.every(term => file.searchText.includes(term))) : matches;
     const states = protection ? new Map(protectionCatalogStates(filtered.map(file => file.hash)).map(state => [state.hash, state])) : null;
     const packed = [];
     for (const file of filtered) {
@@ -325,17 +399,20 @@ async function browse(req, res, params) {
 
   async function* batches() {
     let cursor = startCursor, batch = [], sentAt = Date.now();
+    const paths = seed?.source && pathPages(res, seed.source, seed.relative, cursor);
     while (!res.destroyed) {
       const after = cursor?.hash || '';
       const limit = OUTLINE_SLICE;
-      const keys = scoped ? scoped.all(...seed.args, ...(seed.byPath ? [cursor?.importId ?? 0, cursor?.path ?? ''] : [after]), limit)
+      const page = paths && (await paths.next()).value;
+      if (paths && !page) break;
+      const keys = page ? page.keys : scoped ? scoped.all(...seed.args, after, limit)
         : orderKey ? (cursor ? tied.all(cursor.key, after, limit) : first.all(limit)) : candidates.all(after, limit);
       if (orderKey && cursor && keys.length < limit) keys.push(...older.all(cursor.key, limit - keys.length));
       if (!keys.length) break;
-      cursor = keys.at(-1);
+      cursor = page?.cursor ?? keys.at(-1);
       const rows = outline ? outline.all(JSON.stringify([...new Set(keys.map(row => row.hash))]), ...args) : hashOutline.all(after, cursor.hash, ...args);
       batch.push(...outlineRows(rows));
-      if (keys.length < limit) break;
+      if (!paths && keys.length < limit) break;
       // Report scan progress even when a selective filter matches nothing.
       if (batch.length >= OUTLINE_BATCH || Date.now() - sentAt >= 1000) {
         yield JSON.stringify({rows:batch, cursor}) + '\n';
@@ -358,16 +435,7 @@ export async function handleBrowse(req, res, url) {
   else if (pathname === '/api/browse/mirror' && hostedEnabled) await mirror(req, res, searchParams);
   else if (pathname === '/api/browse/sources') json(res, 200, { imports:sources.all() });
   else if (pathname === '/api/browse/folders') {
-    const folder = searchParams.get('folder') || '';
-    const path = searchParams.get('path') || '';
-    const prefix = path ? `${path}/` : '';
-    const folders = db.prepare(`WITH paths AS (
-      SELECT substr(s.original_path, length(?) + 1) AS rest
-      FROM sources s JOIN objects o ON o.hash=s.object_hash AND ${catalogVisible('o')}
-      WHERE s.import_id IN (SELECT id FROM imports WHERE source_name=?) ${path ? 'AND s.original_path>=? AND s.original_path<?' : ''}
-    ) SELECT DISTINCT substr(rest,1,instr(rest,'/')-1) AS name FROM paths WHERE instr(rest,'/')>1
-    ORDER BY name COLLATE NOCASE, name`).all(prefix, folder, ...(path ? [prefix, `${path}0`] : []));
-    json(res, 200, { folders });
+    await browseFolders(res, searchParams.get('folder') || '', searchParams.get('path') || '');
   } else if (pathname.startsWith('/api/browse/file/')) {
     const hash = pathname.slice('/api/browse/file/'.length);
     if (searchParams.has('viewer')) {

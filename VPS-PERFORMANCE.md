@@ -2,6 +2,12 @@
 
 The local-only Windows Agent was responsive. Hosted browsing and Cloud backups on a one-vCPU VPS behind Caddy were not. The library had about 93,600 file intents and 23.6 GB of data. Mochimono, Nextcloud, and swap shared the same virtual disk (`/dev/sda`); the Mochimono data directory was on the ext4 root partition (`/dev/sda4`).
 
+## Hosted search and folder browsing — VPS redeploy
+
+- Cold text and storage-location filters can scan the packed browse index without joining the main catalog for each card. Searches yield during sparse matches and send progress even if no files match. Hosted search also waits briefly for typing to settle before starting a request.
+- Folder filters seek bounded path ranges one import at a time. Folder listings skip subtrees once a visible child is found, instead of doing one synchronous join and `DISTINCT` over every descendant.
+- The new `browse-index.sqlite` is built in the background from the catalog. The direct catalog path still serves requests while it builds and when the index cannot serve the filter. No new VPS timings collected.
+
 ## Stable hosted opening — VPS redeploy and Agent update
 
 - A hosted browse paints only after it has a complete outline. The timeline and grid are built together; no recent sample or month window is replaced as catalog metadata arrives. Existing browser snapshots still open after session confirmation. Thumbnails load separately as needed.
