@@ -1,4 +1,3 @@
-import { createReadStream } from 'node:fs';
 import { readFile, stat } from 'node:fs/promises';
 import { dirname, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -18,6 +17,7 @@ import { localDuplicateStats } from './lib/local-duplicate-stats.js';
 import { subscribeLocalCatalogStream } from './lib/local-catalog-events.js';
 import { localCandidate, localCandidates, localCatalog, localCatalogState, localLocations, localLocationSnapshot } from './lib/local-locations.js';
 import { providerThumbnail, providerThumbnailFailure, queueProviderThumbnail } from './lib/provider-thumbs.js';
+import { previewState } from './lib/preview-state.js';
 import { queueRemoteThumbnail, thumbnailFailure } from './lib/thumbnail-agent.js';
 
 const ROOT = fileURLToPath(new URL('.', import.meta.url));
@@ -52,10 +52,9 @@ async function serveLibrary(res, pathname) {
   const path = resolve(WEB_DIR, relative);
   if (path !== WEB_DIR && !path.startsWith(`${WEB_DIR}${sep}`)) return false;
   try {
-    const info = await stat(path);
-    if (!info.isFile()) return false;
-    res.writeHead(200, { 'content-type': staticType(path), 'content-length': info.size, 'cache-control': 'no-cache' });
-    createReadStream(path).pipe(res);
+    const data = await readFile(path);
+    res.writeHead(200, { 'content-type': staticType(path), 'content-length': data.length, 'cache-control': 'no-cache' });
+    res.end(data);
     return true;
   } catch { return false; }
 }
@@ -144,8 +143,12 @@ async function checkThumbnails(req, res) {
   const hashes = [...new Set(body.hashes.map(String).filter(hash => /^[a-f0-9]{64}$/.test(hash)))];
   const ready = new Map();
   const failures = new Map();
-  const providerEntries = await Promise.all(hashes.map(async hash => [hash, await providerThumbnail(hash)]));
-  for (const [hash, thumb] of providerEntries) if (thumb) ready.set(hash, thumb);
+  const providerEntries = await Promise.all(hashes.map(async hash => {
+    // The byte request validates the file. Status checks can use indexed dimensions.
+    const thumb = previewState.readyFor(hash) || await providerThumbnail(hash);
+    return thumb && { ...thumb, local:true };
+  }));
+  for (const thumb of providerEntries) if (thumb) ready.set(thumb.hash, thumb);
   if (body.cachedOnly === true) {
     json(res, 200, { thumbnails:[...ready.values()].map(({ hash, width, height }) => ({ hash, width, height })) });
     return;
@@ -202,7 +205,7 @@ async function checkThumbnails(req, res) {
     thumbnails: [...ready.values()].map(item => ({
       hash: item.hash, width: Number(item.width) || 0, height: Number(item.height) || 0,
       duration: item.duration == null ? null : Number(item.duration),
-      local: Boolean(item.path), previewRevision:item.previewRevision
+      local: item.local === true, previewRevision:item.previewRevision
     })),
     failures: [...failures.values()],
     pending:hashes.filter(hash => !ready.has(hash) && !failures.has(hash))
@@ -210,7 +213,14 @@ async function checkThumbnails(req, res) {
   });
 }
 
-async function serveLocalObject(req, res, candidate, priority = true) {
+export async function serveClientObject(req, res, url, hash) {
+  const candidate = localCandidate(hash);
+  const priority = url.searchParams.get('background') === '1' ? 0 : 2;
+  if (candidate && await serveLocalObject(req, res, candidate, priority)) return;
+  if (!await handleClientProviderApi(req, res, url)) await proxyApi(req, res, url);
+}
+
+async function serveLocalObject(req, res, candidate, priority) {
   let info;
   try { info = await stat(candidate.path); }
   catch { return false; }
@@ -226,10 +236,11 @@ async function serveLocalObject(req, res, candidate, priority = true) {
     'cache-control': 'private, max-age=31536000, immutable'
   };
   const range = String(req.headers.range || '');
+  const streamOptions = { priority, firstChunkSize:priority ? 256 * 1024 : undefined };
   if (!range) {
     res.writeHead(200, { ...headers, 'content-length': info.size });
     if (req.method === 'HEAD') { res.end(); return true; }
-    const source = driveReadStream(candidate.path, { end:info.size - 1, priority });
+    const source = driveReadStream(candidate.path, { ...streamOptions, end:info.size - 1 });
     try { await pipeline(source, res); } catch {}
     return true;
   }
@@ -258,7 +269,7 @@ async function serveLocalObject(req, res, candidate, priority = true) {
     'content-length': end - start + 1
   });
   if (req.method === 'HEAD') { res.end(); return true; }
-  const source = driveReadStream(candidate.path, { start, end, priority });
+  const source = driveReadStream(candidate.path, { ...streamOptions, start, end });
   try { await pipeline(source, res); } catch {}
   return true;
 }
@@ -309,6 +320,8 @@ export async function proxyApi(req, res, url) {
   }
   const body = ['GET', 'HEAD'].includes(req.method) ? undefined : req;
   const controller = new AbortController();
+  const cloudPreview = !body && /^\/api\/thumbs\/[a-f0-9]{64}$/.test(url.pathname);
+  const signal = cloudPreview ? AbortSignal.any([controller.signal, AbortSignal.timeout(8000)]) : controller.signal;
   const close = () => { if (!res.writableFinished) controller.abort(); };
   res.once('close', close);
   let response;
@@ -319,7 +332,7 @@ export async function proxyApi(req, res, url) {
       body,
       duplex: body ? 'half' : undefined,
       redirect: 'manual',
-      signal: controller.signal
+      signal
     });
   } catch {
     if (!res.destroyed && !res.headersSent) json(res, 503, { error: 'Mochimono Server is offline' });
@@ -340,9 +353,9 @@ export async function proxyApi(req, res, url) {
   const source = Readable.fromWeb(response.body);
   source.on('error', () => {});
   try {
-    await pipeline(source, res, { signal:controller.signal });
+    await pipeline(source, res, { signal });
   } catch (error) {
-    const expected = controller.signal.aborted || res.destroyed || req.destroyed ||
+    const expected = signal.aborted || res.destroyed || req.destroyed ||
       error?.code === 'ERR_STREAM_PREMATURE_CLOSE' || /terminated|aborted|premature close/i.test(String(error?.message || ''));
     if (!expected) throw error;
   } finally {
@@ -424,12 +437,6 @@ export async function handleClientGateway(req, res, url) {
     if (url.searchParams.get('cloud') === '1') await proxyApi(req, res, url);
     else await checkThumbnails(req, res);
     return true;
-  }
-
-  const object = /^\/api\/objects\/([a-f0-9]{64})$/.exec(url.pathname);
-  if (object && (req.method === 'GET' || req.method === 'HEAD')) {
-    const candidate = localCandidate(object[1]);
-    if (candidate && await serveLocalObject(req, res, candidate, url.searchParams.get('background') !== '1')) return true;
   }
 
   if (url.pathname === '/files' || url.pathname.startsWith('/files/')) {

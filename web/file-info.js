@@ -1,6 +1,8 @@
-import { browseFolder, chooseFolder, folderContents, sourceFolders } from './exact-folder.js';
+import { browseFolder, chooseFolder, sourceFolders } from './exact-folder.js';
 import { ignoreFromFile } from './source-ignore.js';
-import { viewerSignal } from './library-app.js';
+import { clientMetadata, viewerSignal } from './library-app.js';
+import { viewerGroups } from './collections.js';
+import { previewUrl } from './preview-url.js';
 
 const CLIENT = document.documentElement.classList.contains('client-library');
 const viewer = document.querySelector('#viewer');
@@ -165,13 +167,12 @@ function renderCopies(data, local) {
   return cards.length ? `<div class="viewer-copy-grid">${cards.join('')}</div>` : '<p class="viewer-info-empty">No known copies.</p>';
 }
 
-const previewUrl = hash => `/api/thumbs/${encodeURIComponent(hash)}?v=1`;
-const previewImage = hash => hash ? `<img src="${previewUrl(hash)}" alt="" decoding="async">` : '';
+const previewImage = hash => hash ? `<img src="${escapeHtml(previewUrl(hash))}" alt="" decoding="async" fetchpriority="low">` : '';
 
-function renderSources(preview) {
+function renderSources() {
   if (!folders.length) return '<p class="viewer-info-empty">No known source folder.</p>';
   return `<div class="viewer-location-list">${folders.map((folder, index) => `<button type="button" class="viewer-location-row viewer-source-browse" data-browse-source="${index}" title="Browse ${escapeHtml(folder.label)}">
-    <span class="viewer-location-icon viewer-folder-preview">${infoIcon(folder.kind === 'browser' ? 'browser' : 'folder')}${previewImage(preview)}</span>
+    <span class="viewer-location-icon">${infoIcon(folder.kind === 'browser' ? 'browser' : 'folder')}</span>
     <span class="viewer-location-copy"><strong><bdi dir="ltr">${escapeHtml(folder.label)}</bdi></strong><small>${escapeHtml(folder.device)}</small></span>
   </button>`).join('')}</div>`;
 }
@@ -180,29 +181,6 @@ function renderGroups(groups, editable) {
   const chips = groups.map(group => `<span class="viewer-tag"><span>${escapeHtml(group.name)}</span>${editable ? `<button type="button" data-remove-group="${group.id}" aria-label="Remove ${escapeHtml(group.name)}">×</button>` : ''}</span>`).join('');
   if (!chips && !editable) return '';
   return `<section class="viewer-info-section"><div class="viewer-section-head"><h3>Groups</h3>${editable ? '<button type="button" class="viewer-info-action" data-add-group>+ Add group</button>' : ''}</div>${chips ? `<div class="viewer-tags">${chips}</div>` : ''}</section>`;
-}
-
-function loadFolderPreviews(hash) {
-  if (!CLIENT) return;
-  for (const [index, folder] of folders.slice(0, 6).entries()) {
-    const slot = panel.querySelector(`[data-browse-source="${index}"] .viewer-folder-preview`);
-    if (!slot) continue;
-    void folderContents(folder, { recursive:false, signal:AbortSignal.timeout(3500) }).then(tree => {
-      if (!slot.isConnected || panel.hidden) return;
-      const media = (tree.files || []).filter(file => file.hash && file.hash !== hash && file.mime?.startsWith('image/'));
-      const file = media.find(file => file.width || window.mochimonoLibrary?.file(file.hash)?.previewReady) || media[0];
-      if (!file) return;
-      const image = new Image();
-      image.alt = '';
-      image.decoding = 'async';
-      image.onload = () => {
-        if (!slot.isConnected || panel.hidden) return;
-        slot.querySelector('img')?.remove();
-        slot.append(image);
-      };
-      image.src = previewUrl(file.hash);
-    }).catch(() => {});
-  }
 }
 
 const viewerFilename = () => document.querySelector('#viewer-name')?.textContent?.trim();
@@ -214,7 +192,7 @@ function panelHeader(filename, metadata = [], preview = '') {
   </header>`;
 }
 
-function renderPanel(data, local, groups) {
+function renderPanel(data, local, pending = false) {
   if (!panel) return;
   const object = data.object || {};
   const sources = data.sources || [];
@@ -231,18 +209,19 @@ function renderPanel(data, local, groups) {
   const size = object.size ?? file?.size;
   const date = data.date?.fileDate || file?.fileDate;
   const metadata = [size == null ? '' : bytes(size), file?.width && file?.height ? `${file.width} × ${file.height}` : ''].filter(Boolean);
-  const preview = /^(image|video)\//.test(mime || '') && hash;
+  const preview = /^(image|video)\//.test(mime || '') && (!CLIENT || file?.previewReady || file?.localPreviewReady) && hash;
+  const editableGroups = pending ? file?.serverStored === true : data.serverStored !== false;
 
   panel.innerHTML = `${panelHeader(filename, metadata, preview)}
-    ${hasManagedCopies ? `<section class="viewer-info-section" data-copy-section>
+    ${!pending && hasManagedCopies ? `<section class="viewer-info-section" data-copy-section>
       <div class="viewer-section-head"><h3>Copies</h3><span class="viewer-copy-check" data-copy-check>Checking…</span></div>
       ${renderCopies(data, local)}
     </section>` : ''}
     <section class="viewer-info-section">
       <div class="viewer-section-head"><h3>Sources</h3>${waitingForBackup ? '<span class="viewer-copy-check">Waiting for backup</span>' : ''}</div>
-      ${renderSources(preview)}
+      <div data-info-sources>${renderSources()}</div>
     </section>
-    ${renderGroups(groups, data.serverStored !== false)}
+    <div data-info-groups data-editable="${editableGroups}">${renderGroups(viewerGroups(hash), editableGroups)}</div>
     <details class="viewer-info-section viewer-info-disclosure" open>
       <summary>Technical details</summary>
       <dl class="viewer-details">
@@ -255,17 +234,16 @@ function renderPanel(data, local, groups) {
       <summary>File actions</summary>
       <div class="viewer-ignore-actions"><button class="viewer-info-action" type="button" data-info-ignore="file">Ignore file…</button>${folders.some(folder => folder.kind !== 'recorded') ? '<button class="viewer-info-action" type="button" data-info-ignore="folder">Ignore containing folder…</button>' : ''}</div>
     </details>`;
-  loadFolderPreviews(hash);
 }
 
 function trimCache() {
   while (summaryCache.size > 200) summaryCache.delete(summaryCache.keys().next().value);
 }
 
-async function clientLocations(hash) {
+async function clientLocations(hash, signal) {
   if (!CLIENT) return { locations: [], files: [] };
   try {
-    const response = await fetch(`/api/client/locations?hash=${encodeURIComponent(hash)}&includeOffline=1`, { cache: 'no-store' });
+    const response = await fetch(`/api/client/locations?hash=${encodeURIComponent(hash)}&includeOffline=1`, { cache:'no-store', signal, priority:'low' });
     return response.ok ? await response.json() : { locations: [], files: [] };
   } catch {
     return { locations: [], files: [] };
@@ -274,9 +252,12 @@ async function clientLocations(hash) {
 
 function lookupSummary(hash, signal) {
   if (summaryCache.has(hash)) return summaryCache.get(hash);
-  const locations = clientLocations(hash);
+  const locations = clientLocations(hash, signal);
   const summary = Promise.all([
-    fetch(`/api/provenance/${hash}`, { cache: 'no-store', signal }).then(async response => response.ok ? await response.json() : null).catch(() => null),
+    clientMetadata(async signal => {
+      const response = await fetch(`/api/provenance/${hash}`, { cache:'no-store', signal, priority:'low' });
+      return response.ok ? response.json() : null;
+    }, { signal }).catch(() => null),
     locations
   ]).then(([data, local]) => ({
     data: data || {
@@ -302,13 +283,6 @@ async function foldersFor(hash) {
   return sourceFolders(hash, data, local);
 }
 
-async function groupsFor(hash, signal) {
-  try {
-    const response = await fetch(`/api/collections/file/${hash}`, { cache: 'no-store', signal });
-    return response.ok ? (await response.json()).collections || [] : [];
-  } catch { return []; }
-}
-
 let jumpToCopies = false;
 
 async function load(render = Boolean(panel && !panel.hidden)) {
@@ -317,24 +291,29 @@ async function load(render = Boolean(panel && !panel.hidden)) {
   if (!hash) return;
   folders = sourceFolders(hash);
   renderHeaderContext(true);
-  if (render && panel) panel.innerHTML = `${panelHeader(viewerFilename() || 'File details')}<p class="viewer-info-loading">Loading…</p>`;
+  if (!render) return;
+  if (panel) {
+    if (CLIENT) renderPanel({}, null, true);
+    else panel.innerHTML = `${panelHeader(viewerFilename() || 'File details')}<p class="viewer-info-loading">Loading…</p>`;
+  }
   try {
     const signal = viewerSignal();
     const lookup = lookupSummary(hash, signal);
     // Local and browser sources need not wait for Cloud provenance.
     lookup.locations.then(local => {
-      if (mine !== generation || hash !== currentHash()) return;
-      folders = sourceFolders(hash, null, local);
+      if (!CLIENT || signal?.aborted || mine !== generation || hash !== currentHash()) return;
+      if (!local.files?.length && !folders.length) return;
+      if (local.files?.length) folders = sourceFolders(hash, null, local);
       renderHeaderContext(true);
+      const sources = panel?.querySelector('[data-info-sources]');
+      if (sources) sources.innerHTML = renderSources();
     });
     const { data, local } = await lookup.summary;
     if (signal?.aborted || mine !== generation || hash !== currentHash()) return;
     folders = sourceFolders(hash, data, local);
     renderHeaderContext();
-    if (!render || !panel || panel.hidden) return;
-    const groups = await groupsFor(hash, signal);
-    if (signal?.aborted || mine !== generation || hash !== currentHash() || panel.hidden) return;
-    renderPanel(data, local, groups);
+    if (!panel || panel.hidden) return;
+    renderPanel(data, local);
     if (jumpToCopies) {
       jumpToCopies = false;
       panel.querySelector('[data-copy-section]')?.scrollIntoView({ block:'start' });
@@ -393,14 +372,18 @@ viewerContext?.addEventListener('click', async event => {
   button.setAttribute('aria-busy', 'true');
   try {
     const choices = await foldersFor(hash);
-    if (button.isConnected && !viewer.hidden && currentHash() === hash) chooseFolder(button, choices, hash);
+    if (button.isConnected && !viewer.hidden && currentHash() === hash) {
+      folders = choices;
+      renderHeaderContext();
+      if (choices.length) chooseFolder(button, choices, hash);
+    }
   } finally {
     button.removeAttribute('aria-busy');
   }
 });
 
 panel?.addEventListener('error', event => {
-  if (event.target.matches?.('.viewer-file-preview img, .viewer-folder-preview img')) event.target.remove();
+  if (event.target.matches?.('.viewer-file-preview img')) event.target.remove();
 }, true);
 
 panel?.addEventListener('click', event => {
@@ -429,11 +412,7 @@ panel?.addEventListener('click', event => {
   if (remove) {
     const id = remove.dataset.removeGroup;
     const existing = viewerCollections?.querySelector(`[data-remove-collection="${CSS.escape(id)}"]`);
-    if (existing) existing.click();
-    else fetch(`/api/collections/${encodeURIComponent(id)}/items/${currentHash()}`, { method: 'DELETE' }).then(() => {
-      window.dispatchEvent(new CustomEvent('mochimono:groups-changed'));
-      load(true);
-    });
+    existing?.click();
   }
 });
 
@@ -477,9 +456,11 @@ if (viewer && viewerOpen) {
   syncViewerDetails();
 }
 
-if (viewerCollections) new MutationObserver(() => {
-  if (panel && !panel.hidden && currentHash()) load(true);
-}).observe(viewerCollections, { childList: true, subtree: true });
+window.addEventListener('mochimono:viewer-groups', ({ detail }) => {
+  if (panel?.hidden || detail.hash !== currentHash()) return;
+  const groups = panel?.querySelector('[data-info-groups]');
+  if (groups) groups.innerHTML = renderGroups(detail.groups, groups.dataset.editable === 'true');
+});
 
 window.mochimonoFileInfo = { copyDetails:hash => summaryFor(hash), foldersFor };
 

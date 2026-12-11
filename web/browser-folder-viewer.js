@@ -17,7 +17,8 @@ if (document.documentElement.classList.contains('client-library')) {
 
   async function browserFile(hash) {
     const api = window.mochimonoBrowserFolders;
-    if (!api?.fileForHash || !hash) return null;
+    const item = window.mochimonoLibrary?.file?.(hash);
+    if (!api?.fileForHash || !item?.browserSourceId || (item.localManaged && item.localAvailable !== false)) return null;
     try { return await api.fileForHash(hash); }
     catch { return null; }
   }

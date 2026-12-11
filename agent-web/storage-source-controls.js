@@ -1,7 +1,7 @@
 import { backupRequest, reviewFolders, setFolderGoal, sourcesChanged } from './folder-review.js';
 import { removeNativeFolder } from './protection-guards.js';
 import { openExclusions } from './source-exclusions.js';
-import { formatBackupTime, setFolderStatus } from './folder-status.js';
+import { setFolderStatus } from './folder-status.js';
 
 const folders = document.querySelector('#folders');
 const labels = {browse:'Don’t back up',normal:'Back up',important:'Back up off-site',critical:'Back up off-site',disposable:'Keep current storage setting',checking:'Unavailable'};
@@ -14,7 +14,7 @@ dialog.className = 'small-dialog source-settings-dialog';
 dialog.setAttribute('aria-labelledby', 'sourceSettingsTitle');
 dialog.innerHTML = `<div class="dialog-head">
     <div class="source-dialog-thumb" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/></svg><img data-source-thumb alt="" hidden></div>
-    <div class="source-dialog-identity"><h3 id="sourceSettingsTitle" tabindex="-1" autofocus></h3><div class="source-settings-health"><span data-source-health></span><span data-source-coverage hidden></span><span data-source-size hidden></span></div></div>
+    <div class="source-dialog-identity"><h3 id="sourceSettingsTitle" tabindex="-1" autofocus></h3><div class="source-settings-health"><span data-source-health></span><span data-source-coverage hidden></span><span data-source-size hidden></span></div><div data-source-backup-times></div></div>
     <button type="button" class="icon" data-source-dismiss aria-label="Close">×</button>
   </div>
   <div class="source-settings-fields">
@@ -114,10 +114,8 @@ function updateEditor() {
   save.textContent = starting ? (current.browserId ? 'Start backup' : 'Review backup') : 'Save changes';
   scheduleSetting.hidden = Boolean(current.browserId) || goal === 'browse';
   const daily = !scheduleSetting.hidden && choice(schedule) === 'daily';
-  find('[data-source-schedule-detail]').textContent = !daily ? ''
-    : current.backupSchedule === 'daily' && current.nextBackupAt > Date.now()
-      ? `Next backup: ${formatBackupTime(current.nextBackupAt)}`
-      : 'Backs up once a day while the Agent is running.';
+  find('[data-source-schedule-detail]').textContent = daily && current.backupSchedule !== 'daily'
+    ? 'Backs up once a day while the Agent is running.' : '';
   const scheduleChanged = !scheduleSetting.hidden && choice(schedule) !== current.backupSchedule;
   saveActions.hidden = !scheduleChanged && goal === current.goal && choice(scope) === current.scope;
   save.disabled = saving;
@@ -138,7 +136,7 @@ function openSettings(row) {
   const rule = model?.rules?.find(rule => Number(rule.scopeId) === importId);
   let goal = !enabled ? 'browse' : rule?.level || protectionLevel || (importId && !model?.summary ? 'checking' : 'normal');
   current = {row,path,browserId,importId,enabled,goal,scope:sourceScope === 'all' ? 'all' : 'media',needsAccess:sourceHealth === 'warn',
-    backupSchedule:row.dataset.backupSchedule === 'daily' ? 'daily' : 'on-change', nextBackupAt:Number(row.dataset.nextBackupAt)};
+    backupSchedule:row.dataset.backupSchedule === 'daily' ? 'daily' : 'on-change'};
   const title = document.createElement(browserId ? 'span' : 'button');
   title.className = 'source-path';
   title.append(...row.querySelector('.source-path').cloneNode(true).children);
@@ -163,6 +161,8 @@ function openSettings(row) {
   const coverage = find('[data-source-coverage]');
   coverage.textContent = row.querySelector('[data-folder-coverage]:not([hidden])')?.textContent || '';
   coverage.hidden = !coverage.textContent;
+  const times = row.querySelector('[data-backup-times]:not([hidden])');
+  find('[data-source-backup-times]').replaceChildren(...(times ? [times.cloneNode(true)] : []));
   const goals = goal === 'checking' ? [goal] : ['browse','normal',goal === 'critical' ? goal : 'important',...(goal === 'disposable' ? [goal] : [])];
   setChoices(plan, goals.map(value => [value, labels[value]]), goal);
   setChoices(scope, [['media', 'Media'], ['all', 'All files']], current.scope);

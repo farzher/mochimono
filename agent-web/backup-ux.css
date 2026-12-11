@@ -102,7 +102,11 @@ button.source-path{width:fit-content;max-width:100%;padding:0;background:none;fo
 .folder-item .source-path-parent:has(bdi){direction:rtl;text-align:right}
 .source-meta{display:flex;align-items:center;flex-wrap:wrap;gap:4px 10px;margin-top:6px;color:var(--muted);font-size:12px;line-height:1.4}
 .source-stats{font-variant-numeric:tabular-nums}
-.folder-item:not([data-source-scope="media"]) .source-meta:not(:has(.source-stats:not(:empty),.source-ignored:not([hidden]),[data-folder-schedule]:not([hidden]))){display:none}
+.folder-item:not([data-source-scope="media"]) .source-meta:not(:has(.source-stats:not(:empty),.source-ignored:not([hidden]))){display:none}
+.source-backup-times{display:flex;flex-wrap:wrap;gap:4px 14px;margin:8px 0 0;font-size:12px;line-height:1.4}
+.source-backup-times>div{display:flex;flex-wrap:wrap;gap:0 5px}
+.source-backup-times dt{color:var(--muted)}
+.source-backup-times dd{margin:0;color:var(--text);font-variant-numeric:tabular-nums}
 .source-stats:empty,.folder-item:not([data-source-scope="media"]) .source-scope{display:none}
 .source-scope{display:inline-flex;align-items:center;gap:4px}
 .source-ignored{padding:0;border-radius:3px;background:transparent;color:var(--muted);font-size:inherit;font-weight:500;line-height:inherit;white-space:nowrap;text-underline-offset:3px}

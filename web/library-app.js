@@ -10,6 +10,35 @@ import { hostedFileDate, sortHostedFiles, unpackOutline } from './hosted-outline
 const $ = selector => document.querySelector(selector);
 const $$ = selector => [...document.querySelectorAll(selector)];
 const CLIENT = document.documentElement.classList.contains('client-library');
+const pendingMetadata = [];
+let activeMetadata = 0;
+
+function drainMetadata() {
+  // Cloud metadata and images share the local agent's HTTP/1.1 connections.
+  // Hold the slot until the JSON body is consumed, not just until headers arrive.
+  while (activeMetadata < 2 && pendingMetadata.length) pendingMetadata.shift()();
+}
+
+export function clientMetadata(read, { signal, timeout = 10_000 } = {}) {
+  if (!CLIENT) return read(signal);
+  return new Promise((resolve, reject) => {
+    pendingMetadata.push(async () => {
+      if (signal?.aborted) return reject(signal.reason);
+      activeMetadata++;
+      try {
+        const deadline = AbortSignal.timeout(timeout);
+        resolve(await read(signal ? AbortSignal.any([signal, deadline]) : deadline));
+      } catch (error) {
+        reject(error);
+      } finally {
+        activeMetadata--;
+        drainMetadata();
+      }
+    });
+    drainMetadata();
+  });
+}
+
 export const nativeFetch = window.fetch.bind(window);
 if (CLIENT) {
   // Local files stream directly from the index, not the Cloud/backup snapshot.
@@ -90,7 +119,6 @@ let folderHashes = null;
 let folderLoadGeneration = 0;
 let viewerScrollY = 0;
 let viewerDirty = false;
-let viewerPreloads = [];
 let viewerImageLoad = null;
 let viewerRequests;
 export const viewerSignal = () => viewerRequests?.signal;
@@ -216,7 +244,6 @@ window.mochimonoSearch = {
 };
 
 const objectUrl = file => `/api/objects/${file.hash}`;
-const thumbUrl = file => escapeHtml(previewUrl(file.hash, file.localPreviewReady ? '' : file.previewRevision));
 const canOpenOriginal = file => CLIENT || file.serverStored === true;
 const compactUrl = file => `/api/representations/${file.hash}/compact?v=${encodeURIComponent(file.compactHash)}`;
 
@@ -227,18 +254,15 @@ function preview(file) {
   return `<div class="file-icon ${escapeHtml(value)}">${value === 'audio' ? '♪' : typeLabel(file) === 'document' ? '▤' : '·'}</div>`;
 }
 
-function viewerMedia(file, rapid = false) {
+function viewerMedia(file) {
   if (!canOpenOriginal(file)) return file.previewReady && ['image', 'video'].includes(kind(file))
     ? `<img alt="${escapeHtml(file.filename)}">`
     : '<div class="viewer-file-icon">Original unavailable</div>';
   const url = objectUrl(file);
-  if (kind(file) === 'image') {
-    const preview = CLIENT ? ` src="${thumbUrl(file)}"` : '';
-    return `<img${preview} data-full-src="${url}" alt="${escapeHtml(file.filename)}">`;
-  }
-  if (kind(file) === 'video') return rapid || !CLIENT
-    ? `<video controls playsinline${CLIENT ? ` poster="${thumbUrl(file)}"` : ''}></video>`
-    : `<video src="${url}" controls autoplay playsinline></video>`;
+  if (kind(file) === 'image') return CLIENT
+    ? `<img fetchpriority="high" alt="${escapeHtml(file.filename)}">`
+    : `<img fetchpriority="high" data-full-src="${url}" alt="${escapeHtml(file.filename)}">`;
+  if (kind(file) === 'video') return CLIENT ? '<video preload="auto" controls playsinline></video>' : '<video controls playsinline></video>';
   return `<div class="viewer-file-icon">${preview(file)}</div>`;
 }
 
@@ -871,7 +895,9 @@ async function loadStats() {
   }
 }
 
-const catalogRequest = (path, timeout = 35_000) => request(path, { signal:AbortSignal.timeout(timeout) });
+const catalogRequest = (path, timeout = 35_000) => CLIENT
+  ? clientMetadata(signal => request(path, { signal }), { timeout })
+  : request(path, { signal:AbortSignal.timeout(timeout) });
 
 function hostedQuery() {
   const url = new URLSearchParams(location.search);
@@ -1118,19 +1144,23 @@ function syncCatalog(force = false) {
 
 async function refreshCatalog(force) {
   const remote = await catalogRequest('/api/catalog/version', 10_000);
-  if (!force && catalogVersion && catalogVersion === String(remote.version || '')) return false;
+  await window.mochimonoCatalogRestored;
+  if (!force && catalogVersion && catalogVersion === String(remote.version || '')) {
+    backupCatalogReady = true;
+    if (selected) updateViewerNav();
+    return false;
+  }
   const fresh = await fetchCatalog(remote);
   imports = fresh.imports;
   sourceNames = new Map(imports.map(item => [Number(item.id), String(item.sourceName || '')]));
-  catalogVersion = fresh.version;
   renderImports();
-  await window.mochimonoCatalogRestored;
   window.mochimonoLibrary.beginUpdates();
   try {
     for (let offset = 0; offset < fresh.files.length; offset += 5000) {
       window.mochimonoLibrary.upsertMany(fresh.files.slice(offset, offset + 5000).map(file => normalizeFile({ ...file, cloudBacked:true })), { normalized:true });
       await new Promise(resolve => setTimeout(resolve, 0));
     }
+    catalogVersion = fresh.version;
     backupCatalogReady = true;
   } finally { window.mochimonoLibrary.endUpdates(); }
   if (selected) updateViewerNav();
@@ -1256,23 +1286,58 @@ function loadFullViewerImage(file, preferredUrl) {
     viewerImageLoad = null;
     if (preferredUrl && selected?.hash === hash && shown.isConnected) loadFullViewerImage(file);
   };
-  if (CLIENT) shown.onerror = () => {
-    if (selected?.hash !== hash || !shown.dataset.fullSrc) return;
-    shown.removeAttribute('data-full-src');
-    shown.onerror = null;
-    shown.src = fullUrl;
-  };
   image.src = fullUrl;
 }
 
-function preloadAround() {
-  const items = filtered;
-  const index = viewerIndex();
-  viewerPreloads = [1, -1].map(step => items[index + step]).filter(file => file && canOpenOriginal(file)).map(file => {
-    if (kind(file) === 'image') { const image = new Image(); image.src = objectUrl(file); return image; }
-    if (kind(file) === 'video') { const video = document.createElement('video'); video.preload = 'metadata'; video.muted = true; video.src = `${objectUrl(file)}#t=0.1`; return video; }
-    return null;
-  }).filter(Boolean);
+function prepareClientViewerPreview(file, media) {
+  const { hash } = file;
+  const image = media.matches('img');
+  const local = previewUrl(hash, '', true);
+  const remote = file.previewReady && !file.localPreviewReady ? previewUrl(hash, file.previewRevision || '') : '';
+  const displayed = window.mochimonoThumbnails?.displayedUrl?.(hash);
+  const placeholder = document.createElement('span');
+  placeholder.className = 'viewer-image-placeholder';
+  const preview = new Image();
+  preview.alt = '';
+  preview.fetchPriority = 'high';
+  preview.hidden = true;
+  const status = document.createElement('span');
+  status.textContent = 'Loading original…';
+  placeholder.append(preview, status);
+  media.after(placeholder);
+
+  let originalFailed = false;
+  const showThumbnail = () => {
+    if (image && preview.naturalWidth && media.src !== preview.src) media.src = preview.src;
+  };
+  preview.onload = () => {
+    preview.hidden = false;
+    status.hidden = true;
+    if (originalFailed) showThumbnail();
+  };
+  preview.onerror = () => {
+    if (remote && preview.getAttribute('src') !== remote) preview.src = remote;
+  };
+  media.addEventListener(image ? 'load' : 'loadeddata', async () => {
+    const src = media.src;
+    if (image) await media.decode().catch(() => {});
+    if (!media.isConnected || media.src !== src) return;
+    delete media.dataset.originalError;
+    placeholder.remove();
+  });
+  media.addEventListener('error', () => {
+    if (!media.isConnected) return;
+    originalFailed = true;
+    media.dataset.originalError = '';
+    status.textContent = 'Original unavailable';
+    status.hidden = Boolean(preview.naturalWidth);
+    showThumbnail();
+  });
+  // Cache bytes can already exist even when the catalog hasn't reported them.
+  preview.src = displayed || (file.localManaged || file.localPreviewReady || file.browserSourceId ? local : remote || local);
+  window.addEventListener('mochimono:local-viewer-preview', event => {
+    if (event.detail === hash && placeholder.isConnected && preview.complete && !preview.naturalWidth) preview.src = local;
+  }, { signal:viewerSignal() });
 }
 
 async function settleViewerMedia(hash) {
@@ -1288,8 +1353,10 @@ async function settleViewerMedia(hash) {
     if (signal?.aborted || $('#viewer').hidden || selected !== file || !media?.isConnected) return;
     if (compactHash) compact = compactUrl({ hash, compactHash });
   }
-  if (value === 'image') loadFullViewerImage(file, compact);
-  else if (value === 'video' && media?.matches('video:not([src])')) {
+  if (value === 'image') {
+    if (!CLIENT) loadFullViewerImage(file, compact);
+    else if (media?.matches('img:not([src])')) media.src = objectUrl(file);
+  } else if (value === 'video' && media?.matches('video:not([src])')) {
     if (compact) media.addEventListener('error', () => {
       if (media.getAttribute('src') === compact) media.src = objectUrl(file);
     }, { once:true });
@@ -1297,7 +1364,6 @@ async function settleViewerMedia(hash) {
     media.autoplay = true;
     media.play().catch(() => {});
   }
-  if (CLIENT) preloadAround();
 }
 
 async function viewerImagePng(image) {
@@ -1340,8 +1406,20 @@ function cancelViewerRead() {
   viewerRequests?.abort();
   viewerRequests = undefined;
   invalidateHostedViewerDetails();
-  if (viewerImageLoad && !CLIENT) viewerImageLoad.removeAttribute('src');
+  viewerImageLoad?.removeAttribute('src');
   viewerImageLoad = null;
+}
+
+function stopClientViewerMedia(stage) {
+  if (!CLIENT) return;
+  const media = stage.firstElementChild;
+  if (media?.matches('video[src]')) {
+    media.pause();
+    media.removeAttribute('src');
+    media.load();
+  } else if (media?.matches('img[src]') && !media.complete) media.removeAttribute('src');
+  const thumbnail = stage.querySelector('.viewer-image-placeholder img');
+  if (thumbnail && !thumbnail.complete) thumbnail.removeAttribute('src');
 }
 
 function renderViewerState() {
@@ -1349,8 +1427,9 @@ function renderViewerState() {
   $('#viewer-copy-status').textContent = '';
   const rapid = Boolean(window.mochimonoViewerPerformance?.rapid?.());
   cancelViewerRead();
-  if (!CLIENT) viewerRequests = new AbortController();
-  viewerPreloads = [];
+  viewerRequests = new AbortController();
+  const stage = $('#viewer-media');
+  stopClientViewerMedia(stage);
   $('#viewer-name').textContent = selected.filename;
   $('#viewer-meta').textContent = viewerMeta(selected);
   const open = $('#viewer-open');
@@ -1358,7 +1437,8 @@ function renderViewerState() {
   open.hidden = !canOpenOriginal(selected);
   if (open.hidden) open.removeAttribute('href');
   else open.href = objectUrl(selected);
-  $('#viewer-media').innerHTML = viewerMedia(selected, rapid);
+  stage.innerHTML = viewerMedia(selected);
+  if (CLIENT && stage.firstElementChild?.matches('img,video')) prepareClientViewerPreview(selected, stage.firstElementChild);
   if (!CLIENT && selected.previewReady && ['image', 'video'].includes(kind(selected))) {
     const { hash, previewRevision } = selected;
     const signal = viewerSignal();
@@ -1381,7 +1461,8 @@ function renderViewerState() {
     });
   }
   updateViewerNav();
-  if (rapid && window.mochimonoViewerPerformance?.defer?.(settleCurrentViewerMedia)) return;
+  if (rapid && (!CLIENT || kind(selected) === 'video' || selected.previewReady || selected.localPreviewReady) &&
+      window.mochimonoViewerPerformance?.defer?.(settleCurrentViewerMedia)) return;
   settleCurrentViewerMedia();
 }
 
@@ -1438,8 +1519,9 @@ function closeViewer({ reveal = true } = {}) {
   const returnHash = selected?.hash || '';
   $('#viewer').hidden = true;
   $('#viewer-menu').open = false;
-  $('#viewer-media').innerHTML = '';
-  viewerPreloads = [];
+  const stage = $('#viewer-media');
+  stopClientViewerMedia(stage);
+  stage.innerHTML = '';
   cancelViewerRead();
   selected = null;
   if (viewerDirty) {
@@ -1728,12 +1810,23 @@ async function boot() {
       }
       const snapshot = await cache?.load?.();
       if (generation !== bootGeneration || !snapshot?.files?.length) return;
+      imports = snapshot.imports;
+      sourceNames = new Map(imports.map(item => [Number(item.id), String(item.sourceName || '')]));
+      renderImports();
       window.mochimonoLibrary.beginUpdates();
       let paintedAt = performance.now();
+      let restoredCloud = true;
       try {
         for (let offset = 0; offset < snapshot.files.length; offset += 1500) {
           if (generation !== bootGeneration) return;
-          window.mochimonoLibrary.upsertMany(snapshot.files.slice(offset, offset + 1500).filter(file => !catalogIndex.has(file.hash)), { normalized:true });
+          const missing = snapshot.files.slice(offset, offset + 1500).filter(file => {
+            const current = catalog[catalogIndex.get(file.hash)];
+            if (!current) return true;
+            // The fast local page can install a row before its cached Cloud fields.
+            if (file.cloudBacked && !current.cloudBacked) restoredCloud = false;
+            return false;
+          });
+          window.mochimonoLibrary.upsertMany(missing, { normalized:true });
           if (performance.now() - paintedAt >= 2000) {
             window.mochimonoLibrary.endUpdates();
             await new Promise(resolve => setTimeout(resolve, 0));
@@ -1742,6 +1835,7 @@ async function boot() {
           }
           await new Promise(resolve => setTimeout(resolve, 0));
         }
+        if (restoredCloud) catalogVersion = snapshot.version;
       } finally { window.mochimonoLibrary.endUpdates(); }
       dispatchEvent(new CustomEvent('mochimono:catalog-cache-restored', { detail:{ count:catalog.length, version:snapshot.version } }));
       return snapshot.files.length;

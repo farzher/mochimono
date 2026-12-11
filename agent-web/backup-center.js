@@ -1,5 +1,5 @@
 import { backupRequest, sourcesChanged } from './folder-review.js';
-import { cloudBatchDetail, cloudFolderActivity } from './folder-status.js';
+import { cloudBatchDetail, cloudFolderActivity, formatBackupTime } from './folder-status.js';
 import { storageMap, setStorageMapOpen, updateStorageMap } from './storage-map.js';
 
 const pane = document.querySelector('#storagePane');
@@ -109,23 +109,27 @@ function render(localState, stats) {
   update(placeNames, [...places.values()].sort().map(place => `<option value="${esc(place)}"></option>`).join(''));
   const active = localState.job?.status === 'running' ? localState.job : null;
   const job = active && (['protection', 'backup'].includes(active.type) || selected.some(folder => pathKey(folder.path) === pathKey(active.progress?.path))) ? active : null;
-  const working = runningManual || Boolean(job);
-  const progress = job?.progress;
+  const working = runningManual || Boolean(job || model.coverageProgress);
+  const progress = job?.progress || model.coverageProgress;
   const workingTitle = cloudFolderActivity(progress)?.label || progress?.phase || 'Backing up…';
-  const coverageDetail = job?.type === 'protection' && progress ? [
+  const retryAt = !working && model.coverageRetryAt;
+  const coverageDetail = retryAt ? [
+    retryAt > Date.now() ? `Next retry: ${formatBackupTime(new Date(retryAt))}` : 'Waiting to retry',
+    model.coverageError
+  ].filter(Boolean).join(' · ') : progress?.coverage ? [
     progress.total && progress.unit ? `${number(progress.checked)} / ${number(progress.total)} ${progress.unit}`
       : progress.scanned != null && progress.unit ? `${number(progress.scanned)} ${progress.unit}` : '',
     cloudBatchDetail(progress)
   ].filter(Boolean).join(' · ') : '';
   const hasWork = Boolean(working || summary?.files || selected.length || browserRoots.length);
   run.hidden = !hasWork;
-  run.disabled = working || !hasWork;
-  run.textContent = working ? 'Working…' : 'Back up now';
+  run.disabled = runningManual || Boolean(job) || !hasWork;
+  run.textContent = run.disabled && working ? 'Working…' : 'Back up now';
   if (!summary) {
     const reconnect = model.summaryStatus === 401 || model.summaryStatus === 403;
     const slow = model.summaryStatus === 504;
-    unavailable(reconnect || slow ? '' : model.summaryError,
-      working ? workingTitle : '', reconnect, model.summaryPending, slow, coverageDetail);
+    unavailable(reconnect || slow || retryAt ? '' : model.summaryError,
+      working ? workingTitle : '', reconnect, model.summaryPending, slow, coverageDetail, Boolean(retryAt));
     window.dispatchEvent(new CustomEvent('mochimono:backup-state', {detail:model}));
     return;
   }
@@ -142,13 +146,14 @@ function render(localState, stats) {
   const paused = model.config.background === 'paused';
   const needsAttention = remaining || keys.length || summary.unlinkedFiles || summary.remoteOnlyNeedsProtection;
   const title = working ? workingTitle
+    : retryAt ? 'Coverage retry scheduled'
     : stats.some(stat => stat.retryAt) ? 'Backup retry scheduled'
     : unchecked.length ? 'Folder checks incomplete'
     : needsAttention ? 'Backup needs attention'
     : paused && hasWork ? 'Automatic backup paused'
     : !total ? ''
     : oneCopy ? 'Backup goals met' : 'Backups up to date';
-  const tone = working ? 'working' : needsAttention || unchecked.length || paused || oneCopy ? 'needs' : total ? 'good' : '';
+  const tone = working ? 'working' : retryAt || needsAttention || unchecked.length || paused || oneCopy ? 'needs' : total ? 'good' : '';
   health.hidden = !title;
   update(health, title ? `<div class="backup-status-strip ${tone}"><strong>${esc(title)}</strong>${coverageDetail ? `<p>${esc(coverageDetail)}</p>` : ''}</div>` : '');
   counts.hidden = !total || Boolean(unchecked.length);
@@ -178,11 +183,12 @@ function render(localState, stats) {
   window.dispatchEvent(new CustomEvent('mochimono:backup-state', {detail:model}));
 }
 
-function unavailable(message = '', phase = '', reconnect = false, pending = false, slow = false, detail = '') {
+function unavailable(message = '', phase = '', reconnect = false, pending = false, slow = false, detail = '', retrying = false) {
   section.hidden = mapToggle.hidden && run.hidden && !phase;
   health.hidden = false;
-  const status = reconnect ? 'Reconnect to Cloud' : pending ? 'Checking backup records…' : slow ? 'Cloud is slow to respond. Retrying…' : 'Cloud backup totals unavailable';
-  update(health, `<div class="backup-status-strip ${phase || pending ? 'working' : 'needs'}"><strong>${esc(phase || status)}</strong>${phase || message ? `<p>${esc([detail, message || status].filter(Boolean).join(' · '))}</p>` : ''}</div>`);
+  const status = reconnect ? 'Reconnect to Cloud' : retrying ? 'Coverage retry scheduled' : pending ? 'Checking backup records…' : slow ? 'Cloud is slow to respond. Retrying…' : 'Cloud backup totals unavailable';
+  const note = [detail, message || (phase ? status : '')].filter(Boolean).join(' · ');
+  update(health, `<div class="backup-status-strip ${phase || (pending && !retrying) ? 'working' : 'needs'}"><strong>${esc(phase || status)}</strong>${note ? `<p>${esc(note)}</p>` : ''}</div>`);
   counts.hidden = toggle.hidden = true;
   setDetailsOpen(false);
   window.dispatchEvent(new CustomEvent('mochimono:protection-summary', {detail:{ summary:null, pending }}));
@@ -201,7 +207,7 @@ async function refresh() {
     window.dispatchEvent(new CustomEvent('mochimono:backup-state', {detail:null}));
   } finally {
     busy = false;
-    if (!document.hidden && !pane.hidden) timer = setTimeout(refresh, model?.summaryPending ? 5000 : model?.summaryStatus === 504 ? 15_000 : 60_000);
+    if (!document.hidden && !pane.hidden) timer = setTimeout(refresh, model?.summaryPending || model?.coverageProgress ? 5000 : model?.summaryStatus === 504 ? 15_000 : 60_000);
   }
 }
 

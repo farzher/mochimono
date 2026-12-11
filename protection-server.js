@@ -80,6 +80,13 @@ db.exec(`
     complete INTEGER NOT NULL CHECK(complete IN (0,1))
   ) STRICT;
 
+  CREATE TABLE IF NOT EXISTS source_coverage_versions (
+    device_name TEXT COLLATE NOCASE NOT NULL,
+    kind TEXT NOT NULL,
+    scan_id TEXT NOT NULL,
+    PRIMARY KEY(device_name, kind)
+  ) STRICT;
+
   CREATE TABLE IF NOT EXISTS protection_intents (
     device_name TEXT NOT NULL,
     root_path TEXT NOT NULL,
@@ -129,18 +136,68 @@ db.exec(`
   CREATE INDEX IF NOT EXISTS protection_intents_device ON protection_intents(device_name, root_path);
   CREATE INDEX IF NOT EXISTS replica_deletions_drive ON replica_deletions(drive_id, requested_at);
   CREATE INDEX IF NOT EXISTS source_deletions_device ON source_deletions(device_name, requested_at);
+
+  -- A cascaded replica deletion makes the agent's delta baseline incomplete.
+  CREATE TRIGGER IF NOT EXISTS invalidate_source_coverage_before_object_delete
+  BEFORE DELETE ON objects
+  BEGIN
+    DELETE FROM source_coverage_versions WHERE kind='replicas' AND device_name IN (
+      SELECT device_name FROM source_replicas WHERE object_hash=OLD.hash
+    );
+  END;
 `);
 
 let snapshot, summaryCache, summaryPending, summaryFailure;
 let protectionRevision = 0;
-let summaryRefreshAfter = 0;
+const sourcePublications = new Map();
 const invalidate = () => { snapshot = summaryCache = null; protectionRevision++; };
-function invalidateSourcePublication(final) {
+function invalidateSourcePublication(device, kind, final) {
   invalidate();
-  // Don't start a library-wide pass between batches of the same inventory.
-  if (!final) summaryRefreshAfter = Date.now() + 2000;
+  // Give slower batches time to arrive without starting another library-wide summary.
+  const key = `${device}\0${kind}`;
+  if (final) sourcePublications.delete(key);
+  else sourcePublications.set(key, Date.now() + 45_000);
 }
 const bumpCatalog = () => db.prepare('UPDATE catalog_revision SET revision = revision + 1 WHERE singleton = 1').run();
+const coverageVersion = db.prepare('SELECT scan_id FROM source_coverage_versions WHERE device_name=? AND kind=?');
+const saveCoverageVersion = db.prepare('INSERT OR REPLACE INTO source_coverage_versions VALUES(?,?,?)');
+const clearCoverageVersion = db.prepare('DELETE FROM source_coverage_versions WHERE device_name=? AND kind=?');
+const coverageConflict = () => Object.assign(new Error('Source coverage baseline changed'), { status:409 });
+
+function recordCoverageScan(device, kind, scanId, begin) {
+  if (begin === true) saveCoverageVersion.run(device, kind, scanId);
+  else if (begin === false) {
+    if (coverageVersion.get(device, kind)?.scan_id !== scanId) throw coverageConflict();
+  } else clearCoverageVersion.run(device, kind);
+}
+
+const currentIntent = db.prepare('SELECT object_hash AS hash,size,import_id AS importId FROM protection_intents WHERE device_name=? AND root_path=? AND relative_path=?');
+const saveIntent = db.prepare(`
+  INSERT INTO protection_intents(device_name,root_path,relative_path,object_hash,size,import_id,scan_id,updated_at)
+  VALUES(?,?,?,?,?,?,?,?)
+  ON CONFLICT(device_name,root_path,relative_path) DO UPDATE SET
+    object_hash=excluded.object_hash,size=excluded.size,import_id=excluded.import_id,
+    scan_id=excluded.scan_id,updated_at=excluded.updated_at
+`);
+const intentRoot = entry => String(entry.rootPath || '').slice(0,2000);
+const intentPath = entry => String(entry.path || '').slice(0,4000);
+function writeIntent(device, entry, scanId, stamp) {
+  const hash = String(entry.hash || '');
+  if (hash && !validHash(hash)) return false;
+  const root = intentRoot(entry), path = intentPath(entry);
+  const size = Math.max(0, Number(entry.size) || 0), importId = Math.max(0, Number(entry.importId) || 0);
+  const previous = currentIntent.get(device, root, path);
+  saveIntent.run(device, root, path, hash, size, importId, scanId, stamp);
+  return !previous || previous.hash !== hash || previous.size !== size || previous.importId !== importId;
+}
+
+const saveSourceReplica = db.prepare(`
+  INSERT INTO source_replicas(object_hash,device_name,site,reliability,verified_at,scan_id) VALUES(?,?,?,?,?,?)
+  ON CONFLICT(object_hash,device_name) DO UPDATE SET site=excluded.site,reliability=excluded.reliability,verified_at=excluded.verified_at,scan_id=excluded.scan_id
+`);
+const resolveSourceHashes = db.prepare('SELECT o.hash FROM json_each(?) h JOIN objects o ON o.hash=h.value');
+const sourceHashes = hashes => [...new Set((hashes || []).map(String).filter(validHash))];
+const knownSourceHashes = hashes => new Set(resolveSourceHashes.all(JSON.stringify(hashes)).map(row => row.hash));
 
 function locationJson(row) {
   if (!row) return null;
@@ -574,7 +631,8 @@ function protectionSummary() {
     const age = Date.now() - summaryCache.at;
     if (age < 15_000 || (age < 5 * 60_000 && summaryCache.version === catalogVersion())) return summaryCache.value;
   }
-  if (Date.now() < summaryRefreshAfter) return null;
+  for (const [key, until] of sourcePublications) if (until <= Date.now()) sourcePublications.delete(key);
+  if (sourcePublications.size) return null;
   if (summaryFailure && Date.now() - summaryFailure.at < 15_000) throw summaryFailure.error;
   summaryPending ||= buildProtectionSummary().catch(error => {
     summaryFailure = { error, at:Date.now() };
@@ -1298,6 +1356,56 @@ export async function handleProtectionServer(req, res, url) {
     return true;
   }
 
+  const coverageRoute = /^\/api\/protection\/source-coverage\/([^/]+)$/.exec(url.pathname);
+  if (coverageRoute && req.method === 'POST') {
+    const device = decodeURIComponent(coverageRoute[1]).trim().slice(0,120);
+    const { base, scanId, entries, removedPaths, addedHashes, removedHashes } = await readJson(req,4*1024*1024);
+    const pathEntry = entry => typeof entry?.rootPath === 'string' && entry.rootPath.length > 0 && entry.rootPath.length <= 2000 &&
+      typeof entry.path === 'string' && entry.path.length > 0 && entry.path.length <= 4000;
+    if (!device || typeof base !== 'string' || !base || base.length > 100 || typeof scanId !== 'string' ||
+        !scanId || scanId.length > 100 || scanId === base || ![entries, removedPaths, addedHashes, removedHashes].every(Array.isArray) ||
+        entries.length + removedPaths.length > 1500 || addedHashes.length + removedHashes.length > 2000 ||
+        !entries.every(entry => pathEntry(entry) && (entry.hash === '' || validHash(entry.hash))) || !removedPaths.every(pathEntry) ||
+        !addedHashes.every(validHash) || !removedHashes.every(validHash)) {
+      return void json(res,400,{error:'Invalid source coverage update'});
+    }
+    const currentScan = kind => coverageVersion.get(device, kind)?.scan_id;
+    const completeIntents = db.prepare('SELECT complete FROM protection_intent_publications WHERE device_name=?');
+    const completeReplicas = db.prepare('SELECT complete FROM source_inventory_state WHERE device_name=?');
+    const location = db.prepare('SELECT site,reliability FROM storage_locations WHERE id=?').get(`source:${device}`);
+    if (currentScan('intents') !== base || currentScan('replicas') !== base || !location ||
+        !completeIntents.get(device)?.complete || !completeReplicas.get(device)?.complete) throw coverageConflict();
+    if (!entries.length && !removedPaths.length && !addedHashes.length && !removedHashes.length) {
+      return void json(res,200,{ unknown:[] });
+    }
+
+    // Nothing in a delta changes a stored original. Apply both coverage inventories together.
+    const removeIntent = db.prepare('DELETE FROM protection_intents WHERE device_name=? AND root_path=? AND relative_path=?');
+    const removeReplica = db.prepare('DELETE FROM source_replicas WHERE device_name=? AND object_hash=?');
+    const known = knownSourceHashes(addedHashes);
+    const stamp = now();
+    let changedIntents = false, changedReplicas = false;
+    try {
+      db.exec('BEGIN IMMEDIATE');
+      for (const entry of entries) if (writeIntent(device, entry, scanId, stamp)) changedIntents = true;
+      for (const entry of removedPaths) if (removeIntent.run(device, entry.rootPath, entry.path).changes) changedIntents = true;
+      for (const hash of known) {
+        saveSourceReplica.run(hash, device, location.site, location.reliability, stamp, scanId);
+        changedReplicas = true;
+      }
+      for (const hash of removedHashes) if (removeReplica.run(device, hash).changes) changedReplicas = true;
+      saveCoverageVersion.run(device, 'intents', scanId);
+      saveCoverageVersion.run(device, 'replicas', scanId);
+      if (changedIntents) bumpCatalog();
+      db.exec('COMMIT');
+    } catch (error) {
+      try { db.exec('ROLLBACK'); } catch {}
+      throw error;
+    }
+    if (changedIntents || changedReplicas) invalidate();
+    return void json(res,200,{ unknown:addedHashes.filter(hash => !known.has(hash)) });
+  }
+
   const intentRoute = /^\/api\/protection\/intents\/([^/]+)$/.exec(url.pathname);
   if (intentRoute && req.method === 'POST') {
     const device=decodeURIComponent(intentRoute[1]).trim().slice(0,120);
@@ -1306,31 +1414,14 @@ export async function handleProtectionServer(req, res, url) {
     const entries=Array.isArray(body.entries)?body.entries:[];
     if(!device||!scanId)return void json(res,400,{error:'device and scanId are required'});
     if(entries.length>2000)return void json(res,400,{error:'entries must contain at most 2000 files'});
-    const current=db.prepare('SELECT object_hash AS hash,size,import_id AS importId FROM protection_intents WHERE device_name=? AND root_path=? AND relative_path=?');
-    const save=db.prepare(`
-      INSERT INTO protection_intents(device_name,root_path,relative_path,object_hash,size,import_id,scan_id,updated_at)
-      VALUES(?,?,?,?,?,?,?,?)
-      ON CONFLICT(device_name,root_path,relative_path) DO UPDATE SET
-        object_hash=excluded.object_hash,size=excluded.size,import_id=excluded.import_id,
-        scan_id=excluded.scan_id,updated_at=excluded.updated_at
-    `);
     const stamp=now();
     let materialChange=false;
     try{
       db.exec('BEGIN IMMEDIATE');
+      recordCoverageScan(device, 'intents', scanId, body.begin);
       db.prepare(`INSERT INTO protection_intent_publications(device_name,complete) VALUES(?,?)
         ON CONFLICT(device_name) DO UPDATE SET complete=excluded.complete`).run(device,Number(body.final===true));
-      for(const entry of entries){
-        const hash=String(entry.hash||'');
-        if(hash&&!validHash(hash))continue;
-        const rootPath=String(entry.rootPath||'').slice(0,2000);
-        const relativePath=String(entry.path||'').slice(0,4000);
-        const size=Math.max(0,Number(entry.size)||0);
-        const importId=Math.max(0,Number(entry.importId)||0);
-        const previous=current.get(device,rootPath,relativePath);
-        if(!previous||previous.hash!==hash||Number(previous.size)!==size||Number(previous.importId)!==importId)materialChange=true;
-        save.run(device,rootPath,relativePath,hash,size,importId,scanId,stamp);
-      }
+      for (const entry of entries) if (writeIntent(device, entry, scanId, stamp)) materialChange = true;
       if(body.final===true){
         const removed=db.prepare('DELETE FROM protection_intents WHERE lower(device_name)=lower(?) AND scan_id<>?').run(device,scanId);
         if(Number(removed?.changes)||0)materialChange=true;
@@ -1341,7 +1432,7 @@ export async function handleProtectionServer(req, res, url) {
       throw error;
     }
     if(materialChange)bumpCatalog();
-    invalidateSourcePublication(body.final === true);
+    invalidateSourcePublication(device, 'intents', body.final === true);
     if (body.final === true && device.startsWith('Browser:')) res.setHeader('x-mochimono-browser-intents', 'complete');
     json(res,200,{ok:true,accepted:entries.length,final:body.final===true});
     return true;
@@ -1367,24 +1458,15 @@ export async function handleProtectionServer(req, res, url) {
     const site = String(body.site || device).trim().slice(0, 120) || device;
     const reliability = ['low','normal','high'].includes(body.reliability) ? body.reliability : 'normal';
     const location={ name:device,kind:'source',deviceName:device,site,reliability,remote:false,encrypted:false,machine:body.machine,failureDomain:body.failureDomain,place:body.place };
-    const hashes = [...new Set((body.hashes || []).map(String).filter(validHash))];
-    const known = new Set();
-    for (let offset = 0; offset < hashes.length; offset += 400) {
-      const chunk = hashes.slice(offset, offset + 400);
-      if (!chunk.length) continue;
-      const marks = chunk.map(() => '?').join(',');
-      for (const row of db.prepare(`SELECT hash FROM objects WHERE hash IN (${marks})`).all(...chunk)) known.add(row.hash);
-    }
-    const save = db.prepare(`
-      INSERT INTO source_replicas(object_hash,device_name,site,reliability,verified_at,scan_id) VALUES(?,?,?,?,?,?)
-      ON CONFLICT(object_hash,device_name) DO UPDATE SET site=excluded.site,reliability=excluded.reliability,verified_at=excluded.verified_at,scan_id=excluded.scan_id
-    `);
+    const hashes = sourceHashes(body.hashes);
+    const known = knownSourceHashes(hashes);
     const verifiedAt = now();
     try {
       db.exec('BEGIN IMMEDIATE');
+      recordCoverageScan(device, 'replicas', scanId, body.begin);
       db.prepare(`INSERT INTO source_inventory_state(device_name,complete) VALUES(?,0)
         ON CONFLICT(device_name) DO UPDATE SET complete=0`).run(device);
-      for (const hash of hashes) if (known.has(hash)) save.run(hash, device, site, reliability, verifiedAt, scanId);
+      for (const hash of hashes) if (known.has(hash)) saveSourceReplica.run(hash, device, site, reliability, verifiedAt, scanId);
       if (body.final === true) {
         db.prepare('DELETE FROM source_replicas WHERE lower(device_name)=lower(?) AND scan_id<>?').run(device, scanId);
         saveLocation(`source:${device}`,location);
@@ -1395,8 +1477,8 @@ export async function handleProtectionServer(req, res, url) {
       try { db.exec('ROLLBACK'); } catch {}
       throw error;
     }
-    invalidateSourcePublication(body.final === true);
-    json(res, 200, { ok: true, accepted: known.size, final: body.final === true });
+    invalidateSourcePublication(device, 'replicas', body.final === true);
+    json(res, 200, { ok:true, accepted:known.size, unknown:hashes.filter(hash => !known.has(hash)), final:body.final === true });
     return true;
   }
 
@@ -1408,6 +1490,7 @@ export async function handleProtectionServer(req, res, url) {
     try {
       db.exec('BEGIN IMMEDIATE');
       for (const hash of hashes) remove.run(device, hash);
+      if (hashes.length) clearCoverageVersion.run(device, 'replicas');
       db.exec('COMMIT');
     } catch (error) {
       try { db.exec('ROLLBACK'); } catch {}
@@ -1499,6 +1582,7 @@ export async function handleProtectionServer(req, res, url) {
         db.prepare('DELETE FROM source_deletions WHERE lower(device_name)=lower(?) AND object_hash=?').run(device, hash);
         db.prepare('DELETE FROM source_replicas WHERE lower(device_name)=lower(?) AND object_hash=?').run(device, hash);
       }
+      if (hashes.length) clearCoverageVersion.run(device, 'replicas');
       db.exec('COMMIT');
     } catch (error) {
       try { db.exec('ROLLBACK'); } catch {}

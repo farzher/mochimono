@@ -1,31 +1,20 @@
-import { previewUrl as thumbUrl } from './preview-url.js';
-
-const CLIENT = document.documentElement.classList.contains('client-library');
 const files = document.querySelector('#files');
 const viewer = document.querySelector('#viewer');
 const viewerOpen = document.querySelector('#viewer-open');
-const viewerMedia = document.querySelector('#viewer-media');
 const commandbar = document.querySelector('.commandbar');
 const arrows = new Set(['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown']);
 const ROW_TOLERANCE = 3;
 const THUMB_NEIGHBORS = 8;
 const VIEWER_FALLBACK_STEP = 5;
-const VIEWER_THUMB_RADIUS = 8;
-const VIEWER_WARM_RETRY = 120;
 const VIEWER_RAPID_MS = 80;
 
 let holding = false;
 let verticalAnchorX = null;
 let viewerVerticalAnchorX = null;
 let viewerExpectedHash = '';
-let viewerWarmTimer = 0;
-let viewerWarmRunning = false;
-let viewerWarmHash = '';
-let viewerWarmPasses = 0;
 let viewerRapidUntil = 0;
 let viewerSettleTimer = 0;
 const viewerSettleCallbacks = new Set();
-const viewerThumbImages = new Map();
 
 const gridActive = () => Boolean(files?.classList.contains('grid'));
 const viewerHash = () => viewerOpen?.dataset.hash || '';
@@ -236,148 +225,6 @@ function resetViewerRowNavigation() {
   viewerExpectedHash = '';
 }
 
-function viewerNeighborhood(hash) {
-  const hashes = window.mochimonoLibrary?.filteredHashes?.();
-  if (!Array.isArray(hashes) || !hashes.length) return hash ? [hash] : [];
-  const index = hashes.indexOf(hash);
-  if (index < 0) return hash ? [hash] : [];
-  return hashes.slice(Math.max(0, index - VIEWER_THUMB_RADIUS), Math.min(hashes.length, index + VIEWER_THUMB_RADIUS + 1));
-}
-
-function viewerVideoBox(hash) {
-  const card = hash ? files?.querySelector(`[data-hash="${CSS.escape(hash)}"]`) : null;
-  const width = Number(card?.dataset.width) || 0;
-  const height = Number(card?.dataset.height) || 0;
-  if (!width || !height) return null;
-  const scale = Math.min(1, (viewerMedia?.clientWidth || innerWidth) / width, (viewerMedia?.clientHeight || innerHeight) / height);
-  return {
-    width: Math.max(1, Math.round(width * scale)),
-    height: Math.max(1, Math.round(height * scale))
-  };
-}
-
-function applyViewerVideoBox(element, box) {
-  if (!element || !box?.width || !box?.height) return;
-  element.style.width = `${box.width}px`;
-  element.style.height = `${box.height}px`;
-}
-
-function refreshViewerPreview(hash) {
-  if (!hash || viewer?.hidden || viewerHash() !== hash) return;
-  const image = viewerMedia?.querySelector('img[data-full-src],img[data-video-preview]');
-  if (image) {
-    try { image.fetchPriority = 'high'; } catch {}
-    image.src = thumbUrl(hash);
-  }
-  const video = viewerMedia?.querySelector('video[src]');
-  if (video) video.poster = thumbUrl(hash);
-}
-
-function preloadViewerThumb(hash) {
-  if (!hash) return;
-  const current = viewerThumbImages.get(hash);
-  if (current?.complete && current.naturalWidth) return refreshViewerPreview(hash);
-  if (current) return;
-
-  const image = new Image();
-  image.decoding = 'async';
-  try { image.fetchPriority = 'high'; } catch {}
-  viewerThumbImages.set(hash, image);
-  while (viewerThumbImages.size > 64) viewerThumbImages.delete(viewerThumbImages.keys().next().value);
-  image.onload = () => refreshViewerPreview(hash);
-  image.onerror = () => viewerThumbImages.delete(hash);
-  image.src = thumbUrl(hash);
-}
-
-async function checkViewerThumbs(hashes, background = false) {
-  if (!hashes.length) return { ready: [], failed: [] };
-  const thumbnails = window.mochimonoThumbnails;
-  if (!thumbnails?.ensureHashes) return { ready: [], failed: [] };
-  return thumbnails.ensureHashes(hashes, { background });
-}
-
-function scheduleViewerWarm(hash, delay = 0) {
-  if (!CLIENT || !hash || viewer?.hidden) return;
-  if (viewerWarmHash !== hash) {
-    viewerWarmHash = hash;
-    viewerWarmPasses = 0;
-  }
-  if (viewerWarmRunning || viewerWarmTimer) return;
-  viewerWarmTimer = setTimeout(runViewerWarm, delay);
-}
-
-async function runViewerWarm() {
-  viewerWarmTimer = 0;
-  const hash = viewerWarmHash;
-  const hashes = viewerNeighborhood(hash);
-  if (!hash || viewer?.hidden || viewerWarmRunning || !hashes.length) return;
-
-  viewerWarmRunning = true;
-  let retry = false;
-  try {
-    const background = hashes.filter(item => item !== hash);
-    const [current, nearby] = await Promise.all([
-      checkViewerThumbs([hash]),
-      checkViewerThumbs(background, true)
-    ]);
-    const ready = new Set([...current.ready, ...nearby.ready]);
-    const failed = new Set([...current.failed, ...nearby.failed]);
-    for (const readyHash of ready) preloadViewerThumb(readyHash);
-    retry = hashes.some(item => !ready.has(item) && !failed.has(item));
-  } catch {
-    retry = true;
-  } finally {
-    viewerWarmRunning = false;
-    const current = viewerHash();
-    if (!viewer?.hidden && current && current !== hash) scheduleViewerWarm(current, 70);
-    else if (retry && ++viewerWarmPasses <= 6) scheduleViewerWarm(hash, VIEWER_WARM_RETRY);
-  }
-}
-
-function activateViewerVideo() {
-  const preview = viewerMedia?.querySelector('img[data-video-preview]');
-  const hash = viewerHash();
-  const src = viewerOpen.getAttribute('href');
-  if (!src || !preview || !hash || preview.dataset.videoPreview !== hash || !preview.isConnected) return;
-  if (viewerMedia.querySelector(`video[data-viewer-video-load="${CSS.escape(hash)}"]`)) return;
-
-  const video = document.createElement('video');
-  video.dataset.viewerVideoLoad = hash;
-  video.poster = thumbUrl(hash);
-  video.preload = 'auto';
-  video.controls = true;
-  video.autoplay = true;
-  video.playsInline = true;
-  video.style.visibility = 'hidden';
-  video.style.width = preview.style.width;
-  video.style.height = preview.style.height;
-  viewerMedia.append(video);
-
-  const syncGeometry = () => {
-    if (preview.style.width && preview.style.height) return;
-    const rect = video.getBoundingClientRect();
-    if (!rect.width || !rect.height) return;
-    const box = { width: Math.round(rect.width), height: Math.round(rect.height) };
-    applyViewerVideoBox(preview, box);
-    applyViewerVideoBox(video, box);
-  };
-  const reveal = () => {
-    if (!video.isConnected || !preview.isConnected || viewerHash() !== hash) return;
-    syncGeometry();
-    preview.remove();
-    video.style.visibility = '';
-    video.play().catch(() => {});
-  };
-
-  video.addEventListener('loadedmetadata', syncGeometry, { once: true });
-  video.src = src;
-  if (video.readyState >= 2) reveal();
-  else video.addEventListener('loadeddata', reveal, { once: true });
-  video.addEventListener('error', () => {
-    if (video.isConnected) video.remove();
-  }, { once: true });
-}
-
 function settleViewerRapid() {
   viewerSettleTimer = 0;
   const wait = viewerRapidUntil - performance.now();
@@ -388,7 +235,6 @@ function settleViewerRapid() {
   const callbacks = [...viewerSettleCallbacks];
   viewerSettleCallbacks.clear();
   for (const callback of callbacks) callback();
-  activateViewerVideo();
 }
 
 function scheduleViewerSettle() {
@@ -414,31 +260,7 @@ function deferViewerSettle(callback) {
   return true;
 }
 
-function prepareViewerMedia(hash) {
-  if (!hash || viewer?.hidden || !viewerMedia) return;
-  const image = viewerMedia.querySelector('img[data-full-src],img[data-video-preview]');
-  if (image) {
-    try { image.fetchPriority = 'high'; } catch {}
-  }
-
-  if (!CLIENT) return;
-  const video = viewerMedia.querySelector('video:not([src])');
-  if (!video) return;
-  const preview = document.createElement('img');
-  preview.dataset.videoPreview = hash;
-  preview.alt = '';
-  preview.decoding = 'async';
-  applyViewerVideoBox(preview, viewerVideoBox(hash));
-  try { preview.fetchPriority = 'high'; } catch {}
-  preview.src = thumbUrl(hash);
-  video.replaceWith(preview);
-}
-
 function resetViewerReadiness() {
-  clearTimeout(viewerWarmTimer);
-  viewerWarmTimer = 0;
-  viewerWarmHash = '';
-  viewerWarmPasses = 0;
   clearTimeout(viewerSettleTimer);
   viewerSettleTimer = 0;
   viewerRapidUntil = 0;
@@ -529,8 +351,6 @@ if (viewer && viewerOpen) {
     }
 
     const hash = viewerHash();
-    prepareViewerMedia(hash);
-    scheduleViewerWarm(hash);
 
     if (viewerExpectedHash && hash === viewerExpectedHash) {
       viewerExpectedHash = '';

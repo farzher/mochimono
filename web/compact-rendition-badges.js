@@ -1,5 +1,4 @@
 const files = document.querySelector('#files');
-const client = document.documentElement.classList.contains('client-library');
 
 if (files) {
   const style = document.createElement('style');
@@ -8,66 +7,35 @@ if (files) {
 `;
   document.head.append(style);
 
-  let running = false;
-  let timer = 0;
-  const known = new Map();
-
-  async function check(hashes) {
-    const response = await fetch('/api/renditions/check', {
-      method:'POST',
-      headers:{ 'content-type':'application/json' },
-      body:JSON.stringify({ hashes })
-    });
-    if (!response.ok) return [];
-    return (await response.json()).renditions || [];
-  }
-
+  const itemSelector = '[data-hash]';
+  let frame = 0;
   function decorate() {
-    for (const item of files.querySelectorAll('[data-hash]')) {
-      const exists = client ? known.get(item.dataset.hash) === true : Boolean(window.mochimonoLibrary?.file(item.dataset.hash)?.compactHash);
+    frame = 0;
+    for (const item of files.querySelectorAll(itemSelector)) {
       const status = item.querySelector(':scope > .file-row-status') || item;
-      let badge = status.querySelector(':scope > .compact-rendition-badge');
-      if (!exists) {
+      const badge = status.querySelector(':scope > .compact-rendition-badge');
+      if (!window.mochimonoLibrary?.file(item.dataset.hash)?.compactHash) {
         badge?.remove();
-        continue;
-      }
-      if (!badge) {
-        badge = document.createElement('span');
-        badge.className = 'compact-rendition-badge';
-        badge.textContent = 'S';
-        badge.title = 'Squished version available';
-        status.append(badge);
+      } else if (!badge) {
+        const node = document.createElement('span');
+        node.className = 'compact-rendition-badge';
+        node.textContent = 'S';
+        node.title = 'Squished version available';
+        status.append(node);
       }
     }
   }
 
-  async function refresh(force = false) {
-    if (running || document.hidden) return;
-    if (!client) return decorate();
-    const hashes = [...new Set([...files.querySelectorAll('[data-hash]')].map(item => item.dataset.hash).filter(hash => /^[a-f0-9]{64}$/.test(hash)))].slice(0, 2000);
-    if (!hashes.length) return;
-    const missing = force ? hashes : hashes.filter(hash => !known.has(hash));
-    if (!missing.length) return decorate();
-    running = true;
-    try {
-      const found = await check(missing);
-      const present = new Set(found.map(item => item.originalHash));
-      for (const hash of missing) known.set(hash, present.has(hash));
-      decorate();
-    } catch {} finally { running = false; }
+  function schedule() {
+    if (!frame) frame = requestAnimationFrame(decorate);
   }
 
-  function schedule(force = false) {
-    clearTimeout(timer);
-    timer = setTimeout(() => refresh(force).catch(() => {}), 80);
-  }
-
-  window.addEventListener('mochimono:grid-model', () => schedule(false));
-  window.addEventListener('mochimono:browse-results', () => schedule(false));
-  window.addEventListener('mochimono:catalog-updated', () => schedule(false));
-  window.addEventListener('mochimono:work-changed', () => { known.clear(); schedule(true); });
-  window.addEventListener('scroll', () => schedule(false), { passive:true });
-  document.addEventListener('visibilitychange', () => { if (!document.hidden) schedule(false); });
-  if (client) setInterval(() => { if (!document.hidden) schedule(false); }, 5000);
-  schedule(false);
+  new MutationObserver(records => {
+    if (records.some(record => record.type === 'attributes' || [...record.addedNodes].some(node =>
+      node instanceof Element && (node.matches(itemSelector) || node.querySelector(itemSelector))))) schedule();
+  }).observe(files, { childList:true, subtree:true, attributes:true, attributeFilter:['data-hash'] });
+  window.addEventListener('mochimono:grid-model', schedule);
+  window.addEventListener('mochimono:browse-results', schedule);
+  window.addEventListener('mochimono:catalog-updated', schedule);
+  schedule();
 }

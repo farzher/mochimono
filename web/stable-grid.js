@@ -1028,7 +1028,10 @@ window.addEventListener('mochimono:media-size', () => {
   resizeTimer = setTimeout(build, 40);
 });
 
-window.addEventListener('mochimono:grid-fast-scroll-end', () => scheduleRows(true));
+window.addEventListener('mochimono:grid-fast-scroll-end', () => {
+  priorityDirty = true;
+  scheduleRows(true);
+});
 
 window.addEventListener('mochimono:grid-interaction-end', () => {
   if (pendingLayout) {

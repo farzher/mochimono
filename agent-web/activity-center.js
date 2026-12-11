@@ -128,6 +128,7 @@ if (host) {
   }
 
   function taskTitle(item){
+    if (item.type === 'protection' && item.progress?.coverage) return 'Backup coverage';
     const title=String(item?.title||'').trim();
     const kind=String(item?.kind||'Work');
     if(!title)return kind;

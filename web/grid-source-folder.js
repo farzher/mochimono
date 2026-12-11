@@ -11,7 +11,6 @@ const tile = '.stable-grid-row > .file-card[data-hash]';
 let active;
 
 function clear() {
-  clearTimeout(active?.timer);
   active = null;
   shortcut.remove();
 }
@@ -36,50 +35,29 @@ function isCurrent(entry) {
 function enter(card) {
   if (!card?.matches(tile) || (active?.card === card && active.hash === card.dataset.hash)) return;
   const hash = card.dataset.hash;
-  clearTimeout(active?.timer);
-  const entry = active = {card,hash};
+  active = {card,hash};
   shortcut.removeAttribute('aria-busy');
-  shortcut.hidden = false;
-  const browser = sourceFolders(hash)[0];
-  const name = browser?.name || nameFromCatalog(hash);
-  setLabel(name || 'Source folder', name ? `Open source folder: ${browser?.label || name}` : 'Open source folder');
+  const folder = sourceFolders(hash)[0];
+  const name = folder?.name || nameFromCatalog(hash);
+  setLabel(name || 'Source folder', name ? `Open source folder: ${folder?.label || name}` : 'Open source folder');
   shortcut.style.left = `calc(${card.style.left} + ${card.style.width} - 4px)`;
   shortcut.style.maxWidth = `min(180px, calc(${card.style.width} - 8px - var(--backup-offset, 0px)))`;
   card.after(shortcut);
-  entry.timer = setTimeout(async () => {
-    if (!isCurrent(entry)) return;
-    const folders = await foldersFor(entry);
-    if (!name && folders && isCurrent(entry) && !folders.length && !shortcut.matches(':focus')) shortcut.hidden = true;
-  }, 200);
-}
-
-async function foldersFor(entry) {
-  try {
-    entry.lookup ||= window.mochimonoFileInfo.foldersFor(entry.hash);
-    const folders = await entry.lookup;
-    if (isCurrent(entry) && folders.length) {
-      const first = folders[0];
-      const extra = folders.length - 1;
-      setLabel(first.name,
-        extra ? `Choose from ${folders.length} source folders` : `Open source folder: ${first.label}`, extra);
-    }
-    return folders;
-  } catch {
-    entry.lookup = null;
-    return null;
-  }
 }
 
 shortcut.onclick = async () => {
   const entry = active;
-  if (!entry || shortcut.hasAttribute('aria-busy')) return;
+  if (!entry || !isCurrent(entry) || shortcut.hasAttribute('aria-busy')) return;
   shortcut.setAttribute('aria-busy','true');
-  clearTimeout(entry.timer);
-  const folders = await foldersFor(entry);
+  const folders = await window.mochimonoFileInfo.foldersFor(entry.hash).catch(() => null);
   if (!isCurrent(entry)) return;
   shortcut.removeAttribute('aria-busy');
-  if (folders?.length) chooseFolder(shortcut,folders,entry.hash,clear);
-  else setLabel(folders ? 'No source folder' : 'Source unavailable');
+  if (folders?.length) {
+    const [first] = folders;
+    const extra = folders.length - 1;
+    setLabel(first.name, extra ? `Choose from ${folders.length} source folders` : `Open source folder: ${first.label}`, extra);
+    chooseFolder(shortcut, folders, entry.hash, clear);
+  } else setLabel(folders ? 'No source folder' : 'Source unavailable');
 };
 
 function within(node) {

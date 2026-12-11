@@ -1,4 +1,4 @@
-import { hostedViewerDetails, invalidateHostedViewerDetails, viewerSignal } from './library-app.js';
+import { clientMetadata, hostedViewerDetails, invalidateHostedViewerDetails, viewerSignal } from './library-app.js';
 
 const CLIENT = document.documentElement.classList.contains('client-library');
 const app = document.querySelector('#app');
@@ -19,8 +19,11 @@ let smartCollections = [];
 let activeKey = '';
 let activeHashes = null;
 let loaded = false;
+let collectionsRequest;
 let applyingSmart = false;
 let viewerGeneration = 0;
+let viewerMembership;
+export const viewerGroups = hash => viewerMembership && viewerMembership.hash === hash ? viewerMembership.groups : [];
 let pickerHashes = [];
 
 function escapeHtml(value) {
@@ -122,16 +125,19 @@ function renderFilter() {
   renderStrip();
 }
 
-async function refreshCollections() {
-  const [manual, smart] = await Promise.all([
-    json('/api/collections'),
-    json('/api/smart-collections')
-  ]);
-  collections = manual.collections || [];
-  smartCollections = smart.collections || [];
-  if (activeKey && !itemForKey(activeKey)) activeKey = '';
-  renderFilter();
-  renderPickerOptions();
+function refreshCollections() {
+  collectionsRequest ||= Promise.all([
+    clientMetadata(signal => json('/api/collections', { signal })),
+    clientMetadata(signal => json('/api/smart-collections', { signal }))
+  ]).then(([manual, smart]) => {
+    collections = manual.collections || [];
+    smartCollections = smart.collections || [];
+    loaded = true;
+    if (activeKey && !itemForKey(activeKey)) activeKey = '';
+    renderFilter();
+    renderPickerOptions();
+  }).finally(() => { collectionsRequest = null; });
+  return collectionsRequest;
 }
 
 function updateCollectionUrl(key) {
@@ -275,6 +281,7 @@ async function renderViewerMemberships() {
   const hash = currentHash();
   const generation = ++viewerGeneration;
   if (!hash || viewer.hidden) {
+    viewerMembership = undefined;
     viewerCollections.replaceChildren();
     return;
   }
@@ -292,6 +299,8 @@ async function renderViewerMemberships() {
         <button data-open-collection="${smartKey(item.id)}"><span>✦</span>${escapeHtml(item.name)}</button>
       </span>`).join('');
     viewerCollections.innerHTML = manual + smart + '<button class="viewer-collection-add" data-add-collection>+ Group</button>';
+    viewerMembership = { hash, groups:memberships.manual };
+    window.dispatchEvent(new CustomEvent('mochimono:viewer-groups', { detail:viewerMembership }));
   } catch (error) {
     if (!signal?.aborted) console.warn(error);
   }
@@ -363,7 +372,7 @@ function openPicker(hashes) {
   renderPickerOptions();
   if (!picker.open) picker.showModal();
   requestAnimationFrame(() => pickerInput.focus());
-  if (!CLIENT && !loaded) void bootCollections().then(() => { if (picker.open) renderPickerOptions(); });
+  if (!loaded) void refreshCollections().catch(console.warn);
 }
 
 function closePicker() {
@@ -493,7 +502,6 @@ async function bootCollections() {
   if (loaded || app.hidden) return;
   try {
     await refreshCollections();
-    loaded = true;
     const wanted = new URL(location.href).searchParams.get('collection');
     if (wanted && itemForKey(wanted)) await setActiveCollection(wanted, false);
     else if (wanted) updateCollectionUrl('');
@@ -503,10 +511,11 @@ async function bootCollections() {
   }
 }
 
-if (CLIENT || new URLSearchParams(location.search).has('collection')) {
+if (readRecent().length || new URLSearchParams(location.search).has('collection')) {
   new MutationObserver(bootCollections).observe(app, { attributes: true, attributeFilter: ['hidden'] });
-  bootCollections();
+  void bootCollections();
 }
-if (!CLIENT) filter.closest('details')?.addEventListener('toggle', event => {
-  if (event.currentTarget.open) void bootCollections();
+filter.closest('details')?.addEventListener('toggle', event => {
+  if (event.currentTarget.open && !loaded) void bootCollections();
 });
+renderStrip();

@@ -46,6 +46,7 @@ if (viewer && viewerOpen && viewerMedia && viewerMeta && actions) {
   let originalMeta = '';
   let originalImageFull = '';
   let originalThumbnail = '';
+  let requestedHash = '', requestedSignal;
 
   const hash = () => viewerOpen.getAttribute('href')?.match(/\/api\/objects\/([a-f0-9]{64})/)?.[1] || '';
   const bytes = value => {
@@ -57,14 +58,14 @@ if (viewer && viewerOpen && viewerMedia && viewerMeta && actions) {
   };
 
   async function readJson(path, signal) {
-    const response = await fetch(path, { cache:'no-store', signal });
+    const response = await fetch(path, { cache:'no-store', signal, priority:'low' });
     if (!response.ok) return null;
     return response.json().catch(() => null);
   }
 
   async function readRendition(originalHash, signal) {
     if (!CLIENT) return (await hostedViewerDetails(originalHash, signal)).rendition;
-    const local = await readJson(`/api/renditions/${encodeURIComponent(originalHash)}`);
+    const local = await readJson(`/api/renditions/${encodeURIComponent(originalHash)}`, signal);
     if (local?.rendition) return { ...local.rendition, remote:false };
     const remote = await readJson(`/api/representations/${encodeURIComponent(originalHash)}/rendition`, signal);
     return remote?.rendition ? { ...remote.rendition, remote:true } : null;
@@ -136,6 +137,10 @@ if (viewer && viewerOpen && viewerMedia && viewerMeta && actions) {
   function replaceImage(image, src) {
     const next = image.cloneNode(false);
     next.removeAttribute('data-full-src');
+    next.removeAttribute('data-original-error');
+    next.addEventListener('load', () => {
+      if (next.isConnected) viewerMedia.querySelector('.viewer-image-placeholder')?.remove();
+    }, { once:true });
     next.src = src;
     image.replaceWith(next);
     return next;
@@ -193,21 +198,28 @@ if (viewer && viewerOpen && viewerMedia && viewerMeta && actions) {
     if (!originalHash || !rendition) return;
     if (mode === 'compact') await show('original');
     if (CLIENT) await fetch(`/api/renditions/${encodeURIComponent(originalHash)}`, { method:'DELETE' }).catch(() => {});
-    await fetch(`/api/representations/${encodeURIComponent(originalHash)}/rendition`, { method:'DELETE' }).catch(() => {});
+    const removed = await fetch(`/api/representations/${encodeURIComponent(originalHash)}/rendition`, { method:'DELETE' }).catch(() => null);
     rendition = null;
     if (mode === 'compact') mode = 'original';
     setButtons();
+    if (removed?.ok) {
+      if (CLIENT) {
+        if (window.mochimonoLibrary?.file(originalHash)) window.mochimonoLibrary.upsert({ hash:originalHash, compactHash:null });
+      } else void window.mochimonoLibrary?.refresh?.().catch(() => {});
+    }
     window.dispatchEvent(new CustomEvent('mochimono:work-changed', { detail:{ originalHash, removedCompact:true } }));
   }
 
   async function sync() {
     if (!viewer.hidden && window.mochimonoViewerPerformance?.defer?.(sync)) return;
     const nextHash = hash();
+    const signal = viewerSignal();
+    if (CLIENT && !viewer.hidden && nextHash && requestedHash === nextHash && requestedSignal === signal) return;
     const serial = ++generation;
     if (viewer.hidden || !nextHash) {
       switcher.hidden = true;
       removeCompact.hidden = true;
-      currentHash = '';
+      currentHash = requestedHash = '';
       rendition = null;
       return;
     }
@@ -224,7 +236,8 @@ if (viewer && viewerOpen && viewerMedia && viewerMeta && actions) {
     } else if (mode === 'original') {
       originalMeta = viewerMeta.textContent;
     }
-    const signal = viewerSignal();
+    requestedHash = nextHash;
+    requestedSignal = signal;
     const found = await readRendition(nextHash, signal).catch(() => null);
     if (signal?.aborted || serial !== generation || nextHash !== hash()) return;
     rendition = found;
@@ -255,7 +268,7 @@ if (viewer && viewerOpen && viewerMedia && viewerMeta && actions) {
 
   switcher.addEventListener('click', event => {
     const button = event.target.closest('[data-rendition]');
-    if (button) show(button.dataset.rendition).catch(error => console.warn('Could not switch rendition', error));
+    if (button && button.dataset.rendition !== mode) show(button.dataset.rendition).catch(error => console.warn('Could not switch rendition', error));
   });
   removeCompact.addEventListener('click', () => removeCurrentCompact().catch(error => console.warn('Could not remove squished rendition', error)));
 
@@ -271,10 +284,10 @@ if (viewer && viewerOpen && viewerMedia && viewerMeta && actions) {
   viewerRenditionChanges.observe(viewerOpen, { attributes:true, attributeFilter:['href'] });
   viewerRenditionChanges.observe(viewer, { attributes:true, attributeFilter:['hidden'] });
   window.addEventListener('mochimono:work-changed', () => {
+    requestedHash = '';
     if (!CLIENT) invalidateHostedViewerDetails();
     sync().catch(() => {});
   });
-  window.addEventListener('mochimono:catalog-updated', () => sync().catch(() => {}));
-  if (CLIENT) setInterval(() => { if (!viewer.hidden && currentHash) sync().catch(() => {}); }, 2500);
+  if (!CLIENT) window.addEventListener('mochimono:catalog-updated', () => sync().catch(() => {}));
   sync().catch(() => {});
 }

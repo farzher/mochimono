@@ -1,4 +1,4 @@
-import { hostedViewerDetails, invalidateHostedViewerDetails, viewerSignal } from './library-app.js';
+import { clientMetadata, hostedViewerDetails, invalidateHostedViewerDetails, viewerSignal } from './library-app.js';
 
 const CLIENT = document.documentElement.classList.contains('client-library');
 const files = document.querySelector('#files');
@@ -13,7 +13,10 @@ const SENSITIVE_MODE_KEY = 'mochimono-sensitive-media-mode';
 const AI_LIMIT = 500;
 
 let tags = [];
+let tagsLoaded = false;
 let tagStates = new Map();
+let sensitiveHashes = new Set();
+let sensitiveRequest;
 let tagFilterId = '';
 let sensitiveMode = ['hide','blur','show'].includes(localStorage.getItem(SENSITIVE_MODE_KEY)) ? localStorage.getItem(SENSITIVE_MODE_KEY) : 'hide';
 let pickerHashes = [];
@@ -66,7 +69,7 @@ async function loadTagState(id, force = false) {
   id = String(id || '');
   if (!id) return null;
   if (!force && tagStates.has(id)) return tagStates.get(id);
-  const state = await json(`/api/tags/${encodeURIComponent(id)}`);
+  const state = await clientMetadata(signal => json(`/api/tags/${encodeURIComponent(id)}`, { signal }));
   tagStates.set(id, state);
   return state;
 }
@@ -82,8 +85,9 @@ function renderTagFilter() {
 }
 
 async function refreshTags(forceState = false) {
-  const data = await json('/api/tags');
+  const data = await clientMetadata(signal => json('/api/tags', { signal }));
   tags = data.tags || [];
+  tagsLoaded = true;
   if (forceState) tagStates.clear();
   else {
     const valid = new Set(tags.map(tag => String(tag.id)));
@@ -112,6 +116,21 @@ function intersect(left, right) {
 function experimentalActive() { return document.documentElement.classList.contains('experimental-view-active'); }
 function sensitiveShouldHide() { return sensitiveMode === 'hide' || (sensitiveMode === 'blur' && experimentalActive()); }
 
+function readSensitiveHashes() {
+  if (sensitiveRequest) return sensitiveRequest;
+  const request = (async () => {
+    if (!tagsLoaded) await refreshTags();
+    const tag = sensitiveTag();
+    const state = await (tag ? loadTagState(tag.id) : null);
+    if (sensitiveRequest === request) sensitiveHashes = setForState(state);
+  })().catch(error => {
+    if (sensitiveRequest === request) sensitiveRequest = null;
+    console.warn('Could not load sensitive tags.', error);
+  });
+  sensitiveRequest = request;
+  return request;
+}
+
 async function applyCombinedScope() {
   if (!CLIENT) {
     window.mochimonoLibrary.setHostedTagScope(tagFilterId, sensitiveShouldHide());
@@ -130,19 +149,13 @@ async function applyCombinedScope() {
     } catch (error) { console.warn('Could not apply tag filter.', error); }
   }
 
-  if (sensitiveShouldHide()) {
-    const tag = sensitiveTag();
-    if (tag) {
-      try {
-        const state = await loadTagState(tag.id);
-        if (generation !== scopeGeneration) return;
-        const hidden = setForState(state);
-        if (hidden.size) {
-          if (!scope) scope = await allCatalogHashes();
-          if (generation !== scopeGeneration) return;
-          for (const hash of hidden) scope.delete(hash);
-        }
-      } catch (error) { console.warn('Could not apply sensitive-media filter.', error); }
+  if (sensitiveMode !== 'show') {
+    await readSensitiveHashes();
+    if (generation !== scopeGeneration) return;
+    if (sensitiveShouldHide() && sensitiveHashes.size) {
+      if (!scope) scope = await allCatalogHashes();
+      if (generation !== scopeGeneration) return;
+      for (const hash of sensitiveHashes) scope.delete(hash);
     }
   }
 
@@ -263,6 +276,7 @@ async function openPicker(hashes) {
 async function afterTagMutation() {
   if (!CLIENT) invalidateHostedViewerDetails();
   tagStates.clear();
+  sensitiveRequest = null;
   allHashesCache = null;
   await refreshTags().catch(console.warn);
   scheduleScope();
@@ -326,6 +340,7 @@ viewerTags.addEventListener('click', async event => {
   if (filter) {
     tagFilterId = String(filter.dataset.filterViewerTag || '');
     tagSelect.value = tagFilterId;
+    if (!tagsLoaded) void refreshTags().catch(console.warn);
     viewer.querySelector('#viewer-close')?.click();
     scheduleScope();
     return;
@@ -341,24 +356,14 @@ const viewerTagChanges = new MutationObserver(() => renderViewerTags().catch(() 
 viewerTagChanges.observe(viewerOpen, { attributes:true, attributeFilter:['href'] });
 viewerTagChanges.observe(viewer, { attributes:true, attributeFilter:['hidden'] });
 
-function sensitiveHashesCached() {
-  const tag = sensitiveTag();
-  if (!tag) return new Set();
-  return setForState(tagStates.get(String(tag.id)));
-}
-
 function decorateSensitive() {
   decorateFrame = 0;
-  if (!CLIENT) {
-    if (sensitiveMode !== 'blur') return;
-    for (const card of files.querySelectorAll('[data-hash]')) {
-      card.dataset.sensitive = window.mochimonoLibrary.file(card.dataset.hash)?.sensitive ? '1' : '0';
-    }
-    return;
+  if (sensitiveMode !== 'blur') return;
+  for (const card of files.querySelectorAll('[data-hash]')) {
+    const hash = card.dataset.hash;
+    const sensitive = CLIENT ? sensitiveHashes.has(hash) : window.mochimonoLibrary.file(hash)?.sensitive;
+    card.dataset.sensitive = sensitive ? '1' : '0';
   }
-  const hidden = sensitiveHashesCached();
-  if (!hidden.size) return;
-  for (const card of files?.querySelectorAll?.('[data-hash]') || []) card.dataset.sensitive = hidden.has(card.dataset.hash) ? '1' : '0';
 }
 
 function scheduleDecorate() {
@@ -368,7 +373,7 @@ function scheduleDecorate() {
 function updateSensitivePresentation() {
   document.documentElement.classList.toggle('mochimono-sensitive-blur', sensitiveMode === 'blur' && !experimentalActive());
   const current = currentViewerHash();
-  const sensitive = CLIENT ? sensitiveHashesCached().has(current) : window.mochimonoLibrary.file(current)?.sensitive;
+  const sensitive = CLIENT ? sensitiveHashes.has(current) : window.mochimonoLibrary.file(current)?.sensitive;
   viewer?.classList.toggle('sensitive-current', sensitiveMode === 'blur' && Boolean(sensitive));
   scheduleDecorate();
 }
@@ -721,12 +726,17 @@ filterActions.querySelector('[data-scan-sensitive]').addEventListener('click', a
   scanSensitive().catch(error => aiProgress(error.message));
 });
 
-window.addEventListener('mochimono:catalog-updated', () => { allHashesCache = null; scheduleScope(20); });
-window.addEventListener('mochimono:local-catalog-event', () => { allHashesCache = null; scheduleScope(20); });
+for (const event of ['mochimono:catalog-cache-restored', 'mochimono:catalog-updated', 'mochimono:local-catalog-event']) {
+  window.addEventListener(event, () => { allHashesCache = null; scheduleScope(20); });
+}
 window.addEventListener('mochimono:grid-model', scheduleDecorate);
 
 window.mochimonoTags = {
-  refresh:() => refreshTags(true),
+  async refresh() {
+    sensitiveRequest = null;
+    try { return await refreshTags(true); }
+    finally { scheduleScope(); }
+  },
   tags:() => tags.map(item => ({ ...item })),
   open:openManager,
   picker:openPicker,
@@ -743,24 +753,8 @@ window.mochimonoTags = {
   }
 };
 
-async function bootTags() {
-  try {
-    await refreshTags();
-    const sensitive = sensitiveTag();
-    if (sensitive) await loadTagState(sensitive.id);
-    updateSensitivePresentation();
-    scheduleScope();
-    scheduleDecorate();
-    renderViewerTags().catch(() => {});
-  } catch (error) {
-    console.warn('Tags are unavailable until the Mochimono Server is updated/restarted.', error);
-  }
-}
-
-if (CLIENT) void bootTags();
-else {
-  updateSensitivePresentation();
-  filterPopover?.closest('details')?.addEventListener('toggle', event => {
-    if (event.currentTarget.open) refreshTags().catch(console.warn);
-  });
-}
+updateSensitivePresentation();
+if (CLIENT && sensitiveMode !== 'show') scheduleScope();
+filterPopover?.closest('details')?.addEventListener('toggle', event => {
+  if (event.currentTarget.open && !tagsLoaded) void refreshTags().catch(console.warn);
+});

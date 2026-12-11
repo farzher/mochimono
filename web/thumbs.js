@@ -14,7 +14,7 @@ const CARD_PRELOAD_MARGIN = Math.max(900, Math.round(innerHeight * 2.25));
 const IMAGE_POOL_MAX = 512;
 const IMAGE_POOL_BYTES = 128 * 1024 * 1024;
 const MAX_IMAGE_LOADS = CLIENT ? 16 : 6;
-const NEAR_LOAD_LIMIT = CLIENT ? 12 : 2;
+const NEAR_LOAD_LIMIT = CLIENT ? 3 : 2;
 const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
 
 const states = new Map();
@@ -212,7 +212,8 @@ function cancelCardLoad(card) {
   image.remove();
   if (hash) {
     const state = stateFor(hash);
-    if (state.ready) loadHash(hash, card);
+    if (image.dataset.thumbProbe === '1') state.probedLocal = false;
+    if (state.ready || canProbeLocal(window.mochimonoLibrary?.file?.(hash), state)) loadHash(hash);
     else scheduleOutstanding();
   }
   pending(card);
@@ -241,6 +242,7 @@ function stashImage(card) {
   finishNetwork(image);
   image.removeAttribute('src');
   image.remove();
+  if (image.dataset.thumbProbe === '1') stateFor(hash).probedLocal = false;
   if (stateFor(hash).ready) loadHash(hash, card);
   else scheduleOutstanding();
 }
@@ -261,6 +263,7 @@ function adoptPooledImage(card, hash, box) {
   box.removeAttribute('title');
   box.prepend(image);
   const state = stateFor(hash);
+  if (image.dataset.thumbLocal === '1') state.local = true;
   state.ready = true;
   state.failed = false;
   state.terminal = false;
@@ -273,12 +276,14 @@ function adoptPooledImage(card, hash, box) {
 
 async function revealLoadedImage(hash, card, image) {
   if (!image.isConnected || image.dataset.thumbHash !== hash || image.dataset.thumbDecoded === '1' || decodingImages.has(image)) return;
-  decodingImages.add(image);
-  try { await image.decode(); }
-  catch {
-    failImage(card, image);
-    return;
-  } finally { decodingImages.delete(image); }
+  if (image.dataset.thumbLocal !== '1') {
+    decodingImages.add(image);
+    try { await image.decode(); }
+    catch {
+      failImage(card, image);
+      return;
+    } finally { decodingImages.delete(image); }
+  }
   const stashed = image.dataset.thumbStashed === '1';
   if (!stashed && (!image.isConnected || image.dataset.thumbHash !== card.dataset.hash)) return;
   hash = image.dataset.thumbHash;
@@ -287,7 +292,10 @@ async function revealLoadedImage(hash, card, image) {
   image.style.objectFit = 'cover';
   image.style.opacity = '1';
   const state = stateFor(hash);
-  if (image.dataset.thumbLocal === '1') updateLocalPreview({ hash, width:image.naturalWidth, height:image.naturalHeight, local:true });
+  if (image.dataset.thumbLocal === '1') {
+    state.local = true;
+    updateLocalPreview({ hash, width:image.naturalWidth, height:image.naturalHeight, local:true });
+  }
   state.ready = true;
   state.failed = state.terminal = false;
   state.nextCheck = state.nextTry = state.loadFailures = 0;
@@ -318,17 +326,16 @@ function queueCard(card, tier = 1) {
 }
 
 function imageLoadLimit() {
-  return document.hidden || viewer?.hidden === false || motion() ? 0 : MAX_IMAGE_LOADS;
+  return document.hidden || viewer?.hidden === false || (!CLIENT && motion()) ? 0 : MAX_IMAGE_LOADS;
 }
 
 function canProbeLocal(file, state) {
-  return CLIENT && !state.probedLocal && file && file.localAvailable !== false &&
-    (file.localManaged || file.browserSourceId || file.localAvailable === true);
+  return CLIENT && !state.probedLocal && (!file || file.localManaged || file.browserSourceId || file.localAvailable === true);
 }
 
 function nextQueuedCard() {
   for (let tier = 0; tier < loadWork.length; tier++) {
-    if (tier === 1 && (activeImageLoads >= NEAR_LOAD_LIMIT || performance.now() < prefetchAt)) break;
+    if (tier === 1 && (motion() || activeImageLoads >= NEAR_LOAD_LIMIT || performance.now() < prefetchAt)) break;
     const queue = loadWork[tier];
     for (const card of queue) {
       if (!card.isConnected || (!prioritized.has(card) && !nearby.has(card) && !observedVisible.has(card))) {
@@ -362,9 +369,10 @@ function startImage(card, tier) {
     return false;
   }
   const file = CLIENT && window.mochimonoLibrary?.file?.(hash);
-  const probe = tier === 0 && !state.ready && canProbeLocal(file, state);
-  if (!state.ready && !probe) return false;
-  const local = file?.localPreviewReady || probe;
+  const cachedLocal = state.local || file?.localPreviewReady;
+  const probe = tier === 0 && !cachedLocal && canProbeLocal(file, state);
+  if (!state.ready && !cachedLocal && !probe) return false;
+  const local = Boolean(cachedLocal || probe);
   if (probe) state.probedLocal = true;
   pending(card);
   const image = document.createElement('img');
@@ -380,7 +388,7 @@ function startImage(card, tier) {
   if (probe) image.dataset.thumbProbe = '1';
   const revision = local ? '' : card.dataset.previewRevision || state.revision || '';
   image.dataset.thumbRevision = revision;
-  try { image.fetchPriority = tier === 0 ? 'high' : CLIENT ? 'auto' : 'low'; } catch {}
+  try { image.fetchPriority = tier === 0 ? 'high' : 'low'; } catch {}
   state.loading = image;
   activeImageLoads++;
   image.onload = async () => {
@@ -389,7 +397,7 @@ function startImage(card, tier) {
   };
   image.onerror = () => failImage(card, image);
   box.prepend(image);
-  const url = `${previewUrl(hash, revision)}${local ? '&local=1' : ''}`;
+  const url = previewUrl(hash, revision, local);
   if (CLIENT || !revision) image.src = url;
   else {
     const load = { controller:new AbortController() };
@@ -432,10 +440,11 @@ function failImage(card, image) {
     return;
   }
   const file = window.mochimonoLibrary?.file?.(hash);
-  if (image.dataset.thumbLocal === '1' && file) {
-    file.localPreviewReady = false;
+  if (image.dataset.thumbLocal === '1') {
+    failed.local = false;
+    if (file) file.localPreviewReady = false;
     failed.probedLocal = true;
-    if (file.previewRevision || (image.dataset.thumbProbe === '1' && failed.ready && (file.cloudBacked || file.serverStored))) {
+    if (file?.previewRevision || (image.dataset.thumbProbe === '1' && failed.ready && (file?.cloudBacked || file?.serverStored))) {
       failed.ready = true;
       failed.nextTry = 0;
       loadHash(hash);
@@ -459,7 +468,7 @@ function failImage(card, image) {
 
 function scheduleImageLoads() {
   if (loadTimer || activeImageLoads >= imageLoadLimit()) return;
-  if (!loadWork[0].size && (!loadWork[1].size || activeImageLoads >= NEAR_LOAD_LIMIT || performance.now() < prefetchAt)) return;
+  if (!loadWork[0].size && (!loadWork[1].size || motion() || activeImageLoads >= NEAR_LOAD_LIMIT || performance.now() < prefetchAt)) return;
   loadTimer = setTimeout(pumpImageLoads, 0);
 }
 
@@ -471,6 +480,7 @@ function pumpImageLoads() {
     if (!next) break;
     startImage(next.card, next.tier);
   }
+  scheduleOutstanding();
 }
 
 function prepareCard(card, tier = 1) {
@@ -502,7 +512,7 @@ function prepareCard(card, tier = 1) {
     state.failed = state.terminal = false;
     state.nextTry = state.nextCheck = 0;
   }
-  if (state.ready || (tier === 0 && canProbeLocal(file, state))) queueCard(card, tier);
+  if (state.ready || state.local || (tier === 0 && canProbeLocal(file, state))) queueCard(card, tier);
   else {
     pending(card);
     if (state.terminal || state.loading) return;
@@ -533,6 +543,7 @@ function retargetCard(card, hash) {
     image.dataset.thumbHash = hash;
     const state = stateFor(hash);
     state.ready ||= previousState.ready || image.dataset.thumbDecoded === '1';
+    if (image.dataset.thumbLocal === '1' && image.naturalWidth) state.local = true;
     if (image.dataset.thumbActive === '1' && !state.loading) state.loading = image;
     state.failed = state.terminal = false;
     state.nextTry = state.nextCheck = 0;
@@ -545,6 +556,7 @@ function retargetCard(card, hash) {
     if (onScreen) visible.add(card);
     if (observed) observedVisible.add(card);
     if (near) nearby.add(card);
+    if (priority || observed || near) prepareCard(card, onScreen || observed ? 0 : 1);
   }
 }
 
@@ -736,6 +748,7 @@ function markReady({ hash, width, height, previewRevision, local }) {
     }
   }
   if (CLIENT) {
+    if (local) state.local = true;
     updateLocalPreview({ hash, width, height, local });
     for (const card of cardsByHash.get(hash) || []) card.dataset.previewReady = '1';
   }
@@ -796,7 +809,7 @@ function checkCandidates() {
   const add = (hash, urgent) => {
     if (!hash || checkingHashes.has(hash)) return;
     const state = states.get(hash);
-    if (!state || state.ready || state.loading || state.terminal) return;
+    if (!state || state.ready || state.local || state.loading || state.terminal) return;
     const due = state.nextCheck;
     const current = byHash.get(hash);
     if (!current) byHash.set(hash, { hash, urgent, due });
@@ -913,6 +926,13 @@ function ensureHashes(hashes, options = {}) {
   });
 }
 
+function resumeVisible() {
+  if (document.hidden || viewer?.hidden === false) return;
+  if (CLIENT) for (const card of new Set([...visible, ...observedVisible])) prepareVisibleCard(card);
+  scheduleImageLoads();
+  scheduleOutstanding();
+}
+
 window.mochimonoThumbnails = {
   prepare,
   release,
@@ -920,9 +940,14 @@ window.mochimonoThumbnails = {
   previewChanged,
   ensureHashes,
   busy:() => activeImageLoads > 0 || loadWork[0].size > 0,
-  resume() {
-    scheduleImageLoads();
-    scheduleOutstanding();
+  resume:resumeVisible,
+  displayedUrl(hash) {
+    for (const card of cardsByHash.get(hash) || []) {
+      const image = card.querySelector('img.cached-thumb');
+      if (image?.complete && image.naturalWidth) return image.currentSrc || image.src;
+    }
+    const image = imagePool.get(hash)?.image;
+    return image?.naturalWidth ? image.currentSrc || image.src : '';
   },
   restorePooledRow(row) {
     if (!imagePool.size) return;
@@ -938,9 +963,11 @@ window.mochimonoThumbnails = {
     }
   },
   markReady(items) {
+    const viewerHash = CLIENT && viewer?.hidden === false && document.querySelector('#viewer-open')?.dataset.hash;
     for (const item of items) {
-      if (states.has(item.hash) && !states.get(item.hash).ready) markReady(item);
+      if (states.has(item.hash)) markReady(item);
       else if (CLIENT) updateLocalPreview(item);
+      if (item.local && item.hash === viewerHash) dispatchEvent(new CustomEvent('mochimono:local-viewer-preview', { detail:item.hash }));
     }
   },
   prioritize(cards, { visibleCount = Infinity, refresh = false } = {}) {
@@ -956,7 +983,7 @@ window.mochimonoThumbnails = {
       if (tier === 0) visible.add(card);
       // Reorder waiting work, but let requests for mounted cards finish.
       const queued = loadWork[0].delete(card) || loadWork[1].delete(card);
-      if (tier === 0 && !previousVisible.has(card)) prepareVisibleCard(card);
+      if (tier === 0 && (!previousVisible.has(card) || (CLIENT && !card.querySelector('img.cached-thumb')))) prepareVisibleCard(card);
       else if (refresh || !previous.has(card)) prepareCard(card, isVisible(card) ? 0 : 1);
       else if (queued) queueCard(card, isVisible(card) ? 0 : 1);
     }
@@ -967,6 +994,7 @@ window.mochimonoThumbnails = {
       }
     }
     scheduleImageLoads();
+    scheduleOutstanding();
   },
   clearPriority() {
     prioritized.clear();
@@ -1013,30 +1041,24 @@ if (files) {
     if (document.hidden) closePreviewEvents();
     else {
       connectPreviewEvents();
-      scheduleImageLoads();
-      scheduleOutstanding();
+      resumeVisible();
     }
   });
   window.addEventListener('mochimono:grid-fast-scroll-start', () => {
-    // Leave decoded thumbnails in place, but don't start work for passing rows.
-    if (loadTimer) clearTimeout(loadTimer);
-    loadTimer = 0;
+    // Only pause all image loads on the hosted grid. Local visible work can finish.
+    if (!CLIENT && loadTimer) {
+      clearTimeout(loadTimer);
+      loadTimer = 0;
+    }
     if (checkTimer && !externalQueue.size) {
       clearTimeout(checkTimer);
       checkTimer = checkAt = 0;
     }
   });
   window.addEventListener('mochimono:grid-fast-scroll-end', () => {
-    requestAnimationFrame(() => {
-      // These tasks run after the grid has reprioritized the resting viewport.
-      scheduleImageLoads();
-      scheduleOutstanding();
-    });
+    requestAnimationFrame(resumeVisible);
   });
-  window.addEventListener('mochimono:grid-interaction-end', () => {
-    scheduleImageLoads();
-    scheduleOutstanding();
-  });
+  window.addEventListener('mochimono:grid-interaction-end', resumeVisible);
   window.addEventListener('mochimono:catalog-updated', () => {
     connectPreviewEvents();
     scheduleOutstanding();
@@ -1059,8 +1081,15 @@ if (files) {
   if (viewer && typeof MutationObserver === 'function') {
     new MutationObserver(() => {
       if (viewer.hidden) {
-        scheduleImageLoads();
-        scheduleOutstanding();
+        resumeVisible();
+      } else if (CLIENT) {
+        const currentHash = document.querySelector('#viewer-open')?.dataset.hash;
+        for (const image of files.querySelectorAll('img.cached-thumb[data-thumb-active="1"]')) {
+          if (!image.complete && image.dataset.thumbHash !== currentHash) {
+            const card = image.closest('[data-hash]');
+            if (card) cancelCardLoad(card);
+          }
+        }
       }
     }).observe(viewer, { attributes:true, attributeFilter:['hidden'] });
   }

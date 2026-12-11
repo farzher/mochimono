@@ -73,7 +73,7 @@ html[data-exact-folder]:not([data-exact-folder=""]) #files>.empty{min-height:100
 .viewer-info svg{width:19px;height:19px;fill:none;stroke:currentColor;stroke-width:1.5;stroke-linecap:round;stroke-linejoin:round}
 .viewer-file-preview{position:relative;display:grid;place-items:center;aspect-ratio:1;overflow:hidden;border-radius:9px;background:var(--surface2);color:var(--lilac)}
 .viewer-file-preview svg{width:24px;height:24px}
-:is(.viewer-file-preview,.viewer-folder-preview) img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
+.viewer-file-preview img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
 .viewer-info-head h2{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;margin:0;font-size:16px;font-weight:650;line-height:1.25;overflow-wrap:anywhere}
 .viewer-file-meta{display:flex;gap:3px 8px;flex-wrap:wrap;margin-top:5px;color:var(--muted);font-size:12px;font-variant-numeric:tabular-nums}
 .viewer-file-meta:empty{display:none}
@@ -89,8 +89,6 @@ html[data-exact-folder]:not([data-exact-folder=""]) #files>.empty{min-height:100
 button.viewer-location-row:hover{background:var(--surface3)}
 .viewer-location-icon{display:grid;place-items:center;width:34px;height:34px;border-radius:8px;background:var(--accent-soft);color:var(--lilac)}
 .viewer-source-browse{grid-template-columns:46px minmax(0,1fr);padding-block:8px}
-.viewer-folder-preview{position:relative;width:46px;height:46px;overflow:hidden;border-radius:7px}
-.viewer-folder-preview img{border:1px solid #ffffff14;border-radius:inherit}
 .viewer-location-copy{display:grid;gap:2px;min-width:0}
 .viewer-location-copy strong,.viewer-location-copy small{overflow-wrap:anywhere}
 .viewer-location-copy strong{font-size:13px;font-weight:650;line-height:1.3}

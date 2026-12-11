@@ -1,5 +1,3 @@
-import './mobile-thumb-prewarm.js';
-
 const viewer = document.querySelector('#viewer');
 const viewerStage = document.querySelector('#viewer-stage');
 const viewerMedia = document.querySelector('#viewer-media');

@@ -14,8 +14,11 @@ export function browserFolderProgress({ state, phase, scanned, transferred, tota
   return { label:'Indexing', detail:scanned == null ? '' : scanned.toLocaleString() };
 }
 
-const backupTime = new Intl.DateTimeFormat(undefined, { weekday:'short', hour:'numeric', minute:'2-digit' });
-export const formatBackupTime = at => backupTime.format(at);
+const backupTime = new Intl.DateTimeFormat(undefined, { month:'short', day:'numeric', hour:'numeric', minute:'2-digit' });
+const olderBackupTime = new Intl.DateTimeFormat(undefined, { year:'numeric', month:'short', day:'numeric', hour:'numeric', minute:'2-digit' });
+export function formatBackupTime(at) {
+  return (at.getFullYear() === new Date().getFullYear() ? backupTime : olderBackupTime).format(at);
+}
 
 export function folderScanDetail(progress, duration, observedAt = Date.now()) {
   const found = Number(progress.scanned) || 0;
@@ -35,19 +38,7 @@ export function cloudBatchDetail(progress) {
   return waitingForServer(progress) ? 'Waiting for server' : '';
 }
 
-export function previewUploadProgress(progress) {
-  const previews = progress?.phase === 'Uploading previews' && progress.previewUpload;
-  if (!previews) return null;
-  const { active, uploaded, deferred, total, speedBps } = previews;
-  return { active, label:'Preparing previews', fraction:uploaded / total, moving:active && speedBps > 0,
-    rate:speedBps > 0 ? `${(speedBps / 1_000_000).toFixed(2)} MB/s` : '',
-    detail:`${uploaded.toLocaleString()} / ${total.toLocaleString()}`,
-    warning:deferred ? `${deferred.toLocaleString()} deferred` : '' };
-}
-
 export function cloudFolderActivity(progress) {
-  const preview = previewUploadProgress(progress);
-  if (preview) return { ...preview, detail:[preview.detail, preview.warning].filter(Boolean).join(' · ') };
   const files = progress?.backupFiles;
   if (!files?.total) return null;
   const { phase } = progress;

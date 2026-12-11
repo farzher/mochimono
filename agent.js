@@ -18,6 +18,7 @@ import { ignoredFoldersForSource, isIgnoredFolderPath, isSourceExcluded, sourceE
 import { folderFingerprint } from './web/folder-fingerprint.js';
 import { startThumbnailAgent, thumbnailAgentStatus } from './lib/thumbnail-agent.js';
 import { handleProtectionAgent, startProtectionAgent } from './lib/protection-agent.js';
+import { prepareDriveReads } from './lib/drive-read.js';
 
 const ROOT = fileURLToPath(new URL('.', import.meta.url));
 const WEB_DIR = join(ROOT, 'agent-web');
@@ -107,7 +108,19 @@ async function handleLazyClientGateway(req, res, url) {
         json(res, 404, { error:'Thumbnail not cached locally' });
         return true;
       }
+      await (await clientGateway()).proxyApi(req, res, url);
+      return true;
     }
+    const object = /^\/api\/objects\/([a-f0-9]{64})$/.exec(url.pathname);
+    if (object) {
+      await (await clientGateway()).serveClientObject(req, res, url, object[1]);
+      return true;
+    }
+  }
+  if ((req.method === 'POST' && url.pathname === '/api/thumbs/check') ||
+      (req.method === 'GET' && ((url.pathname === '/api/client/locations' && url.searchParams.has('hash')) ||
+        /^\/api\/provenance\/[a-f0-9]{64}$/.test(url.pathname)))) {
+    return (await clientGateway()).handleClientGateway(req, res, url);
   }
   await compressionDefaults();
   const [gateway, background] = await Promise.all([clientGateway(), libraryBackground()]);
@@ -723,6 +736,7 @@ function openBrowser(url) {
   } catch {}
 }
 
+prepareDriveReads();
 listenServer(activeHost).then(() => {
   void serverState();
   const browserHost = activeHost === '0.0.0.0' ? '127.0.0.1' : activeHost;

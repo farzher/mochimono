@@ -28,6 +28,7 @@ export async function handleDeviceIdentity(req, res, url) {
 
   try {
     db.exec('BEGIN IMMEDIATE');
+    db.prepare('DELETE FROM source_coverage_versions WHERE device_name IN (?,?)').run(from, to);
 
     db.prepare(`
       DELETE FROM source_replicas AS old

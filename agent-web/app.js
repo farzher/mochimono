@@ -1,4 +1,4 @@
-import { cloudBatchDetail, cloudFolderActivity, folderScanDetail, folderThumbnailProgress, formatBackupTime, setFolderActivity, setFolderStatus } from './folder-status.js';
+import { cloudBatchDetail, cloudFolderActivity, folderScanDetail, folderThumbnailProgress, setFolderActivity, setFolderStatus } from './folder-status.js';
 
 const $ = selector => document.querySelector(selector);
 const $$ = selector => [...document.querySelectorAll(selector)];
@@ -61,17 +61,16 @@ function ageLabel(value) {
   if (!value) return '';
   const time = new Date(value).getTime();
   if (!Number.isFinite(time)) return '';
-  const seconds = Math.max(0, Math.floor((Date.now() - time) / 1000));
-  if (seconds < 60) return `${seconds}s ago`;
+  const elapsed = Date.now() - time;
+  const seconds = Math.floor(Math.abs(elapsed) / 1000);
   const minutes = Math.floor(seconds / 60);
-  if (minutes < 60) return `${minutes}m ago`;
   const hours = Math.floor(minutes / 60);
-  if (hours < 48) return `${hours}h ago`;
   const days = Math.floor(hours / 24);
-  if (days < 60) return `${days}d ago`;
   const months = Math.floor(days / 30.44);
-  if (months < 24) return `${Math.max(1, months)}mo ago`;
-  return `${Math.floor(months / 12)}y ago`;
+  const amount = seconds < 60 ? `${seconds}s` : minutes < 60 ? `${minutes}m`
+    : hours < 48 ? `${hours}h` : days < 60 ? `${days}d`
+    : months < 24 ? `${months}mo` : `${Math.floor(months / 12)}y`;
+  return elapsed < 0 ? `in ${seconds === 0 ? '<1s' : amount}` : `${amount} ago`;
 }
 
 function setRelativeTime(node, value, fallback = '') {
@@ -141,7 +140,11 @@ function folderRow(folder) {
     <a class="storage-folder-samples storage-source-link" href="#" tabindex="-1" aria-label="View ${esc(name)} in Library"></a>
     <div class="storage-copy">
       <button type="button" class="source-path" data-open-source-folder title="${esc(folder.path)}" aria-label="Open ${esc(name)} in file manager">${parent ? `<span class="source-path-parent"><bdi dir="ltr">${esc(parent)}</bdi></span>` : ''}<span class="source-path-name" dir="auto">${esc(parent ? name : folder.path)}</span></button>
-      <div class="source-meta"><span class="source-stats" data-folder-stats></span><span class="source-scope">Media</span><span data-folder-schedule hidden>Daily backup</span><button type="button" class="source-ignored" data-edit-ignored aria-haspopup="dialog" title="Edit ignored paths" hidden></button></div>
+      <div class="source-meta"><span class="source-stats" data-folder-stats></span><span class="source-scope">Media</span><button type="button" class="source-ignored" data-edit-ignored aria-haspopup="dialog" title="Edit ignored paths" hidden></button></div>
+      <dl class="source-backup-times" data-backup-times hidden>
+        <div><dt>Last backup</dt><dd data-last-backup></dd></div>
+        <div><dt>Next backup</dt><dd data-next-backup></dd></div>
+      </dl>
     </div>
     <div class="source-controls">
       <div><div class="source-status-line"><span class="item-state" data-folder-status>Checking…</span><span class="source-coverage" data-folder-coverage hidden></span></div><div class="progress-bar" data-folder-progress aria-hidden="true" hidden><i></i></div></div>
@@ -325,8 +328,8 @@ function renderFolders(folders) {
     row.dataset.sourceScope = folder.scope === 'media' ? 'media' : 'all';
     row.dataset.protectionLevel = folder.protectionLevel || '';
     row.dataset.backupSchedule = folder.backupSchedule || '';
+    row.dataset.lastSynced = folder.lastSynced || '';
     row.dataset.nextBackupAt = folder.nextBackupAt || '';
-    row.querySelector('[data-folder-schedule]').hidden = folder.backupSchedule !== 'daily';
     const ignored = row.querySelector('[data-edit-ignored]');
     const count = folder.ignoredPathCount;
     const label = count ? `${count.toLocaleString()} ignored` : '';
@@ -334,6 +337,34 @@ function renderFolders(folders) {
     ignored.hidden = !count;
   }
   renderFolderStatuses(protectionSummary);
+}
+
+function renderBackupTime(slot, value, empty) {
+  const at = new Date(value || NaN);
+  if (!Number.isFinite(at.getTime())) {
+    if (slot.firstElementChild || slot.textContent !== empty) slot.textContent = empty;
+    return;
+  }
+  let time = slot.firstElementChild;
+  if (!time) {
+    time = document.createElement('time');
+    slot.replaceChildren(time);
+  }
+  setRelativeTime(time, at.toISOString());
+}
+
+function renderBackupTimes(row, stats) {
+  const times = row.querySelector('[data-backup-times]');
+  times.hidden = row.dataset.folderProtected === '0';
+  if (times.hidden) return;
+  renderBackupTime(times.querySelector('[data-last-backup]'), row.dataset.lastSynced, 'Not yet');
+  const daily = row.dataset.backupSchedule === 'daily';
+  const paused = stats?.backupBlock === 'Cloud backups paused';
+  const running = Boolean(stats?.progress);
+  const nextAt = stats?.retryAt || (daily ? Number(row.dataset.nextBackupAt) : 0);
+  const nextLabel = running ? 'In progress' : paused ? 'Paused' : stats?.backupBlock ? 'Waiting for Cloud'
+    : !daily ? 'On change' : stats?.waitingForIdle ? 'When idle' : 'Due now';
+  renderBackupTime(times.querySelector('[data-next-backup]'), !running && !paused && nextAt > Date.now() ? nextAt : null, nextLabel);
 }
 
 let protectionSummaryPending = false;
@@ -344,6 +375,7 @@ function renderFolderStatuses(summary) {
   for(const row of $('#folders').querySelectorAll('[data-folder-path]')){
     const stats=folderStatsByPath.get(String(row.dataset.folderPath||'').replace(/[\\/]+$/,'').toLowerCase());
     if (stats) renderSourceStats(row, stats);
+    renderBackupTimes(row, stats);
     if (setFolderActivity(row, nativeFolderActivity(stats))) continue;
     const detail=row.querySelector('[data-folder-coverage]');
     detail.hidden=true;
@@ -402,9 +434,7 @@ function renderFolderStatuses(summary) {
     if(!stats?.lastSynced){
       setFolderStatus(row, 'Waiting for first backup', 'working');
     }else if(scheduled && (preparing || Number(source.pendingFiles))){
-      setFolderStatus(row, 'Next backup');
-      detail.textContent = formatBackupTime(stats.nextBackupAt);
-      detail.hidden = false;
+      setFolderStatus(row, 'Backup scheduled');
       continue;
     }else if(coverageStale){
       setFolderStatus(row, 'Last Cloud sync complete');

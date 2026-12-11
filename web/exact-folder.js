@@ -48,12 +48,19 @@ function describeFolder(source, kind, browserId = '') {
   const treeRoot = sourceTreePath(rootPath, kind, source.sourceName || device);
   const separator = rootPath.includes('\\') ? '\\' : '/';
   const label = parent.length ? [rootPath.replace(/[\\/]+$/, ''), ...parent].filter(Boolean).join(separator) : rootPath;
-  return { kind, device, browserId, path:[treeRoot, ...parent].filter(Boolean).join('/'), label:label || parent.join('/') || source.sourceName || device,
+  const windows = kind !== 'browser' && /^(?:[a-z]:[\\/]|\\\\|\/\/)/i.test(rootPath);
+  return { kind, device, browserId, windows, path:[treeRoot, ...parent].filter(Boolean).join('/'), label:label || parent.join('/') || source.sourceName || device,
     ...(!CLIENT && { sourceName:source.sourceName, relativePath:parent.join('/') }) };
 }
 
 export function sourceFolders(hash, data, local) {
   const candidates = [];
+  if (CLIENT && !local) {
+    const file = library()?.file(hash);
+    if (file?.localManaged && file.rootPath) {
+      candidates.push(describeFolder({ rootPath:file.rootPath, path:file.originalPath, deviceName:file.deviceName }, 'local'));
+    }
+  }
   const locations = new Map((local?.locations || []).filter(location => location.kind === 'local').map(location => [location.id, location]));
   for (const [, id, path] of local?.files || []) {
     const location = locations.get(id);
@@ -68,7 +75,8 @@ export function sourceFolders(hash, data, local) {
   return candidates.filter(folder => {
     if (!folder) return false;
     if (folder.kind === 'recorded' && folder.device === 'Browser' && browserPaths.has(folder.path)) return false;
-    const key = JSON.stringify([folder.browserId || folder.device, folder.path]);
+    const key = folder.windows ? JSON.stringify(['windows', folder.device.toLowerCase(), folder.path.toLowerCase()])
+      : JSON.stringify([folder.browserId || folder.device, folder.path]);
     if (seen.has(key)) return false;
     seen.add(key);
     folder.name = parts(folder.label).at(-1) || folder.label;

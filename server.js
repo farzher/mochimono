@@ -491,7 +491,7 @@ const server = http.createServer({ requestTimeout:30 * 60_000 }, async (req, res
       // Catalog metadata can be read or published without taking inventory.
       // Operations that change media files still wait for quota accounting.
       const read = req.method === 'GET' || req.method === 'HEAD';
-      const catalogOnly = req.method === 'POST' && /^\/api\/(?:thumbs\/check|objects\/check|sources(?:\/publish)?|imports(?:\/\d+)?|import-roots|import-scope|file-dates|media-metadata\/[a-f0-9]{64}|protection\/(?:plan|rules\/import\/\d+|(?:intents|source-replicas)\/[^/]+))$/.test(url.pathname);
+      const catalogOnly = req.method === 'POST' && /^\/api\/(?:thumbs\/check|objects\/check|sources(?:\/publish)?|imports(?:\/\d+)?|import-roots|import-scope|file-dates|media-metadata\/[a-f0-9]{64}|protection\/(?:plan|rules\/import\/\d+|(?:intents|source-replicas|source-coverage)\/[^/]+))$/.test(url.pathname);
       const needsInventory = read ? ['/api/stats', '/api/catalog/export'].includes(url.pathname) : !catalogOnly;
       if (needsInventory) await ensureQuota();
       if (res.destroyed) return;
