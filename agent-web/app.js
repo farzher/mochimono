@@ -317,7 +317,7 @@ function renderBackupTimes(row, stats) {
   const running = Boolean(stats?.progress);
   const nextAt = stats?.retryAt || (daily ? Number(row.dataset.nextBackupAt) : 0);
   const nextLabel = running ? 'In progress' : paused ? 'Paused' : stats?.backupBlock ? 'Waiting for Cloud'
-    : !daily ? 'On change' : stats?.waitingForIdle ? 'When idle' : 'Due now';
+    : !daily ? 'Media on change' : stats?.waitingForIdle ? 'When idle' : 'Due now';
   renderBackupTime(times.querySelector('[data-next-backup]'), !running && !paused && nextAt > Date.now() ? nextAt : null, nextLabel);
 }
 
@@ -375,10 +375,10 @@ function backgroundActivity(_job, previews = {}) {
   $('#activity').innerHTML = `<span><strong>Thumbnails</strong>${active ? ` · ${active} generating` : ''}${queued ? ` · ${queued.toLocaleString()} queued` : ''}</span><div class="progress-bar indeterminate"><i style="width:32%"></i></div>`;
 }
 
-async function refreshLibrary() {
+async function refreshLibrary(options) {
   const frame = $('#filesFrame')?.contentWindow;
   try {
-    await frame?.mochimonoLibrary?.refresh?.();
+    await frame?.mochimonoLibrary?.refresh?.(options);
     await frame?.mochimonoLocations?.refresh?.();
   } catch { if (frame) frame.location.reload(); }
 }
@@ -421,7 +421,10 @@ function applyState(current) {
     const success = current.job.status === 'done';
     toast(finishedToast(current.job));
     if (success && ['sync', 'verify', 'restore'].includes(current.job.type) && !current.job.result?.unchanged) refreshLibrary();
-    if (current.job.type === 'protection') window.dispatchEvent(new Event('mochimono:protection-changed'));
+    if (current.job.type === 'protection') {
+      if (success) refreshLibrary({ force:false });
+      window.dispatchEvent(new Event('mochimono:protection-changed'));
+    }
     if (!$('#storagePane')?.hidden && ['backup', 'verify', 'restore'].includes(current.job.type)) backups(true);
   }
   if (!$('#storagePane')?.hidden && Date.now() - lastBackupRefresh > 60_000) backups();

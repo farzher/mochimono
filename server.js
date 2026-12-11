@@ -21,7 +21,6 @@ import { handleBrowse, warmHostedTimeline } from './browse-server.js';
 import { handleRepresentationPolicyServer } from './representation-policy-server.js';
 import { handleSourceScopeServer } from './source-scope-server.js';
 import { startServerThumbnailWorker } from './lib/server-thumbnail-worker.js';
-import { warmStorageIdentity } from './lib/storage-identity.js';
 
 const socketPath = process.env.MOCHIMONO_LIBRARY_SOCKET;
 const handleFriendSignaling = socketPath ? null : (await import('./friend-signaling-server.js')).handleFriendSignaling;
@@ -496,7 +495,6 @@ const server = http.createServer({ requestTimeout:30 * 60_000 }, async (req, res
 function listening() {
   if (socketPath) process.send('ready');
   else console.log(`Mochimono listening on http://${HOST}:${PORT}`);
-  void warmStorageIdentity();
   setImmediate(warmHostedTimeline);
   startServerThumbnailWorker(() => activeUploads > 0 || Date.now() - Math.max(lastUploadAt, lastBackupRequestAt) < 2000, initializeQuota);
 }

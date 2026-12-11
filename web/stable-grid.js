@@ -247,9 +247,10 @@ function backupBadge(item) {
   if(!state)return '';
   const value={
     protected:['','Backed up'],
-    'backing-up':['','Backing up'],
+    'one-copy':['1','One copy · no redundancy'],
+    'not-backed-up':['—','Not backed up'],
     'needs-backup':['','Needs backup'],
-    'remote-only':['☁','Remote only'],
+    'remote-only':['☁','Stored without a source'],
     unlinked:['?','Needs review']
   }[state];
   return value?`<span class="file-backup-badge ${state}" role="img" title="${value[1]}" aria-label="${value[1]}">${value[0]}</span>`:'';

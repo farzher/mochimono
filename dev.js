@@ -53,7 +53,6 @@ console.log('');
 run('server-entry.js', {
   MOCHIMONO_TOKEN: token,
   MOCHIMONO_DATA: devData,
-  MOCHIMONO_DEV_PREVIEW: '1',
   HOST: '0.0.0.0',
   PORT: '8642'
 });

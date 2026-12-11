@@ -40,7 +40,8 @@ async function enrichManagedCopies(state, hash) {
   ]);
   const locations = new Map((detail?.local?.locations || []).map(location => [location.id,location]));
   const paths = new Map();
-  for (const [,id,path] of detail?.local?.files || []) {
+  const present = new Set();
+  for (const [,id,path,onDisk] of detail?.local?.files || []) {
     const location = locations.get(id);
     if (!location) continue;
     const device = location.deviceName || 'This PC';
@@ -48,18 +49,22 @@ async function enrichManagedCopies(state, hash) {
     const full = `${root}${root.includes('\\') ? '\\' : '/'}${path}`;
     if (!paths.has(device)) paths.set(device,[]);
     paths.get(device).push(full);
+    if (onDisk) present.add(device);
   }
   const connected = drives?.backups && new Map(drives.backups.map(backup => [backup.meta?.id, backup.path]));
   const displayCopies = copies.map(copy => {
     const drivePath = copy.kind === 'backup' ? connected?.get(copy.id) : '';
     return {
       ...copy,
+      presentHere:copy.kind === 'source' && present.has(copy.deviceName),
       available:copy.kind === 'primary' ? true : copy.kind === 'backup' && connected ? connected.has(copy.id) : undefined,
       paths:copy.kind === 'source' ? paths.get(copy.deviceName) || [] : drivePath ? [drivePath] : []
     };
   });
   for (const [device,localPaths] of paths) {
-    if (!displayCopies.some(copy => copy.kind === 'source' && copy.deviceName === device)) displayCopies.push({kind:'source',name:device,paths:localPaths,representation:'original',verified:false});
+    if (!displayCopies.some(copy => copy.kind === 'source' && copy.deviceName === device)) displayCopies.push({
+      kind:'source', name:device, paths:localPaths, representation:'original', verified:false, presentHere:present.has(device)
+    });
   }
   return { ...state, displayCopies, freePath:free?.path };
 }
@@ -80,26 +85,34 @@ function protectionOverview(state, pending, remoteOnly, options) {
 
 function missingLabel(state) {
   const missing = [];
-  if (state?.missing?.copies) missing.push(`${state.missing.copies} more verified Original ${state.missing.copies === 1 ? 'copy' : 'copies'} on separate drives`);
+  if (state?.missing?.copies) {
+    if (state.status?.unknownStorage && state.status.originals >= state.target?.copies) {
+      missing.push('confirmation that the verified Originals are on separate drives');
+    } else {
+      missing.push(`${state.missing.copies} more verified Original ${state.missing.copies === 1 ? 'copy' : 'copies'} on separate drives`);
+    }
+  }
   if (state?.missing?.managed) missing.push('a managed backup');
   if (state?.status?.unsavedKeys) missing.push('recovery key saved outside this PC');
   if (state?.missing?.remote || state?.missing?.sites) missing.push('verified off-site placement');
   return missing.length ? `Needs ${missing.join(' · ')}` : 'Needs protection';
 }
 
-function protectionCopyCard(copy) {
+function protectionCopyCard(copy, separateDrives) {
   const source = copy.kind === 'source';
   const primary = copy.kind === 'primary';
   const peer = copy.kind === 'peer';
   const role = source ? 'Source' : peer ? 'Encrypted backup' : primary ? 'Mochimono server' : 'Backup';
   const restriction = copy.encrypted && copy.recoveryReady !== true ? 'Recovery key not saved' : copy.reliability === 'low' ? 'Does not count toward protection' : '';
-  const status = copy.available === false ? 'Offline' : !copy.verified ? 'Unverified' : restriction ? 'Needs review' : 'Verified';
-  const lastSeen = status === 'Offline' ? copy.lastSeen : source && status !== 'Verified' ? copy.verifiedAt : '';
+  const status = copy.available === false ? 'Offline' : !copy.verified ? (copy.presentHere ? 'On this PC' : 'Unverified') : restriction ? 'Needs review' : 'Verified';
+  const lastSeen = status === 'Offline' ? copy.lastSeen : source && status === 'Unverified' ? copy.verifiedAt : '';
   const recency = lastSeen ? `Seen ${copyAge(lastSeen)}` : '';
+  const coverage = copy.presentHere && !copy.verified ? 'Not counted in backup coverage yet'
+    : separateDrives && copy.verified && copy.representation === 'original' && !copy.failureDomain && !copy.place ? 'Drive not identified' : '';
   const title = primary ? role : copy.name || copy.deviceName || role;
   const format = copy.representation === 'compact' ? 'Squished copy' : '';
   return copyCard({ title, icon:source ? 'computer' : primary ? 'mochi' : peer ? 'cloud' : 'drive',
-    meta:[format, copy.place !== title && copy.place, restriction || recency].filter(Boolean).join(' · '), status, tone:status === 'Verified' ? 'good' : 'warn', paths:copy.paths, filePaths:source, verifiedAt:copy.verifiedAt });
+    meta:[format, copy.place !== title && copy.place, restriction || coverage || recency].filter(Boolean).join(' · '), status, tone:status === 'Verified' ? 'good' : 'warn', paths:copy.paths, filePaths:source, verifiedAt:copy.verifiedAt });
 }
 
 function sectionHtml(state, hash) {
@@ -113,7 +126,7 @@ function sectionHtml(state, hash) {
     const suffix = value === 'inherit' ? ` (${inheritedName})` : ` · ${LEVEL_HINTS[value] || ''}`;
     return `<option value="${value}" ${value === selected ? 'selected' : ''}>${label}${suffix}</option>`;
   }).join('');
-  const copyCards = (state.displayCopies || state.copies || []).map(protectionCopyCard).join('');
+  const copyCards = (state.displayCopies || state.copies || []).map(copy => protectionCopyCard(copy, state.target?.devices > 1)).join('');
   const locations = copyCards ? `<div class="viewer-copy-grid">${copyCards}</div>` : '<p class="viewer-info-empty">No known copies.</p>';
   const freeAction = state.freePath ? `<div class="protection-review-actions"><button type="button" data-free-local="${esc(state.freePath)}">Free up space on this PC</button></div>` : '';
   const badge=unlinked?'Needs review':remoteOnly?'Remote only':pending?'Waiting for backup':state.meets?(state.level==='disposable'?'One copy':'Backed up'):'Needs backup';
@@ -152,7 +165,7 @@ async function decorateDetails() {
   const isCurrent = section => section?.isConnected && !panel.hidden && hash === currentHash();
   let state;
   try {
-    state = await jsonRequest(`/api/protection/objects/${hash}?display=1`, { signal:AbortSignal.timeout(6000) });
+    state = await jsonRequest(`/api/protection/objects/${hash}`, { signal:AbortSignal.timeout(6000) });
     if (!state || !Array.isArray(state.copies)) throw new Error('Invalid backup status');
     if (!isCurrent(copySection)) return;
     copySection.outerHTML = sectionHtml(state, hash);
@@ -178,7 +191,7 @@ async function updateLevel(select) {
   select.disabled = true;
   const status = section.querySelector('[data-protection-status]');
   try {
-    const state = await enrichManagedCopies(await jsonRequest(`/api/protection/objects/${hash}/level?display=1`, {
+    const state = await enrichManagedCopies(await jsonRequest(`/api/protection/objects/${hash}/level`, {
       method:'POST', body:JSON.stringify({ level:select.value })
     }), hash);
     section.outerHTML = sectionHtml(state, hash);
@@ -227,7 +240,7 @@ async function keepRemote(button) {
   const status=section.querySelector('[data-protection-status]');
   try{
     await jsonRequest('/api/protection/lifecycle',{method:'POST',body:JSON.stringify({hashes:[hash],mode:'remote-only'})});
-    const state=await enrichManagedCopies(await jsonRequest(`/api/protection/objects/${hash}?display=1`),hash);
+    const state=await enrichManagedCopies(await jsonRequest(`/api/protection/objects/${hash}`),hash);
     section.outerHTML=sectionHtml(state,hash);
     await window.mochimonoLibrary?.refresh?.();
     window.dispatchEvent(new CustomEvent('mochimono:protection-changed',{detail:{hash,state}}));

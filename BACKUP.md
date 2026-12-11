@@ -149,7 +149,7 @@ Two representations on one physical drive are one independent recovery destinati
 
 ## Backup health
 
-The Backup overview and Storage map count source paths, not distinct file contents. Two paths with identical contents count as two files, even if storage and the Library deduplicate them. Remote only and **Unlinked / Needs review** are shown separately. Backup status uses actual placement except when previewing the backup UI with `npm run dev` (see `README.md`).
+The Backup overview and Storage map count source paths, not distinct file contents. Two paths with identical contents count as two files, even if storage and the Library deduplicate them. Remote only and **Unlinked / Needs review** are shown separately. The Mochimono server counts as one independent storage location. Attached drives still use physical disk identity so partitions of the same drive do not count twice. Off-site goals still depend on configured places.
 
 Files that are still preparing/uploading remain in the managed denominator. They therefore show honestly as not yet protected instead of disappearing until upload completes.
 
@@ -219,6 +219,8 @@ Backup aggregate rows open those exact Library views.
 File cards may show Backed up, One copy, Waiting for backup, Needs backup, Not backed up, Stored without a source, or Needs review.
 
 ## Automatic backup
+
+**Media on change** backs up new or changed photos and videos in protected native folders after a short settling delay. Other included files are backed up during scheduled reconciles, not on every edit. **Daily** waits for the daily backup for all included files.
 
 Automatic backup is On or Paused. Paused stops automatic Original source uploads and additional local/Friend placement; locally indexing folders remains possible. Explicit Back up now overrides the pause. Work scheduling is automatic: focused Mochimono windows run promptly; unattended indexing, previews, hashing, and backups wait for 60 seconds of inactivity and low CPU use. Work yields between items and transfer chunks when activity returns; media workers use low process priority. Browser folders participate in the Backup screen’s manual action before destination placement starts.
 

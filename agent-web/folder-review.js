@@ -108,7 +108,7 @@ export async function reviewFolders(paths, { goal, scope, backupSchedule } = {})
     <p data-review-detail>Scanning locally…</p>
     <div class="backup-fields"><label>Backup plan<select data-review-goal><option value="browse">Don’t back up</option><option value="normal">Back up</option><option value="${item.goal === 'critical' ? 'critical' : 'important'}">Back up off-site</option>${item.goal==='disposable'?'<option value="disposable">Keep current storage setting</option>':''}</select></label>
     <label>Include<select data-review-scope><option value="all">All files</option><option value="media">Media</option></select></label>
-    <label data-review-schedule-field ${item.goal === 'browse' ? 'hidden' : ''}>Automatic backup<select data-review-schedule><option value="on-change">On change</option><option value="daily">Daily</option></select></label></div></section>`).join('');
+    <label data-review-schedule-field ${item.goal === 'browse' ? 'hidden' : ''}>Automatic backup<select data-review-schedule><option value="on-change">Media on change</option><option value="daily">Daily</option></select></label></div></section>`).join('');
   for (const [index,item] of items.entries()) {
     const row = list.children[index];
     row.querySelector('[data-review-goal]').value = item.goal;

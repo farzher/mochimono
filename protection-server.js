@@ -1,9 +1,8 @@
-import { db, json, now, readJson, DATA_DIR, devPreview, catalogVersion, thumbnailReadsBusy, yieldToBrowse as yieldToRequests } from './lib/server-context.js';
+import { db, json, now, readJson, DATA_DIR, catalogVersion, thumbnailReadsBusy, yieldToBrowse as yieldToRequests } from './lib/server-context.js';
 import { objectPath, removeObject } from './lib/store.js';
 import { stat } from 'node:fs/promises';
 import { cleanupThumbnail, THUMB_VERSION } from './thumbnail-server.js';
 import { BACKUP_TARGETS, evaluateBackup } from './lib/backup-health.js';
-import { storageIdentity } from './lib/storage-identity.js';
 import { catalogVisible, originalStored, sourceUpsert } from './lib/db.js';
 
 const LEVELS = ['disposable', 'normal', 'important', 'critical'];
@@ -220,6 +219,7 @@ function locationJson(row) {
 
 function placementFor(id) {
   const row = db.prepare('SELECT machine,failure_domain AS failureDomain,place FROM storage_placement WHERE location_id=?').get(id);
+  if (id === 'primary') return { failureDomain:'primary', place:row?.place || '' };
   const recovery=db.prepare('SELECT key_saved AS keySaved FROM storage_recovery WHERE location_id=?').get(id);
   if (!row) return { machine:'', failureDomain:'', place:'', recoveryReady:recovery ? Boolean(recovery.keySaved) : undefined };
   row.recoveryReady=recovery ? Boolean(recovery.keySaved) : undefined;
@@ -240,9 +240,8 @@ function sourcePlacementFor(device){
 }
 
 function normalizeLocation(id, input, previous) {
-  const kind = ['primary','source','backup','peer'].includes(input.kind)
-    ? input.kind
-    : previous?.kind || (id === 'primary' ? 'primary' : 'backup');
+  const kind = id === 'primary' ? 'primary' : ['source','backup','peer'].includes(input.kind)
+    ? input.kind : previous?.kind || 'backup';
   const reliability = ['low','normal','high'].includes(input.reliability)
     ? input.reliability
     : previous?.reliability || 'normal';
@@ -279,37 +278,22 @@ function saveLocation(id, input = {}) {
   const placement = db.prepare(`INSERT INTO storage_placement(location_id,machine,failure_domain,place) VALUES(?,?,?,?)
     ON CONFLICT(location_id) DO UPDATE SET machine=excluded.machine,failure_domain=excluded.failure_domain,place=excluded.place
     WHERE (machine,failure_domain,place) IS NOT (excluded.machine,excluded.failure_domain,excluded.place)`)
-    .run(id, String(input.machine ?? previous?.machine ?? '').slice(0,240), String(input.failureDomain ?? previous?.failure_domain ?? '').slice(0,300), String(input.place ?? previous?.place ?? '').trim().slice(0,120));
+    .run(id, id === 'primary' ? '' : String(input.machine ?? previous?.machine ?? '').slice(0,240),
+      id === 'primary' ? 'primary' : String(input.failureDomain ?? previous?.failure_domain ?? '').slice(0,300),
+      String(input.place ?? previous?.place ?? '').trim().slice(0,120));
   const recovery = input.recoveryReady === undefined ? null : db.prepare(`INSERT INTO storage_recovery(location_id,key_saved) VALUES(?,?)
     ON CONFLICT(location_id) DO UPDATE SET key_saved=excluded.key_saved WHERE key_saved IS NOT excluded.key_saved`)
     .run(id, Number(input.recoveryReady === true));
-  if (material || placement.changes || recovery?.changes) invalidate();
+  if (material || placement.changes || recovery?.changes) {
+    if (id === 'primary') bumpCatalog();
+    invalidate();
+  }
   return locationJson(db.prepare('SELECT * FROM storage_locations WHERE id=?').get(id));
 }
 
-function primaryLocation(readOnly = false) {
-  const identity = storageIdentity(DATA_DIR, { background:true });
-  const localPlace=identity.machine ? db.prepare(`SELECT sp.place FROM storage_placement sp JOIN storage_locations sl ON sl.id=sp.location_id
-    WHERE sl.kind='source' AND sp.machine=? AND sl.last_seen>? ORDER BY sl.last_seen DESC LIMIT 1`).get(identity.machine,new Date(Date.now()-5*60_000).toISOString()) : null;
-  let row = db.prepare("SELECT * FROM storage_locations WHERE id='primary'").get();
-  if (readOnly) {
-    const location = locationJson(row);
-    return { id:'primary', kind:'primary', name:'Mochimono', reliability:'normal', remote:true, ...location, ...identity,
-      place:localPlace?.place ?? (location?.failureDomain === identity.failureDomain ? location?.place || '' : '') };
-  }
-  if (!row) {
-    saveLocation('primary', {
-      name: 'Mochimono', kind: 'primary', deviceName: 'Mochimono server',
-      site: 'Mochimono server', reliability: 'normal', remote: true, encrypted: false
-    });
-    row = db.prepare("SELECT * FROM storage_locations WHERE id='primary'").get();
-  }
-  const placement = placementFor('primary');
-  if (placement.failureDomain !== identity.failureDomain || (localPlace && placement.place!==localPlace.place)) {
-    saveLocation('primary', { ...identity, ...(localPlace ? {place:localPlace.place} : {}) });
-    row = db.prepare("SELECT * FROM storage_locations WHERE id='primary'").get();
-  }
-  return locationJson(row);
+function primaryLocation() {
+  const row = db.prepare("SELECT * FROM storage_locations WHERE id='primary'").get();
+  return row ? locationJson(row) : { ...normalizeLocation('primary', {}), failureDomain:'primary', place:'' };
 }
 
 function folderGoals() {
@@ -459,15 +443,6 @@ function protectionState(hash, { excludeSourceDevice = '' } = {}) {
   return { object: { ...object, size: Number(object.size) || 0 }, level, overrideLevel, inheritedLevel:inherited, lifecycle, protectionState, excluded, ...evaluated, copies };
 }
 
-const previewPlacement = copy => copy.id === 'primary' ? {...copy, failureDomain:'dev:server', place:'Development server'} : copy;
-
-function protectionView(state) {
-  if (!devPreview || !state) return state;
-  const evaluated = evaluateBackup(state.target,state.copies.map(previewPlacement));
-  return { ...state, ...evaluated, protectionState:!state.excluded && state.lifecycle === 'current'
-    ? (evaluated.meets ? 'protected' : 'needs-backup') : state.protectionState };
-}
-
 const intentFields = `device_name AS deviceName,root_path AS rootPath,relative_path AS relativePath,
     object_hash AS hash,size,import_id AS importId,updated_at AS publishedAt`;
 const includedIntent = `NOT EXISTS(SELECT 1 FROM ignored_hashes WHERE hash=intent.object_hash)
@@ -491,7 +466,7 @@ function publishingDevices() {
   return new Set(db.prepare('SELECT device_name FROM protection_intent_publications WHERE complete=0').all().map(row => row.device_name));
 }
 
-function protectionPage(hashes, { primary = primaryLocation(true), goals = folderGoals(), placements = new Map(), display = devPreview, pending = false, compact = false, details = true } = {}) {
+function protectionPage(hashes, { primary = primaryLocation(), goals = folderGoals(), placements = new Map(), pending = false, compact = false, details = true } = {}) {
   const scope = column => ` AND ${column} IN (SELECT value FROM json_each(?))`;
   const params = [JSON.stringify(hashes)];
   const objects = db.prepare(`SELECT hash,size,mime FROM objects WHERE ${pending ? catalogVisible() : "state='active'"}${scope('hash')} ORDER BY hash`).all(...params);
@@ -539,7 +514,6 @@ function protectionPage(hashes, { primary = primaryLocation(true), goals = folde
       copies.push({ ...copy, ...placement });
     }
   };
-  if (display) primary = previewPlacement(primary);
   placements.set('primary', primary);
   const originals = db.prepare(`SELECT o.hash, i.verified_at AS verifiedAt
     FROM objects o LEFT JOIN object_integrity i ON i.hash=o.hash
@@ -621,7 +595,7 @@ async function yieldSummary() {
 }
 
 function protectionSummary() {
-  if (summaryCache && (Date.now() - summaryCache.at < 60_000 || summaryCache.key === summaryKey(primaryLocation(true)))) return summaryCache.value;
+  if (summaryCache && (Date.now() - summaryCache.at < 60_000 || summaryCache.key === summaryKey(primaryLocation()))) return summaryCache.value;
   if (summaryPending) return null;
   for (const [key, until] of sourcePublications) if (until <= Date.now()) sourcePublications.delete(key);
   if (sourcePublications.size || planPending) return null;
@@ -635,7 +609,7 @@ function protectionSummary() {
 async function buildProtectionSummary() {
   const started = Date.now();
   await yieldSummary();
-  const primary = primaryLocation(true), goals = folderGoals(), placements = new Map();
+  const primary = primaryLocation(), goals = folderGoals(), placements = new Map();
   const revision = protectionRevision, key = summaryKey(primary);
   const levels = Object.fromEntries(LEVELS.map(level => [level,{files:0,bytes:0,needsProtection:0,protectedFiles:0}]));
   const imports = new Map(), sources = new Map(), publishing = publishingDevices();
@@ -761,8 +735,8 @@ const mapRemoteOnly = db.prepare(`SELECT EXISTS(SELECT 1 FROM object_lifecycle l
 let mapIndex, remoteIndex, mapVersion;
 const mapPages = new Map();
 function storageMap(excludedIds, query) {
-  const primary = primaryLocation(true);
-  const version = JSON.stringify([protectionRevision, catalogVersion(), primary.failureDomain, primary.place]);
+  const primary = primaryLocation();
+  const version = JSON.stringify([protectionRevision, catalogVersion()]);
   if (version !== mapVersion) {
     mapVersion = version;
     remoteIndex = null;
@@ -772,7 +746,7 @@ function storageMap(excludedIds, query) {
   const registered = db.prepare(`SELECT sl.id,sl.name,COALESCE(sp.failure_domain,'') AS failureDomain
     FROM storage_locations sl LEFT JOIN storage_placement sp ON sp.location_id=sl.id
     WHERE sl.id!='primary' ORDER BY sl.kind,sl.name`).all();
-  registered.unshift(devPreview ? previewPlacement(primary) : primary);
+  registered.unshift(primary);
   const drives = new Map(), excludedDomains = new Set();
   for (const {id,name,failureDomain} of registered) {
     const key = failureDomain || id;
@@ -867,7 +841,7 @@ async function planProtection(requested, work) {
   const primary = primaryLocation(), goals = folderGoals(), placements = new Map();
   const revision = protectionRevision;
   const publishing = publishingDevices();
-  const pageFor = hashes => protectionPage(hashes, {primary,goals,placements,display:false,details:false});
+  const pageFor = hashes => protectionPage(hashes, {primary,goals,placements,details:false});
   const pause = async () => {
     await yieldToRequests();
     if (Date.now() - work.polledAt > 60_000) throw Object.assign(new Error('Backup plan was not collected'), {status:409});
@@ -1241,7 +1215,7 @@ export async function handleProtectionServer(req, res, url) {
     }
     invalidate();
     const state = protectionState(hash);
-    json(res, 200, url.searchParams.has('display') ? protectionView(state) : state);
+    json(res, 200, state);
     return true;
   }
 
@@ -1249,13 +1223,13 @@ export async function handleProtectionServer(req, res, url) {
   if (objectDetail && req.method === 'GET') {
     const state = protectionState(objectDetail[1], { excludeSourceDevice: String(url.searchParams.get('excludeSourceDevice') || '') });
     if (!state) json(res, 404, { error: 'Object not found' });
-    else json(res, 200, url.searchParams.has('display') ? protectionView(state) : state);
+    else json(res, 200, state);
     return true;
   }
 
   if (req.method === 'GET' && url.pathname === '/api/protection/locations') {
     const locations = db.prepare("SELECT * FROM storage_locations WHERE id!='primary' ORDER BY kind,name").all().map(locationJson);
-    json(res, 200, { locations:[primaryLocation(true), ...locations] });
+    json(res, 200, { locations:[primaryLocation(), ...locations] });
     return true;
   }
 
@@ -1280,7 +1254,7 @@ export async function handleProtectionServer(req, res, url) {
       const hashes = readActiveHashes.all(cursor).map(row => row.hash);
       if (!hashes.length) break;
       cursor = hashes.at(-1);
-      const page = protectionPage(hashes,{primary,goals,placements,display:false,compact:true,details:false});
+      const page = protectionPage(hashes,{primary,goals,placements,compact:true,details:false});
       for (const {hash,size} of page.objects) {
         const state = page.states.get(hash), copies = page.copiesByHash.get(hash) || [];
         if (state.lifecycle === 'unlinked' || !copies.some(copy => copy.id === id)) continue;
@@ -1362,7 +1336,7 @@ export async function handleProtectionServer(req, res, url) {
         saveCoverageVersion.run(device, 'intents', scanId);
         saveCoverageVersion.run(device, 'replicas', scanId);
       }
-      if (changedIntents) bumpCatalog();
+      if (changedIntents || changedReplicas) bumpCatalog();
       db.exec('COMMIT');
     } catch (error) {
       try { db.exec('ROLLBACK'); } catch {}
@@ -1437,6 +1411,7 @@ export async function handleProtectionServer(req, res, url) {
         db.prepare('DELETE FROM source_replicas WHERE lower(device_name)=lower(?) AND scan_id<>?').run(device, scanId);
         saveLocation(`source:${device}`,location);
         db.prepare('UPDATE source_inventory_state SET complete=1 WHERE device_name=?').run(device);
+        bumpCatalog();
       }
       db.exec('COMMIT');
     } catch (error) {
@@ -1455,7 +1430,9 @@ export async function handleProtectionServer(req, res, url) {
     const remove = db.prepare('DELETE FROM source_replicas WHERE lower(device_name)=lower(?) AND object_hash=?');
     try {
       db.exec('BEGIN IMMEDIATE');
-      for (const hash of hashes) remove.run(device, hash);
+      let changed = 0;
+      for (const hash of hashes) changed += Number(remove.run(device, hash).changes);
+      if (changed) bumpCatalog();
       if (hashes.length) clearCoverageVersion.run(device, 'replicas');
       db.exec('COMMIT');
     } catch (error) {

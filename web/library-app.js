@@ -455,10 +455,10 @@ function backupBadgeState(file) {
   const state=String(file.protectionState||'');
   if(lifecycle==='unlinked')return 'unlinked';
   if(lifecycle==='remote-only')return file.protected===false?'needs-backup':file.protectionLevel==='disposable'?'one-copy':'remote-only';
-  if(['preparing','pending'].includes(state))return 'backing-up';
   if(state==='protected'||file.protected===true)return file.protectionLevel==='disposable'?'one-copy':'protected';
-  if(lifecycle==='current'||file.backupIntent===true)return 'needs-backup';
-  return file.serverStored===false && !file.backupCount ? 'not-backed-up' : '';
+  if(state==='needs-backup')return 'needs-backup';
+  // Local index rows indicate backup intent, not transfer progress or confirmed coverage.
+  return !file.backupIntent && file.serverStored===false && !file.backupCount ? 'not-backed-up' : '';
 }
 
 function backupBadgeMarkup(file, viewer = false) {
@@ -468,7 +468,6 @@ function backupBadgeMarkup(file, viewer = false) {
     protected:['','Backed up'],
     'one-copy':['1','One copy · no redundancy'],
     'not-backed-up':['—','Not backed up'],
-    'backing-up':['','Backing up'],
     'needs-backup':['','Needs backup'],
     'remote-only':['☁','Stored without a source'],
     unlinked:['?','Needs review']
@@ -1852,15 +1851,17 @@ window.mochimonoLibrary = {
           incoming.width = current.width;
           incoming.height = current.height;
         }
-        if(incoming.backupIntent===true&&current.lifecycle==='current'){
-          incoming.lifecycle='current';
-          incoming.protectionState=current.protectionState;
-          incoming.protectionLevel=current.protectionLevel;
-          incoming.protected=current.protected;
+        if (current.hash === hash && current.cloudBacked && incoming.backupIntent === true && !incoming.cloudBacked) {
+          incoming.lifecycle = current.lifecycle;
+          incoming.protectionState = current.protectionState;
+          incoming.protectionLevel = current.protectionLevel;
+          incoming.protected = current.protected;
         }
+        const previous = current.hash === hash ? current : { ...current, cloudBacked:false, serverStored:undefined,
+          backupCount:0, lifecycle:undefined, protectionState:undefined, protectionLevel:undefined, protected:undefined };
         const localRoots = [...new Set([...(current.localRoots || []), ...(incoming.localRoots || []), current.rootPath, incoming.rootPath].filter(Boolean))];
         const mergedImports = [...new Set([...(current.importIds || []), ...(incoming.importIds || [])])];
-        catalog[index] = normalizeFile({ ...current, ...incoming, localRoots, importIds:mergedImports,
+        catalog[index] = normalizeFile({ ...previous, ...incoming, localRoots, importIds:mergedImports,
           searchText:incoming.searchText && current.searchText?.includes(incoming.searchText) ? current.searchText : [current.searchText, incoming.searchText].filter(Boolean).join(' ') });
       } else {
         catalogIndex.set(hash, catalog.length);

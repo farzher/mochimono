@@ -42,7 +42,7 @@ Token      dev
 Data       ./dev-data
 ```
 
-`npm run dev` previews backup status and drive loss as if the local dev server were on a separate drive at another site. It does not create redundancy. Backup placement and destructive actions still use actual disk identities, as do backup status and drive-loss simulation outside the dev launcher.
+Mochimono counts the server as one independent storage location. For real backups, keep server data on storage separate from your sources and other backups. A local `npm run dev` server on the same drive does not create redundancy.
 
 Run separately with:
 

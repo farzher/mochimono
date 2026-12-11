@@ -99,9 +99,10 @@ function updateEditor() {
   find('[data-scope-label]').textContent = goal === 'browse' ? 'Library includes' : 'Backup includes';
   save.textContent = starting ? (current.browserId ? 'Start backup' : 'Review backup') : 'Save changes';
   scheduleSetting.hidden = Boolean(current.browserId) || goal === 'browse';
-  const daily = !scheduleSetting.hidden && choice(schedule) === 'daily';
-  find('[data-source-schedule-detail]').textContent = daily && current.backupSchedule !== 'daily'
-    ? 'Backs up once a day while the Agent is running.' : '';
+  const daily = choice(schedule) === 'daily';
+  find('[data-source-schedule-detail]').textContent = scheduleSetting.hidden ? ''
+    : daily ? 'Backs up once a day while the Agent is running.'
+    : choice(scope) === 'all' ? 'Other files back up daily.' : '';
   const scheduleChanged = !scheduleSetting.hidden && choice(schedule) !== current.backupSchedule;
   saveActions.hidden = !scheduleChanged && goal === current.goal && choice(scope) === current.scope;
   save.disabled = saving;
@@ -151,7 +152,7 @@ function openSettings(row) {
   const goals = goal === 'checking' ? [goal] : ['browse','normal',goal === 'critical' ? goal : 'important',...(goal === 'disposable' ? [goal] : [])];
   setChoices(plan, goals.map(value => [value, labels[value]]), goal);
   setChoices(scope, [['media', 'Media'], ['all', 'All files']], current.scope);
-  setChoices(schedule, [['on-change', 'On change'], ['daily', 'Daily']], current.backupSchedule);
+  setChoices(schedule, [['on-change', 'Media on change'], ['daily', 'Daily']], current.backupSchedule);
   plan.disabled = scope.disabled = goal === 'checking';
   error.textContent = '';
   find('[data-source-link]').hidden = !browserId || enabled;
