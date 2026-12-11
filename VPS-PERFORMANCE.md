@@ -15,6 +15,13 @@ The local-only Windows Agent was responsive. Hosted browsing and Cloud backups o
 - Visible browser-cache lookups no longer share the six download slots, and a newly visible viewport can cancel obsolete transfers. Revisioned HTTP cache entries can revalidate after the normal session check. Existing preview reads take priority over background indexing and optional FFmpeg starts. The worker and gateway now flush headers separately and log the wait for first body bytes on slow thumbnail requests.
 - No post-change timings collected.
 
+### Storage status and remaining read pressure — VPS redeploy and Agent update
+
+- Hosted `/api/stats` responds from gateway samples and does not wait for a library worker or `statfs`. Disk free is sampled separately; usage still comes from the exact media ledger. Pending or last-known readings can appear if the worker or disk is stalled. Storage details poll this status directly without waiting for Protection locations.
+- Cold folder/source/tag/group views page matching index entries rather than unrelated hashes. The browse projection also serves basic non-date sorts and supplies card metadata to the browser mirror when current. Cold text search still scans the matching scope but batches source text reads and no longer re-reads each card.
+- An unchanged Protection summary and the last unchanged backup catalog export are reused. Automatic scrubs yield to preview reads within large files as well as between files; SHA-256 verification and durable installs are unchanged.
+- No new VPS timings collected.
+
 ## Prior deployments
 
 ### Persistent media accounting — VPS redeploy and Agent update

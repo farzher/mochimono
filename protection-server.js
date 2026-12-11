@@ -1,4 +1,4 @@
-import { db, json, now, readJson, DATA_DIR, devPreview, catalogVersion, yieldToBrowse as yieldToRequests } from './lib/server-context.js';
+import { db, json, now, readJson, DATA_DIR, devPreview, catalogVersion, thumbnailReadsBusy, yieldToBrowse as yieldToRequests } from './lib/server-context.js';
 import { objectPath, removeObject } from './lib/store.js';
 import { stat } from 'node:fs/promises';
 import { cleanupThumbnail, THUMB_VERSION } from './thumbnail-server.js';
@@ -612,11 +612,17 @@ function protectionPage(hashes, { primary = primaryLocation(true), goals = folde
   return {states,objects,copiesByHash,references,overridden,levelsByHash};
 }
 
+function summaryKey(primary) {
+  return JSON.stringify([catalogVersion(), protectionRevision, primary.failureDomain, primary.place, primary.site, primary.reliability]);
+}
+
+async function yieldSummary() {
+  do { await yieldToRequests(); } while (thumbnailReadsBusy());
+}
+
 function protectionSummary() {
-  if (summaryCache) {
-    const age = Date.now() - summaryCache.at;
-    if (age < 60_000 || (age < 5 * 60_000 && summaryCache.version === catalogVersion())) return summaryCache.value;
-  }
+  if (summaryCache && (Date.now() - summaryCache.at < 60_000 || summaryCache.key === summaryKey(primaryLocation(true)))) return summaryCache.value;
+  if (summaryPending) return null;
   for (const [key, until] of sourcePublications) if (until <= Date.now()) sourcePublications.delete(key);
   if (sourcePublications.size || planPending) return null;
   if (summaryFailure && Date.now() - summaryFailure.at < 15_000) throw summaryFailure.error;
@@ -628,9 +634,9 @@ function protectionSummary() {
 
 async function buildProtectionSummary() {
   const started = Date.now();
-  await yieldToRequests();
+  await yieldSummary();
   const primary = primaryLocation(true), goals = folderGoals(), placements = new Map();
-  const revision = protectionRevision, version = catalogVersion();
+  const revision = protectionRevision, key = summaryKey(primary);
   const levels = Object.fromEntries(LEVELS.map(level => [level,{files:0,bytes:0,needsProtection:0,protectedFiles:0}]));
   const imports = new Map(), sources = new Map(), publishing = publishingDevices();
   const totals = {files:0,currentFiles:0,bytes:0,storedFiles:0,protectedFiles:0,protectedBytes:0,needsProtection:0,
@@ -677,7 +683,7 @@ async function buildProtectionSummary() {
     }
   };
   for (let after = '';;) {
-    await yieldToRequests();
+    await yieldSummary();
     if (revision !== protectionRevision || planPending) return;
     const {active,intended,end} = accountingPage(after);
     const wanted = new Set(intended);
@@ -712,7 +718,7 @@ async function buildProtectionSummary() {
     ORDER BY device_name,root_path,relative_path LIMIT ${PAGE}`);
   let cursor = {deviceName:'',rootPath:'',relativePath:''};
   for (;;) {
-    await yieldToRequests();
+    await yieldSummary();
     if (revision !== protectionRevision || planPending) return;
     const rows = preparing.all(cursor.deviceName,cursor.rootPath,cursor.relativePath);
     for (const intent of rows) {
@@ -730,7 +736,7 @@ async function buildProtectionSummary() {
   const value = {...totals, levels, imports:[...imports.values()], sources:[...sources.values()], trash, ignoredSourceFiles, generatedAt:now()};
   const finished = Date.now();
   if (finished - started >= 1000) console.warn(`Protection summary (${intents} intents, ${evaluated} evaluated objects): ${finished - started} ms`);
-  summaryCache = {value, at:finished, version};
+  summaryCache = {value, at:finished, key};
 }
 
 export function protectionCatalogStates(hashes){

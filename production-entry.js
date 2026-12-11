@@ -1,6 +1,6 @@
 import http from 'node:http';
-import { mkdir, chmod } from 'node:fs/promises';
-import { resolve } from 'node:path';
+import { mkdir, chmod, statfs } from 'node:fs/promises';
+import { join, resolve } from 'node:path';
 import { openAccounts, browserCookie } from './production-accounts.js';
 import { libraryWorkers } from './production-libraries.js';
 import { json, readJson } from './lib/server-http.js';
@@ -27,13 +27,67 @@ const handleFriendSignaling = process.env.MOCHIMONO_FRIEND_SIGNALING === '1'
 const unsafe = req => !['GET', 'HEAD', 'OPTIONS'].includes(req.method);
 const body = req => readJson(req, 8192);
 const hopHeaders = ['connection','keep-alive','proxy-connection','proxy-authenticate','proxy-authorization','upgrade','trailer','transfer-encoding','te'];
-const watchLatency = new Set(['/api/health', '/api/objects/check', '/api/objects/presence', '/api/stats', '/api/sources', '/api/sources/publish', '/api/imports',
-  '/api/browse', '/api/catalog', '/api/catalog/version', '/api/thumbs/check', '/api/thumbs/:hash',
+const watchLatency = new Set(['/api/health', '/api/objects/check', '/api/objects/presence', '/api/sources', '/api/sources/publish', '/api/imports',
+  '/api/browse', '/api/browse/folders', '/api/browse/mirror', '/api/catalog', '/api/catalog/version', '/api/catalog/export', '/api/thumbs/check', '/api/thumbs/:hash',
   '/api/protection/summary', '/api/protection/storage-map', '/api/protection/plan']);
 function endToEnd(headers) {
   const copy = { ...headers };
   for (const name of [...hopHeaders, ...String(headers.connection || '').toLowerCase().split(',').map(value => value.trim())]) delete copy[name];
   return copy;
+}
+
+// Serve status from samples even if the library worker or volume is stalled.
+const storageSamples = new Map();
+async function sampleUsage(account) {
+  const worker = await libraries.acquire(() => accounts.assertCurrent(account), {});
+  try {
+    const response = await new Promise((resolve, reject) => {
+      http.get({ socketPath:worker.socket, path:'/api/stats', agent:false,
+        headers:{ authorization:`Bearer ${worker.token}` }, signal:AbortSignal.timeout(8000) }, resolve).on('error', reject);
+    });
+    if (response.statusCode !== 200) { response.destroy(); throw new Error('Library usage unavailable'); }
+    let body = '';
+    for await (const chunk of response) body += chunk;
+    return JSON.parse(body);
+  } finally { worker.release(); }
+}
+
+function hostedStorage(account) {
+  const now = Date.now();
+  let sample = storageSamples.get(account.id);
+  if (!sample) sample = {};
+  storageSamples.delete(account.id);
+  storageSamples.set(account.id, sample);
+  if (storageSamples.size > 32) storageSamples.delete(storageSamples.keys().next().value);
+  if (!sample.usageWork && now >= (sample.nextUsage || 0)) {
+    sample.usageWork = sampleUsage(account).then(data => {
+      sample.usage = { ...sample.usage, ...data };
+      if (data.storedMediaBytes != null) sample.usageAt = Date.now();
+      sample.nextUsage = Date.now() + (data.usagePending ? 1500 : 15_000);
+    }).catch(error => {
+      sample.nextUsage = Date.now() + 5000;
+      console.warn('Hosted storage sample:', error.message);
+    }).finally(() => { sample.usageWork = null; });
+  }
+  if (!sample.diskWork && now >= (sample.nextDisk || 0)) {
+    sample.diskWork = statfs(join(root, 'libraries', account.id)).then(disk => {
+      sample.disk = { diskCapacityBytes:Number(disk.blocks) * Number(disk.bsize),
+        diskFreeBytes:Number(disk.bavail) * Number(disk.bsize), diskSampledAt:Date.now() };
+      sample.nextDisk = Date.now() + 30_000;
+    }).catch(() => { sample.nextDisk = Date.now() + 5000; }).finally(() => { sample.diskWork = null; });
+  }
+  const quotaBytes = account.quotaBytes || undefined;
+  const { storedMediaBytes, originalBytes, previewBytes, renditionBytes, damagedOriginals } = sample.usage || {};
+  const disk = sample.disk || {};
+  const usageStale = storedMediaBytes != null && now - sample.usageAt > 30_000;
+  const diskStale = disk.diskSampledAt != null && now - disk.diskSampledAt > 60_000;
+  const sampledHeadroom = sample.usage?.quotaBytes === quotaBytes ? sample.usage?.quotaFreeBytes : undefined;
+  const quotaFreeBytes = quotaBytes && storedMediaBytes != null ? Math.max(0, Math.min(quotaBytes - storedMediaBytes, sampledHeadroom ?? Infinity)) : undefined;
+  return { ...disk, quotaBytes, storedMediaBytes, originalBytes, previewBytes, renditionBytes, damagedOriginals,
+    usagePending:storedMediaBytes == null && (Boolean(sample.usageWork) || Boolean(sample.usage?.usagePending)),
+    diskPending:disk.diskFreeBytes == null && Boolean(sample.diskWork), usageStale, diskStale, quotaFreeBytes,
+    capacityBytes:quotaBytes ?? disk.diskCapacityBytes,
+    freeBytes:disk.diskFreeBytes == null || (quotaBytes && quotaFreeBytes == null) ? null : Math.min(disk.diskFreeBytes, quotaFreeBytes ?? Infinity) };
 }
 
 function proxy(req, res, url, worker, confirmedPurge, timing, privateRevalidation) {
@@ -158,6 +212,7 @@ const server = http.createServer({ headersTimeout:15_000, requestTimeout:30 * 60
       if ((cacheScope !== undefined || path === '/api/browse/mirror') && (account.kind !== 'browser' || cacheScope !== account.id)) {
         return json(res, 403, { error:'Library session changed' });
       }
+      if (req.method === 'GET' && path === '/api/stats') return json(res, 200, hostedStorage(account));
       const purge = path === '/api/protection/purge' && req.method === 'POST';
       if (purge) {
         let password;

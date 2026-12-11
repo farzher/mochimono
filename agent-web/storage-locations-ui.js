@@ -415,7 +415,8 @@ if (storagePane && sourceSection && backupSection) {
     return [row('Server', location.server || localSettings?.server), row('Status', locationStatus(location)),
       row('Storage limit', location.quotaBytes ? bytes(location.quotaBytes) : ''),
       row('Usage', location.mochimonoBytes == null ? pending : `${bytes(location.mochimonoBytes)}${stale ? ' · last known' : ''}`),
-      row(location.quotaBytes ? 'Available' : 'Disk free', location.freeBytes == null ? (location.diskPending ? 'Checking…' : 'Unavailable') : `${bytes(location.freeBytes)}${location.statsStale ? ' · last known' : ''}`),
+      row('Available', location.quotaBytes && location.freeBytes != null ? `${bytes(location.freeBytes)}${stale || location.diskStale ? ' · last known' : ''}` : ''),
+      row('Disk free', location.diskFreeBytes == null ? (location.diskPending ? 'Checking…' : 'Unavailable') : `${bytes(location.diskFreeBytes)}${location.diskStale ? ' · last known' : ''}`),
       row('Integrity', location.damagedOriginals ? `${location.damagedOriginals.toLocaleString()} originals missing or corrupt${stale ? ' · last known' : ''}` : ''),
       row('Health check', cloudState?.server?.error), row('Usage request', cloudState?.server?.statsError), row('Location list', locationError)].join('');
   }
@@ -589,6 +590,7 @@ if (storagePane && sourceSection && backupSection) {
     const location = { id:'cloud', type:'cloud', name:'Cloud', online:Boolean(!cloudStatusFailed && state?.server?.online),
       statsStale:Boolean(stats && (cloudStatusFailed || state.server.statsStale)), server:state?.settings?.server || localSettings?.server || '' };
     return stats ? { ...location, capacityBytes:stats.capacityBytes, freeBytes:stats.freeBytes,
+      statsStale:location.statsStale || stats.usageStale, diskFreeBytes:stats.diskFreeBytes, diskStale:location.statsStale || stats.diskStale,
       quotaBytes:stats.quotaBytes, mochimonoBytes:stats.storedMediaBytes,
       damagedOriginals:stats.damagedOriginals, usagePending:location.online && stats.usagePending,
       diskPending:location.online && stats.diskPending } : location;
@@ -649,48 +651,41 @@ if (storagePane && sourceSection && backupSection) {
     try {
       await Promise.allSettled([
         (async () => {
-          const health = await main('/api/state?health=1', options).catch(() => null);
+          const usage = Date.now() >= nextUsageAt || !cloudState?.server?.online;
+          const health = await main(`/api/state?${usage ? 'usage' : 'health'}=1`, options).catch(() => null);
           cloudStatusFailed = !health;
           if (health) {
-            const previous = cloudState?.settings?.server === health.settings.server && health.settings.hasToken &&
-              ![401,403].includes(health.server.status) ? cloudState.server : null;
-            if (!previous?.online && health.server.online) nextUsageAt = 0;
-            cloudState = { ...health, server:{ ...health.server, stats:previous?.stats,
-              statsError:previous?.statsError, statsStatus:previous?.statsStatus,
-              statsStale:Boolean(previous?.stats && (!health.server.online || previous.statsStale)) } };
+            const sameConnection = cloudState?.settings?.connectionRevision === health.settings.connectionRevision &&
+              cloudState?.settings?.server === health.settings.server && health.settings.hasToken;
+            const previous = sameConnection && ![401,403].includes(health.server.status) ? cloudState.server : null;
+            if (usage) {
+              usageFailedAt = health.server.statsError ? Date.now() : 0;
+              const stats = health.server.stats;
+              nextUsageAt = Date.now() + (stats?.usagePending || stats?.diskPending ? 2500 : usageFailedAt ? 15_000 : 30_000);
+              cloudState = health;
+            } else {
+              if (!previous?.online && health.server.online) nextUsageAt = 0;
+              cloudState = { ...health, server:{ ...health.server, stats:previous?.stats,
+                statsError:previous?.statsError, statsStatus:previous?.statsStatus,
+                statsStale:Boolean(previous?.stats && (!health.server.online || previous.statsStale)) } };
+            }
           }
           renderLocations();
-          if (!health?.server.online) return;
-          const checked = cloudState;
-          await Promise.all([
-            (async () => {
-              if (Date.now() < nextUsageAt) return;
-              const state = await main('/api/state?usage=1', {signal:AbortSignal.timeout(25_000)}).catch(error => ({server:{statsStatus:error.status,statsError:error.message}}));
-              if (cloudState !== checked) return;
-              usageFailedAt = state.server.statsError ? Date.now() : 0;
-              // Poll the inexpensive snapshot, not a new scan. Back off on a failed request.
-              nextUsageAt = Date.now() + (!usageFailedAt && state.server.stats?.usagePending ? 10_000 : 60_000);
-              if (usageFailedAt) Object.assign(checked.server, {statsStale:Boolean(checked.server.stats), ...state.server});
-              else cloudState = state;
-              renderLocations();
-            })(),
-            (async () => {
-              if (locationsRequested) return;
-              locationsRequested = true;
-              try {
-                const data = await main('/api/protection/locations', {signal:AbortSignal.timeout(25_000)});
-                if (health.settings.server !== cloudState?.settings.server) return;
-                remembered = data.locations || [];
-                window.dispatchEvent(new CustomEvent('mochimono:protection-locations', {detail:remembered}));
-                locationError = undefined;
-                cloudDetails.delete('locations');
-              } catch (error) {
-                locationError = error.message;
-                cloudDetails.set('locations',{status:error.status || (error.name === 'TimeoutError' ? 504 : 503),at:Date.now()});
-              }
-              renderLocations();
-            })()
-          ]);
+          if (!health?.server.online || locationsRequested) return;
+          locationsRequested = true;
+          const current = () => health.settings.server === cloudState?.settings.server &&
+            health.settings.connectionRevision === cloudState?.settings.connectionRevision;
+          void main('/api/protection/locations', {signal:AbortSignal.timeout(25_000)}).then(data => {
+            if (!current()) return;
+            remembered = data.locations || [];
+            window.dispatchEvent(new CustomEvent('mochimono:protection-locations', {detail:remembered}));
+            locationError = undefined;
+            cloudDetails.delete('locations');
+          }).catch(error => {
+            if (!current()) return;
+            locationError = error.message;
+            cloudDetails.set('locations',{status:error.status || (error.name === 'TimeoutError' ? 504 : 503),at:Date.now()});
+          }).finally(renderLocations);
         })(),
         update(main('/api/backups', options), data => { backups = data.backups || []; }),
         update(local('/local/storage-locations', options), data => { rawLocations = data.locations || []; }),
@@ -713,7 +708,8 @@ if (storagePane && sourceSection && backupSection) {
     } finally {
       busy = false;
       const active = shares.some(share => share.paused && share.transferring);
-      schedule(revision !== shareRevision ? 0 : active ? 2000 : 10000);
+      const stats = cloudState?.server?.stats;
+      schedule(revision !== shareRevision ? 0 : active ? 2000 : stats?.usagePending || stats?.diskPending ? 2500 : 10000);
     }
   }
   function schedule(delay = 0) {

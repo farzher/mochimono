@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { createReadStream } from 'node:fs';
 import { stat } from 'node:fs/promises';
-import { DATA_DIR, db, json, now, yieldToBrowse } from './lib/server-context.js';
+import { DATA_DIR, db, json, now, thumbnailReadsBusy, yieldToBrowse } from './lib/server-context.js';
 import { setImmediate as yieldToRequests } from 'node:timers/promises';
 import { objectPath, validHash, writeVerifiedObject } from './lib/store.js';
 import { handleCompressionServer } from './compression-server.js';
@@ -26,9 +26,12 @@ function setMeta(key, value) {
   `).run(key, String(value ?? ''));
 }
 
-async function hashFile(path) {
+async function hashFile(path, automatic) {
   const digest = createHash('sha256');
-  for await (const chunk of createReadStream(path)) digest.update(chunk);
+  for await (const chunk of createReadStream(path)) {
+    while (automatic && thumbnailReadsBusy()) await yieldToBrowse();
+    digest.update(chunk);
+  }
   return digest.digest('hex');
 }
 
@@ -51,14 +54,14 @@ function recordResult(hash, status, error = '') {
   `).run(hash, status, timestamp, error || null);
 }
 
-async function checkObject(row) {
+async function checkObject(row, automatic) {
   const path = objectPath(DATA_DIR, row.hash);
   let info;
   try { info = await stat(path); }
   catch { return { status: 'missing', error: 'Object file is missing' }; }
   if (!info.isFile()) return { status: 'missing', error: 'Object path is not a file' };
   if (Number(info.size) !== Number(row.size)) return { status: 'corrupt', error: `Size mismatch: expected ${row.size}, got ${info.size}` };
-  const actual = await hashFile(path);
+  const actual = await hashFile(path, automatic);
   if (actual !== row.hash) return { status: 'corrupt', error: `SHA-256 mismatch: got ${actual}` };
   return { status: 'healthy', error: '' };
 }
@@ -91,7 +94,7 @@ async function scrub(automatic = false) {
       for (const row of rows) {
         await yieldDisk();
         run.current = after = row.hash;
-        const result = await checkObject(row);
+        const result = await checkObject(row, automatic);
         recordResult(row.hash, result.status, result.error);
         run.checked++;
         if (result.status === 'healthy') run.healthy++;

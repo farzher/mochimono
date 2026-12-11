@@ -898,14 +898,16 @@ async function loadStats() {
     const meter = percent == null ? '' : `<span class="storage-meter" aria-hidden="true"><span style="width:${percent}%"></span></span>`;
     const open = header.querySelector('details')?.open;
     const label = used != null ? 'Storage' : stats.usagePending ? 'Measuring storage' : 'Usage unavailable';
+    const staleUsage = stats.usageStale ? ' · last known' : '';
+    const staleFree = stats.diskStale || (limit && stats.usageStale) ? ' · last known' : '';
     header.hidden = used == null && !limit;
     header.innerHTML = used != null ? `<details class="storage-breakdown"${open ? ' open' : ''}>
-      <summary aria-label="Storage: ${usage}"><span>${usage}</span></summary>${meter}
+      <summary aria-label="Storage: ${usage}${staleUsage}" title="${label}${staleUsage}"><span>${usage}</span></summary>${meter}
       <dl>
         <dt>Originals</dt><dd>${formatBytes(stats.originalBytes)}</dd>
         <dt>Thumbnails</dt><dd>${formatBytes(stats.previewBytes)}</dd>
         <dt>Optimized copies</dt><dd>${formatBytes(stats.renditionBytes)}</dd>
-        <dt>${limit ? 'Available' : 'Free on server'}</dt><dd>${stats.freeBytes == null ? '—' : formatBytes(stats.freeBytes)}</dd>
+        <dt>${limit ? 'Available' : 'Free on server'}</dt><dd>${stats.freeBytes == null ? '—' : `${formatBytes(stats.freeBytes)}${staleFree}`}</dd>
         ${stats.damagedOriginals ? `<dt>Originals need repair</dt><dd>${stats.damagedOriginals.toLocaleString()}</dd>` : ''}
       </dl></details>` : `<span title="${label}">${usage}</span>`;
     if (stats.usagePending || stats.diskPending) statsTimer = setTimeout(loadStats, 5000);

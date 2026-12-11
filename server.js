@@ -129,7 +129,7 @@ async function serveObject(req, res, hash) {
 async function handleCoreApi(req, res, url) {
   if (req.method === 'GET' && url.pathname === '/api/health') return json(res, 200, { ok: true });
 
-  if (req.method === 'GET' && url.pathname === '/api/stats') return json(res, 200, storageStats());
+  if (req.method === 'GET' && url.pathname === '/api/stats') return json(res, 200, storageStats(!socketPath));
 
   if (req.method === 'GET' && url.pathname === '/api/imports') {
     const rows = db.prepare(`
@@ -422,30 +422,25 @@ async function handleCoreApi(req, res, url) {
     const tempDir = join(DATA_DIR, 'exports');
     const version = catalogChanges.get().version;
     const temp = join(tempDir, 'catalog.sqlite');
-    if (exportingCatalog && (exportingCatalog.closing || exportingCatalog.version !== version)) {
-      return json(res, 429, { error:'A catalog export is already running' }, { 'retry-after':'5' });
+    if (!exportingCatalog || exportingCatalog.version !== version || exportingCatalog.failed) {
+      if (exportingCatalog?.readers) return json(res, 429, { error:'A catalog export is already running' }, { 'retry-after':'5' });
+      exportingCatalog = {
+        version, readers:0, ready:(async () => {
+          await mkdir(tempDir, { recursive:true });
+          await rm(temp, { force:true });
+          await backupCatalog(db, temp);
+          return stat(temp);
+        })()
+      };
     }
-    const snapshot = exportingCatalog ||= {
-      version, readers:0, ready:(async () => {
-        await mkdir(tempDir, { recursive:true });
-        await rm(temp, { force:true });
-        await backupCatalog(db, temp);
-        return stat(temp);
-      })()
-    };
+    const snapshot = exportingCatalog;
     snapshot.readers++;
     try {
-      const info = await snapshot.ready;
+      const info = await snapshot.ready.catch(error => { snapshot.failed = true; throw error; });
       if (res.destroyed) return;
       res.writeHead(200, { 'content-type':'application/vnd.sqlite3', 'content-length':info.size, 'content-disposition':'attachment; filename="catalog.sqlite"' });
       await pipeline(createReadStream(temp), res);
-    } finally {
-      if (--snapshot.readers === 0) {
-        snapshot.closing = true;
-        await rm(temp, { force:true }).catch(error => console.error(error));
-        exportingCatalog = undefined;
-      }
-    }
+    } finally { snapshot.readers--; }
     return;
   }
 
