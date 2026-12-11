@@ -221,12 +221,12 @@ if (storagePane && sourceSection && backupSection) {
     const cloudLimit = cloud && location.quotaBytes ? bytes(location.quotaBytes) : '';
     const free = bytes(u.free);
     const status = locationStatus(location);
-    const used = `${bytes(u.used)} ${location.estimated ? 'cataloged originals' : 'used'}`;
-    const meter = hasSpace && (!cloud || (!location.estimated && location.quotaBytes));
+    const used = cloudLimit ? `${bytes(u.used)} / ${cloudLimit}` : `${bytes(u.used)} used`;
+    const meter = hasSpace && (!cloud || location.quotaBytes);
     return `<button class="managed-storage-card" type="button" data-location-id="${esc(location.id)}" data-location-type="${location.type}" aria-haspopup="dialog">
       ${cardHeading(location.type, title(location), caption)}
-      ${showUsage ? `<span class="managed-storage-usage"><span><strong>${used}${cloudLimit ? ` · ${cloudLimit} limit` : ''}</strong>${hasSpace ? `<span>${free} ${cloud ? cloudLimit ? 'available' : 'free on server disk' : 'free'}</span>` : ''}</span>
-        ${location.statsStale || location.usageStale ? '<small>Last known usage</small>' : ''}${meter ? `<span class="managed-storage-meter" aria-hidden="true"><i style="width:${u.percent}%"></i></span>` : ''}</span>` : location.usagePending ? '<span class="managed-storage-meta">Checking usage…</span>' : ''}
+      ${showUsage ? `<span class="managed-storage-usage"><span><strong>${used}</strong>${hasSpace ? `<span>${free} ${cloud ? cloudLimit ? 'available' : 'free on server disk' : 'free'}</span>` : ''}</span>
+        ${location.statsStale ? '<small>Last known usage</small>' : ''}${meter ? `<span class="managed-storage-meter" aria-hidden="true"><i style="width:${u.percent}%"></i></span>` : ''}</span>` : location.usagePending ? '<span class="managed-storage-meta">Checking usage…</span>' : ''}
       ${location.type === 'cloud' ? `<span class="managed-upload" data-cloud-transfer hidden>
         <span class="managed-upload-head">
           <strong><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 13V3m-4 4 4-4 4 4"/></svg><span data-transfer-label>Uploading</span></strong>
@@ -411,10 +411,10 @@ if (storagePane && sourceSection && backupSection) {
 
   function cloudRows(location) {
     const pending = location.usagePending ? 'Checking…' : 'Unavailable';
-    const stale = location.statsStale || location.usageStale;
+    const stale = location.statsStale;
     return [row('Server', location.server || localSettings?.server), row('Status', locationStatus(location)),
       row('Storage limit', location.quotaBytes ? bytes(location.quotaBytes) : ''),
-      row('Usage', location.mochimonoBytes == null ? pending : `${bytes(location.mochimonoBytes)} ${location.estimated ? 'cataloged originals (estimate)' : 'stored media'}${stale ? ' · last known' : ''}`),
+      row('Usage', location.mochimonoBytes == null ? pending : `${bytes(location.mochimonoBytes)}${stale ? ' · last known' : ''}`),
       row(location.quotaBytes ? 'Available' : 'Disk free', location.freeBytes == null ? (location.diskPending ? 'Checking…' : 'Unavailable') : `${bytes(location.freeBytes)}${location.statsStale ? ' · last known' : ''}`),
       row('Integrity', location.damagedOriginals ? `${location.damagedOriginals.toLocaleString()} originals missing or corrupt${stale ? ' · last known' : ''}` : ''),
       row('Health check', cloudState?.server?.error), row('Usage request', cloudState?.server?.statsError), row('Location list', locationError)].join('');
@@ -589,9 +589,9 @@ if (storagePane && sourceSection && backupSection) {
     const location = { id:'cloud', type:'cloud', name:'Cloud', online:Boolean(!cloudStatusFailed && state?.server?.online),
       statsStale:Boolean(stats && (cloudStatusFailed || state.server.statsStale)), server:state?.settings?.server || localSettings?.server || '' };
     return stats ? { ...location, capacityBytes:stats.capacityBytes, freeBytes:stats.freeBytes,
-      quotaBytes:stats.quotaBytes, mochimonoBytes:stats.storedMediaBytes ?? stats.bytes, estimated:stats.storedMediaBytes == null,
-      damagedOriginals:stats.damagedOriginals, usagePending:location.online && stats.catalogPending,
-      diskPending:location.online && stats.diskPending, usageStale:stats.usageStale } : location;
+      quotaBytes:stats.quotaBytes, mochimonoBytes:stats.storedMediaBytes,
+      damagedOriginals:stats.damagedOriginals, usagePending:location.online && stats.usagePending,
+      diskPending:location.online && stats.diskPending } : location;
   }
 
   function mergeLocations(raw, state) {

@@ -90,9 +90,13 @@
           <div class="folder-cards" role="group" aria-label="Folders" hidden></div>
           <div class="browse-folder-status" hidden><span role="status"></span><button type="button" hidden>Retry</button></div>
         </nav>
-        <div id="files" class="files grid"><div class="empty loading">Loading…</div></div>
+        <div id="files" class="files grid"></div>
         <div id="scroll-sentinel" style="height:1px" hidden></div>
-        <div id="browseStatus" class="empty" hidden><span role="status"></span> <button type="button" hidden>Retry</button></div>
+        <div id="browseStatus" hidden>
+          <span role="status"></span>
+          <div class="browse-skeleton" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
+          <button type="button">Retry</button>
+        </div>
         <nav id="dateRail" class="date-rail" aria-label="Browse library" hidden></nav>
       </section>
     </div>

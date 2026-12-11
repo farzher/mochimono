@@ -33,7 +33,7 @@ async function refresh(force = false) {
   renderFolderTrail(source ? crumbs.map((name, index) => ({
     name, open:index === crumbs.length - 1 ? null : () => openHostedFolder(source, crumbs.slice(1, index + 1).join('/'))
   })) : []);
-  if (changed) renderFolderCards([], 'Loading folders…');
+  if (changed) renderFolderCards();
   try {
     let entries;
     if (source) {

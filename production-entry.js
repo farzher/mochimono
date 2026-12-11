@@ -28,7 +28,7 @@ const unsafe = req => !['GET', 'HEAD', 'OPTIONS'].includes(req.method);
 const body = req => readJson(req, 8192);
 const hopHeaders = ['connection','keep-alive','proxy-connection','proxy-authenticate','proxy-authorization','upgrade','trailer','transfer-encoding','te'];
 const watchLatency = new Set(['/api/health', '/api/objects/check', '/api/objects/presence', '/api/stats', '/api/sources', '/api/sources/publish', '/api/imports',
-  '/api/browse', '/api/browse/timeline', '/api/catalog', '/api/catalog/version', '/api/thumbs/check', '/api/thumbs/:hash',
+  '/api/browse', '/api/catalog', '/api/catalog/version', '/api/thumbs/check', '/api/thumbs/:hash',
   '/api/protection/summary', '/api/protection/storage-map', '/api/protection/plan']);
 function endToEnd(headers) {
   const copy = { ...headers };
@@ -151,7 +151,7 @@ const server = http.createServer({ headersTimeout:15_000, requestTimeout:30 * 60
     if (path.startsWith('/api/')) {
       if (!account || account.role !== 'user') return json(res, account ? 403 : 401, { error:'Library login required' });
       const cacheScope = req.headers['x-mochimono-cache-library'];
-      if ((cacheScope !== undefined || path === '/api/browse/mirror' || path === '/api/browse/timeline') && (account.kind !== 'browser' || cacheScope !== account.id)) {
+      if ((cacheScope !== undefined || path === '/api/browse/mirror') && (account.kind !== 'browser' || cacheScope !== account.id)) {
         return json(res, 403, { error:'Library session changed' });
       }
       const purge = path === '/api/protection/purge' && req.method === 'POST';

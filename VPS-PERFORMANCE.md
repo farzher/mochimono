@@ -2,14 +2,23 @@
 
 The local-only Windows Agent was responsive. Hosted browsing and Cloud backups on a one-vCPU VPS behind Caddy were not. The library had about 93,600 file intents and 23.6 GB of data. Mochimono, Nextcloud, and swap shared the same virtual disk (`/dev/sda`); the Mochimono data directory was on the ext4 root partition (`/dev/sda4`).
 
-## Persistent media accounting — VPS redeploy and Agent update
+## Stable hosted opening — VPS redeploy and Agent update
+
+- A hosted browse paints only after it has a complete outline. The timeline and grid are built together; no recent sample or month window is replaced as catalog metadata arrives. Existing browser snapshots still open after session confirmation. Thumbnails load separately as needed.
+- The worker builds `browse-outline.sqlite` in bounded background batches and maintains it from the existing journal. The usual Newest view with type and sensitivity filters can stream sorted, packed cards straight from that projection, without joining source and preview metadata for every request. The normal catalog scan still serves complex filters and requests made before the projection is ready. The derived index is not part of catalog exports.
+- Usage reads report the media ledger total: originals, thumbnails and optimized copies. A cold usage request returns immediately and warms the ledger asynchronously, without substituting an originals-only count. Hosted startup requests usage after the catalog opens.
+- The initial index build and any first-time media inventory can still take time on a slow disk. No new VPS timings have been collected.
+
+## Prior deployments
+
+### Persistent media accounting — VPS redeploy and Agent update
 
 - The first storage mutation on an existing hosted library seeds `media-usage.sqlite` from the existing media files. This is a one-time disk inventory; schedule it outside heavy browsing. Keep that database with the library. After initialization, a worker restart recovers only interrupted installs/deletions and clears abandoned upload scratch, rather than statting every committed file. The ledger assumes media changes go through Mochimono, not direct edits on disk.
 - Account quota measures committed media file lengths, not allocated blocks or total volume usage. Replacements reserve only net growth; a replacement still needs physical space for its temporary file. Upload digest checks and durable installation remain. Storage status uses maintained active-original counters after a one-time catalog aggregate and still samples shared-volume free space separately.
 - Same-generation concurrent catalog exports share a snapshot. Explicit USB verification pages its inventory, batches durable verification updates, and reports results as it goes. Agent reconnect no longer schedules scans for all unchanged folders; incremental failures retain their pending paths, and scheduled reconciliation remains.
 - These changes have not been measured on the VPS. They do not eliminate the cold hosted outline, whole-library protection calculations, or repeated sequential snapshots when destinations back up. They also do not fix shared-device latency or swap contention.
 
-## Timeline-first hosted Newest — VPS redeploy
+### Timeline-first hosted Newest — superseded
 
 - A compact month index supplies the full opening rail for Newest with file-type and sensitivity filters. Drag to a month to request its first bounded card window; newer jumps cancel obsolete requests. A completed browser outline or mirror still opens directly on repeat visits. The browser can also reuse a saved month index after confirming library access.
 - The library worker seeds the date index once in bounded pages and catches up from the existing catalog change journal. While it seeds, the regular outline remains available. Month counts can lag ongoing catalog edits; requested cards are checked against current visibility and filters. Complex filters and other sorts still use the existing browse paths.

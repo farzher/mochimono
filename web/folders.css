@@ -1,5 +1,9 @@
 .browse-folders{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin:14px 0 0;padding:2px 0 10px;border-bottom:1px solid var(--line);min-width:0}
 .browse-folders[hidden],.browse-folders [hidden]{display:none!important}
+/* Hosted folders resolve separately. Keep the grid's top edge fixed. */
+html:not(.client-library) .browse-folders{display:flex!important;flex-wrap:nowrap;height:42px;margin-block-start:8px;padding-block:0;overflow-x:auto;scrollbar-width:none}
+html:not(.client-library) .browse-folders[hidden]{visibility:hidden}
+html:not(.client-library) .browse-folder-card{flex:none}
 .folder-location{display:flex;align-items:center;gap:4px;min-width:0;max-width:100%;padding-inline-end:6px}
 .folder-location button,.folder-trail strong{min-height:30px;padding:6px;background:transparent;color:var(--muted);font-size:12px;border-radius:7px;white-space:nowrap}
 .folder-location button:hover{background:var(--surface2);color:var(--text)}

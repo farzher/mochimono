@@ -6,7 +6,6 @@ import { previewUrl } from './preview-url.js';
 import { hostedFetch, hostedLibrary, hostedPreview, hostedSession } from './hosted-cache.js';
 import { canBrowseLocally, hostedMirrorFile, hostedMirrorSources, localHostedFiles, nudgeHostedMirror, readHostedOutline, restoreHostedMirror, saveHostedOutline, startHostedMirror } from './hosted-mirror.js';
 import { hostedFileDate, sortHostedFiles, unpackOutline } from './hosted-outline.js';
-import { openHostedTimeline } from './hosted-timeline.js';
 
 const $ = selector => document.querySelector(selector);
 const $$ = selector => [...document.querySelectorAll(selector)];
@@ -388,7 +387,7 @@ function isHomeGrid() {
 function gridModel() {
   return {
     version:catalogVersion,
-    loading:!CLIENT && !filtered.length && !browseStatus.hidden && browseStatus.querySelector('button').hidden,
+    loading:!CLIENT && !filtered.length && !browseStatus.hidden && !browseStatus.classList.contains('failed'),
     home:isHomeGrid(),
     sort:exactFolderFiles && !['date-desc', 'date-added', 'size-desc', 'name-asc', 'random'].includes(sort) ? 'date-desc' : sort,
     exactFolder:exactFolderFiles ? document.documentElement.dataset.exactFolder : '',
@@ -885,36 +884,32 @@ function scrubFromPointer(event, final = false) {
 }
 
 let statsLoading = false, statsTimer;
-async function loadStats(retries = 3) {
-  if (CLIENT || app.hidden || statsLoading) return;
+async function loadStats() {
+  if (CLIENT || app.hidden || document.hidden || statsLoading) return;
   clearTimeout(statsTimer);
   statsLoading = true;
   const header = $('#stats');
-  header.hidden = false;
-  if (!header.textContent) header.textContent = 'Checking storage…';
   try {
     const stats = await request('/api/stats', { signal:AbortSignal.timeout(35_000) });
-    const exact = stats.storedMediaBytes != null;
-    const used = stats.storedMediaBytes ?? stats.bytes;
+    const used = stats.storedMediaBytes;
     const limit = stats.quotaBytes ? formatBytes(stats.quotaBytes) : '';
-    const percent = exact && limit ? Math.min(100, used / stats.quotaBytes * 100) : null;
-    const usage = used == null ? (stats.catalogPending ? 'Checking storage…' : 'Usage unavailable')
-      : exact && limit ? `${formatBytes(used)} of ${limit} used`
-      : `${formatBytes(used)} ${exact ? 'used' : 'cataloged originals'}${stats.usageStale ? ' · last known' : ''}`;
+    const usage = `${used == null ? '—' : formatBytes(used)}${limit ? ` / ${limit}` : ''}`;
+    const percent = used != null && limit ? Math.min(100, used / stats.quotaBytes * 100) : null;
     const meter = percent == null ? '' : `<span class="storage-meter" aria-hidden="true"><span style="width:${percent}%"></span></span>`;
     const open = header.querySelector('details')?.open;
-    header.innerHTML = exact ? `<details class="storage-breakdown"${open ? ' open' : ''}>
-      <summary><span>${usage}</span></summary>${meter}
+    const label = used != null ? 'Storage' : stats.usagePending ? 'Measuring storage' : 'Usage unavailable';
+    header.hidden = used == null && !limit;
+    header.innerHTML = used != null ? `<details class="storage-breakdown"${open ? ' open' : ''}>
+      <summary aria-label="Storage: ${usage}"><span>${usage}</span></summary>${meter}
       <dl>
-        <dt>Stored originals</dt><dd>${formatBytes(stats.originalBytes)}</dd>
-        <dt>Previews</dt><dd>${formatBytes(stats.previewBytes)}</dd>
+        <dt>Originals</dt><dd>${formatBytes(stats.originalBytes)}</dd>
+        <dt>Thumbnails</dt><dd>${formatBytes(stats.previewBytes)}</dd>
         <dt>Optimized copies</dt><dd>${formatBytes(stats.renditionBytes)}</dd>
-        <dt>${limit ? 'Available' : 'Free on server'}</dt><dd>${stats.freeBytes == null ? (stats.diskPending ? 'Checking…' : 'Unavailable') : formatBytes(stats.freeBytes)}</dd>
+        <dt>${limit ? 'Available' : 'Free on server'}</dt><dd>${stats.freeBytes == null ? '—' : formatBytes(stats.freeBytes)}</dd>
         ${stats.damagedOriginals ? `<dt>Originals need repair</dt><dd>${stats.damagedOriginals.toLocaleString()}</dd>` : ''}
-      </dl></details>` : `<span>${usage}${limit ? ` · ${limit} limit` : ''}</span>`;
-    if (stats.usagePending && retries > 0) statsTimer = setTimeout(() => void loadStats(retries - 1), 5000);
+      </dl></details>` : `<span title="${label}">${usage}</span>`;
+    if (stats.usagePending || stats.diskPending) statsTimer = setTimeout(loadStats, 5000);
   } catch (error) {
-    header.textContent = 'Usage unavailable';
     console.warn('Could not load server usage.', error);
   } finally { statsLoading = false; }
 }
@@ -941,22 +936,18 @@ function openHostedApp() {
   logout.hidden = false;
   finishBoot();
   if (opening) setTimeout(() => {
-    if (app.hidden) return;
-    void loadStats();
-    dispatchEvent(new Event('mochimono:hosted-open'));
+    if (!app.hidden) dispatchEvent(new Event('mochimono:hosted-open'));
   }, 0);
 }
 
-async function fetchHostedOutline(params, signal, stream, showProgress) {
+async function fetchHostedOutline(params, signal, stream) {
   const {library, files} = stream;
   const search = new URLSearchParams(params);
   if (stream.cursor) search.set('cursor', JSON.stringify(stream.cursor));
   const url = `/api/browse?${search}`;
   const stalled = new AbortController();
   const options = { signal:AbortSignal.any([signal, stalled.signal]) };
-  const sort = params.get('sort');
-  if (!['date-desc','date-added','size-desc'].includes(sort)) showProgress = null;
-  let pending = '', reader, timer, complete = false, shown = files.size, nextPaint = 0;
+  let pending = '', reader, timer, complete = false, ordered = false;
   const waitForBytes = timeout => {
     timer = setTimeout(() => stalled.abort(Object.assign(new Error('Library request timed out.'), { code:'BROWSE_STALLED' })), timeout);
   };
@@ -966,6 +957,8 @@ async function fetchHostedOutline(params, signal, stream, showProgress) {
     clearTimeout(timer);
     if ([401, 403].includes(response.status)) void hostedSession(true);
     if (!response.ok) throw Object.assign(new Error(`Library outline unavailable (${response.status})`), { unauthorized:response.status === 401 });
+    ordered = response.headers.has('x-mochimono-outline-ordered');
+    if (!stream.cursor) files.clear();
     reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
     for (;;) {
       waitForBytes(30_000);
@@ -980,14 +973,6 @@ async function fetchHostedOutline(params, signal, stream, showProgress) {
         if (frame.cursor) stream.cursor = frame.cursor;
         if (frame.done) complete = true;
       }
-      // Keep work between network reads bounded; the final paint uses the full outline.
-      const grow = files.size - shown >= Math.max(192, shown * .3);
-      if (showProgress && !complete && files.size && (!shown || (grow && performance.now() >= nextPaint && $('#viewer').hidden &&
-          !window.mochimonoGridInteraction?.rapid?.()))) {
-        await showProgress(sortHostedFiles([...files.values()], sort));
-        shown = files.size;
-        nextPaint = performance.now() + 1000;
-      }
     }
     if (!complete || pending) throw new Error('Incomplete library outline');
   } catch (error) {
@@ -997,7 +982,8 @@ async function fetchHostedOutline(params, signal, stream, showProgress) {
     clearTimeout(timer);
     reader?.releaseLock();
   }
-  return sortHostedFiles([...files.values()], sort);
+  const rows = [...files.values()];
+  return ordered ? rows : sortHostedFiles(rows, params.get('sort'));
 }
 
 function loadHostedView(preserve, restore, reorder, resume) {
@@ -1005,31 +991,20 @@ function loadHostedView(preserve, restore, reorder, resume) {
   const query = browseParams;
   const params = new URLSearchParams(query);
   const button = browseStatus.querySelector('button');
-  const status = browseStatus.querySelector('span');
+  const status = browseStatus.querySelector('[role="status"]');
+  browseStatus.classList.remove('failed');
   browseStatus.hidden = preserve;
-  status.textContent = 'Loading library…';
-  button.hidden = true;
+  status.textContent = 'Loading';
   button.onclick = null;
-  function showFiles(files, index, keepPosition) {
-    catalog = filtered = browseFiles = files;
-    catalogIndex = filteredIndex = index;
-    renderOffset = keepPosition ? Math.min(renderOffset, Math.max(0, filtered.length - PAGE)) : 0;
-    renderEnd = Math.min(filtered.length, Math.max(renderOffset + PAGE, renderEnd));
-    if (view === 'list') renderFileCount();
-    openHostedApp();
-    renderFiles(keepPosition);
-    dispatchEvent(new CustomEvent('mochimono:browse-results'));
-  }
-  let stream, openingTimeline, showingFirst = Boolean(resume?.progressive && preserve && catalog.length);
+  if (!preserve) $('#fileCount').textContent = '';
+  let stream;
   browseTask = (async () => {
     try {
-      let saved = null, refreshSaved = false;
+      let saved = null;
       if (!reorder && !params.has('protection') && !canBrowseLocally(params)) {
         const library = (await hostedSession())?.library;
         if (restore && library) {
-          const cached = await readHostedOutline(library, query).catch(() => null);
-          saved = cached?.files || null;
-          refreshSaved = Boolean(cached && !cached.current);
+          saved = (await readHostedOutline(library, query).catch(() => null))?.files || null;
         }
         if (library && !saved && !controller.signal.aborted && await restoreHostedMirror(library).catch(() => false)) {
           imports = hostedMirrorSources() || imports;
@@ -1040,43 +1015,12 @@ function loadHostedView(preserve, restore, reorder, resume) {
       const local = !reorder && !saved && canBrowseLocally(params);
       const remote = !local && !saved && !reorder;
       const library = hostedLibrary();
-      if (remote) {
-        stream = resume && resume.library === library ? resume : {library, files:new Map(), progressive:!preserve};
-        if (!resume && !preserve) {
-          openingTimeline = await openHostedTimeline(library, params, controller.signal, rows => {
-            if (!$('#viewer').hidden) return;
-            fileDates.clear();
-            const files = rows.map(normalizeFile);
-            const index = new Map(files.map((file, i) => [file.hash, i]));
-            renderOffset = renderEnd = 0;
-            window.scrollTo({ top:0, behavior:'instant' });
-            browseStatus.hidden = true;
-            showFiles(files, index, false);
-            showingFirst = true;
-          });
-          if (openingTimeline) await openingTimeline.first;
-          controller.signal.throwIfAborted();
-        }
-      }
-      const rows = reorder ? await Promise.resolve(sortHostedFiles(reorder.files, params.get('sort'))) : saved ||
-        (local ? await localHostedFiles(params, controller.signal) : await fetchHostedOutline(params, controller.signal, stream, openingTimeline || !stream.progressive ? null : async partial => {
-          controller.signal.throwIfAborted();
-          const files = [], index = new Map();
-          if (!showingFirst) fileDates.clear();
-          for (const row of partial) {
-            if (index.has(row.hash)) continue;
-            const previous = showingFirst && catalog[catalogIndex.get(row.hash)];
-            index.set(row.hash, files.length);
-            files.push(previous || normalizeFile(row));
-          }
-          browseStatus.hidden = true;
-          showFiles(files, index, showingFirst);
-          showingFirst = true;
-          await new Promise(resolve => setTimeout(resolve, 0));
-        }));
+      if (remote) stream = resume?.library === library && resume?.cursor ? resume : { library, files:new Map() };
+      const rows = reorder ? await Promise.resolve(sortHostedFiles(reorder.files, params.get('sort'))) : saved || (local ?
+        await localHostedFiles(params, controller.signal) : await fetchHostedOutline(params, controller.signal, stream));
       controller.signal.throwIfAborted();
       const files = [], index = new Map();
-      if (!reorder && !showingFirst) fileDates.clear();
+      if (!reorder) fileDates.clear();
       for (let i = 0; i < rows.length; i++) {
         if (i && i % 4000 === 0) {
           await new Promise(resolve => setTimeout(resolve, 0));
@@ -1084,35 +1028,28 @@ function loadHostedView(preserve, restore, reorder, resume) {
         }
         const row = rows[i];
         if (index.has(row.hash)) continue;
-        const previous = showingFirst && catalog[catalogIndex.get(row.hash)];
         index.set(row.hash, files.length);
-        files.push(reorder ? row : previous || normalizeFile(row));
+        files.push(reorder ? row : normalizeFile(row));
       }
-      if (openingTimeline) {
-        await openingTimeline.settle();
-        controller.signal.throwIfAborted();
-      }
+      const anchor = preserve && view === 'list' ? currentAnchor() : null;
+      const offset = index.get(anchor?.hash || filtered[renderOffset]?.hash);
+      renderOffset = preserve && offset != null ? Math.max(0, offset - Math.floor(PAGE / 4)) : 0;
+      renderEnd = Math.min(files.length, renderOffset + PAGE);
+      catalog = filtered = browseFiles = files;
+      catalogIndex = filteredIndex = index;
       renderedBrowseParams = query;
       browseSaved = Boolean(saved || reorder?.saved);
       browseLocal = local;
       browseStatus.hidden = true;
       browseTask = null;
-      if (openingTimeline && view === 'list' && showingFirst) {
-        const anchor = currentAnchor()?.hash || filtered[renderOffset]?.hash;
-        if (index.has(anchor)) {
-          renderOffset = index.get(anchor);
-          renderEnd = renderOffset + PAGE;
-        }
-      }
-      openingTimeline?.close();
       if (local && selected && !hostedMirrorFile(selected.hash)) closeViewer({ reveal:false });
-      showFiles(files, index, preserve || showingFirst);
+      openHostedApp();
+      if (view === 'list') renderFileCount();
+      renderFiles(preserve);
+      dispatchEvent(new CustomEvent('mochimono:browse-results'));
       startHostedMirror();
       if (selected) refreshHostedViewer(catalogFile(selected.hash) || hostedMirrorFile(selected.hash));
       if ((local || remote) && library && hostedLibrary() === library) void saveHostedOutline(query, rows, local).catch(() => {});
-      if (refreshSaved) setTimeout(() => {
-        if (browseController === controller && !controller.signal.aborted) void startBrowse(true, true);
-      }, 1500);
       return true;
     } catch (error) {
       if (controller.signal.aborted) return false;
@@ -1125,18 +1062,16 @@ function loadHostedView(preserve, restore, reorder, resume) {
         return false;
       }
       openHostedApp();
+      browseStatus.classList.add('failed');
       browseStatus.hidden = false;
-      status.textContent = showingFirst ? 'Couldn’t load the rest of the library.'
-        : error.code === 'BROWSE_STALLED' ? error.message : 'Couldn’t load the library.';
+      status.textContent = preserve ? 'Couldn’t refresh.' : 'Couldn’t open library.';
       button.onclick = () => {
-        if (hostedQuery() === query) void startBrowse(true, preserve || showingFirst, false, stream);
+        if (hostedQuery() === query) void startBrowse(true, preserve, false, stream);
         else void startBrowse();
       };
-      button.hidden = false;
       console.warn(error);
       return false;
     } finally {
-      openingTimeline?.close();
       if (!controller.signal.aborted) {
         browseTask = null;
         updateViewerNav();
@@ -2064,9 +1999,11 @@ async function boot() {
   if ((await hostedSession())?.library) openHostedApp();
   hostedStarted = true;
   await startBrowse(false, false, true);
+  void loadStats();
 }
 
 if (!CLIENT) {
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) void loadStats(); });
   addEventListener('mochimono:hosted-preview', event => {
     if (selected?.hash === event.detail.hash && !canOpenOriginal(selected)) {
       refreshHostedViewer({ ...selected, ...event.detail, previewReady:true });

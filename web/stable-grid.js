@@ -836,7 +836,7 @@ function setModel(snapshot) {
     const count = snapshot.items.length;
     const bytes = snapshot.items.reduce((sum, item) => sum + (Number(item[6]) || 0), 0);
     const label = snapshot.countLabel || (count === 1 ? 'file' : 'files');
-    const summary = snapshot.sourceFolderStatus ? '' : `${count.toLocaleString()} ${label} · ${formatBytes(bytes)}`;
+    const summary = snapshot.loading || snapshot.sourceFolderStatus ? '' : `${count.toLocaleString()} ${label} · ${formatBytes(bytes)}`;
     if (fileCount.textContent !== summary) fileCount.textContent = summary;
     fileCount.title = snapshot.countTitle || (snapshot.exactFolder
       ? 'Files in this folder and its subfolders'

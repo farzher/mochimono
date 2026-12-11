@@ -18,7 +18,6 @@ import { sourceTimeline } from './web/local-date.js';
 import { buildSearchText, fileKind, isVisualMedia, queryTerms } from './web/search-query.js';
 import { packOutline } from './web/hosted-outline.js';
 
-const OUTLINE_SAMPLE = 64;
 const OUTLINE_SLICE = 192;
 const OUTLINE_BATCH = 768;
 const gzipBuffer = promisify(gzip);
@@ -53,10 +52,6 @@ const fileFields = `o.hash, o.size, o.mime, o.created_at AS createdAt, o.created
 const metadataJoin = 'LEFT JOIN media_metadata mm ON mm.object_hash=o.hash';
 const replicas = '(SELECT COUNT(*) FROM replicas WHERE object_hash=o.hash)';
 const sensitiveField = "EXISTS(SELECT 1 FROM tag_members tm JOIN tags t ON t.id=tm.tag_id WHERE tm.object_hash=o.hash AND t.name='sensitive')";
-const dateRows = db.prepare(`SELECT o.hash, o.mime, ${sourceFields} AS source,
-  mm.captured_at AS capturedAt, mm.source AS embeddedSource, ${sensitiveField} AS sensitive
-  FROM json_each(?) j CROSS JOIN objects o ON o.hash=j.value ${metadataJoin}
-  WHERE ${catalogVisible('o')} AND (o.state='active' OR EXISTS(SELECT 1 FROM sources WHERE object_hash=o.hash))`);
 const recycleBin = /(?:^|[\\/])\$recycle\.bin(?:[\\/]|$)/i;
 const cards = db.prepare(`SELECT o.hash, o.size, o.mime, o.created_at AS createdAt, o.created_at AS addedAt,
   ${sourceFields} AS source, mm.captured_at AS capturedAt, mm.source AS embeddedSource,
@@ -136,22 +131,13 @@ function hostedJournal() {
 
 let timeline;
 function hostedTimeline() {
-  return timeline ||= openHostedTimeline(hostedJournal(), hashes => {
-    if (!hashes.length) return [];
-    const files = [];
-    for (const {source, ...row} of dateRows.all(JSON.stringify(hashes))) {
-      const [name, originalPath, rootPath, mtime] = JSON.parse(source);
-      if (recycleBin.test(`${rootPath || ''}/${originalPath || ''}`)) continue;
-      const file = { ...row, filename:name || row.hash, originalPath, rootPath, mtime };
-      files.push({ ...file, ...date(file) });
-    }
-    return files;
-  }, hashes => cardRows(hashes, true).filter(file => !recycleBin.test(`${file.rootPath || ''}/${file.originalPath}`)));
+  return timeline ||= openHostedTimeline(hostedJournal(), hashes => hashes.length ?
+    cardRows(hashes, true).filter(file => !recycleBin.test(`${file.rootPath || ''}/${file.originalPath}`)) : []);
 }
 
 export function warmHostedTimeline() {
   if (!hostedEnabled) return;
-  try { hostedTimeline().warm(); }
+  try { hostedTimeline().warm(1500); }
   catch (error) { console.warn('Hosted timeline unavailable:', error); }
 }
 
@@ -193,8 +179,45 @@ function mirror(req, res, params) {
     ...(sourcesChanged || (!more && params.has('sources')) ? { imports:mirrorSources.all() } : {}) });
 }
 
+async function streamOutline(req, res, batches, started, ordered = false) {
+  const compressed = acceptsGzip(req);
+  res.writeHead(200, {
+    'content-type':'application/x-ndjson', 'cache-control':'no-store', 'x-accel-buffering':'no',
+    'server-timing':`${ordered ? 'indexed_outline' : 'outline_prepare'};dur=${Date.now() - started}`,
+    ...(ordered ? { 'x-mochimono-outline-ordered':'1' } : {}),
+    ...(compressed ? { 'content-encoding':'gzip', vary:'Accept-Encoding' } : {})
+  });
+  res.flushHeaders();
+  await yieldToRequests();
+  if (res.destroyed) return;
+  const stream = Readable.from(batches());
+  if (compressed) await pipeline(stream, createGzip({ level:1, flush:zlib.Z_SYNC_FLUSH }), res);
+  else await pipeline(stream, res);
+}
+
+async function browseIndexed(req, res, params, started) {
+  const indexed = hostedTimeline().read(params);
+  if (!indexed) return false;
+  try {
+    await streamOutline(req, res, async function* () {
+      let batch = [];
+      for (const { row } of indexed.rows()) {
+        if (res.destroyed) return;
+        batch.push(row);
+        if (batch.length < OUTLINE_BATCH) continue;
+        yield `{"rows":[${batch.join(',')}]}\n`;
+        batch = [];
+        await yieldToRequests();
+      }
+      if (!res.destroyed) yield `{"rows":[${batch.join(',')}],"done":true}\n`;
+    }, started, true);
+    return true;
+  } finally { indexed.close(); }
+}
+
 async function browse(req, res, params) {
   const started = Date.now();
+  if (hostedEnabled && !params.has('cursor') && await browseIndexed(req, res, params, started)) return;
   const type = params.get('type');
   const protection = params.get('protection');
   const where = params.get('where');
@@ -237,8 +260,6 @@ async function browse(req, res, params) {
       throw invalid('Invalid browse cursor');
     }
   }
-  const recentSample = !startCursor && sort === 'date-desc' && db.prepare(`SELECT hash FROM objects INDEXED BY objects_browse_recent
-    WHERE ${visible} ORDER BY created_at DESC, hash LIMIT ?`);
   const orderIndex = orderKey === 'size' ? 'objects_browse_size' : 'objects_browse_recent';
   const ordered = `SELECT hash, ${orderKey} AS key FROM objects INDEXED BY ${orderIndex} WHERE ${visible}`;
   const first = orderKey && db.prepare(`${ordered} ORDER BY ${orderKey} DESC, hash LIMIT ?`);
@@ -255,7 +276,7 @@ async function browse(req, res, params) {
     LEFT JOIN renditions rd ON rd.original_hash=o.hash`;
   const outlineScope = `${catalogVisible('o')} AND (o.state='active' OR EXISTS(SELECT 1 FROM sources WHERE object_hash=o.hash))
     ${scope.map(sql => `AND ${sql}`).join(' ')}`;
-  const outline = orderKey || recentSample ? db.prepare(`SELECT ${outlineFields}
+  const outline = orderKey ? db.prepare(`SELECT ${outlineFields}
     FROM json_each(?) j CROSS JOIN objects o ON o.hash=j.value ${outlineJoins} WHERE ${outlineScope}`) : null;
   const hashOutline = !orderKey && db.prepare(`SELECT ${outlineFields} FROM objects o ${outlineJoins}
     WHERE o.hash>? AND o.hash<=? AND ${outlineScope} ORDER BY o.hash`);
@@ -292,22 +313,10 @@ async function browse(req, res, params) {
   }
 
   async function* batches() {
-    let cursor = startCursor, firstPaint = !cursor, batch = [], sentAt = Date.now();
-    // Capture dates require source metadata. Show a bounded recent sample while
-    // the hash scan assembles the complete, correctly sorted view.
-    if (recentSample && !res.destroyed) {
-      const hashes = recentSample.all(OUTLINE_SAMPLE).map(row => row.hash);
-      const rows = outlineRows(outline.all(JSON.stringify(hashes), ...args));
-      if (rows.length) {
-        yield JSON.stringify({rows}) + '\n';
-        firstPaint = false;
-        sentAt = Date.now();
-      }
-      await yieldToRequests();
-    }
+    let cursor = startCursor, batch = [], sentAt = Date.now();
     while (!res.destroyed) {
       const after = cursor?.hash || '';
-      const limit = !cursor && firstPaint ? OUTLINE_SAMPLE : OUTLINE_SLICE;
+      const limit = OUTLINE_SLICE;
       const keys = orderKey ? (cursor ? tied.all(cursor.key, after, limit) : first.all(limit)) : candidates.all(after, limit);
       if (orderKey && cursor && keys.length < limit) keys.push(...older.all(cursor.key, limit - keys.length));
       if (!keys.length) break;
@@ -316,9 +325,8 @@ async function browse(req, res, params) {
       batch.push(...outlineRows(rows));
       if (keys.length < limit) break;
       // Report scan progress even when a selective filter matches nothing.
-      if ((firstPaint && batch.length) || batch.length >= OUTLINE_BATCH || Date.now() - sentAt >= 1000) {
+      if (batch.length >= OUTLINE_BATCH || Date.now() - sentAt >= 1000) {
         yield JSON.stringify({rows:batch, cursor}) + '\n';
-        if (batch.length) firstPaint = false;
         batch = [];
         sentAt = Date.now();
       }
@@ -328,18 +336,7 @@ async function browse(req, res, params) {
     }
     if (!res.destroyed) yield JSON.stringify({rows:batch, done:true}) + '\n';
   }
-  const compressed = acceptsGzip(req);
-  res.writeHead(200, {
-    'content-type':'application/x-ndjson', 'cache-control':'no-store', 'x-accel-buffering':'no',
-    'server-timing':`outline_prepare;dur=${Date.now() - started}`,
-    ...(compressed ? { 'content-encoding':'gzip' } : {})
-  });
-  res.flushHeaders();
-  await yieldToRequests();
-  if (res.destroyed) return;
-  const stream = Readable.from(batches());
-  if (compressed) await pipeline(stream, createGzip({ level:1, flush:zlib.Z_SYNC_FLUSH }), res);
-  else await pipeline(stream, res);
+  await streamOutline(req, res, batches, started);
 }
 
 export async function handleBrowse(req, res, url) {
@@ -347,7 +344,6 @@ export async function handleBrowse(req, res, url) {
   const { pathname, searchParams } = url;
   if (pathname === '/api/browse') await browse(req, res, searchParams);
   else if (pathname === '/api/browse/mirror' && hostedEnabled) await mirror(req, res, searchParams);
-  else if (pathname === '/api/browse/timeline' && hostedEnabled) hostedTimeline().serve(res, searchParams);
   else if (pathname === '/api/browse/sources') json(res, 200, { imports:sources.all() });
   else if (pathname === '/api/browse/folders') {
     const folder = searchParams.get('folder') || '';

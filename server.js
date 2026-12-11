@@ -462,6 +462,7 @@ const server = http.createServer({ requestTimeout:30 * 60_000 }, async (req, res
       // Don't dispatch status through the feature routes or wait for disk work.
       if (req.method === 'GET' && (url.pathname === '/api/health' || url.pathname === '/api/stats')) return await handleCoreApi(req, res, url);
       const read = req.method === 'GET' || req.method === 'HEAD';
+      if (!read && socketPath) res.once('finish', warmHostedTimeline);
       if (read && (url.pathname === '/api/browse' || /^\/api\/(?:thumbs|objects|browse\/file|representations)\/[a-f0-9]{64}(?:\/|$)/.test(url.pathname))) {
         prioritizeBrowseRead(res);
       }
