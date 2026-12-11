@@ -130,6 +130,7 @@ async function serveThumbnail(req, res, hash, url) {
       ...(row.duration == null ? {} : { 'x-mochimono-duration':row.duration })
     });
     if (req.method === 'HEAD') return res.end();
+    res.flushHeaders();
     await pipeline(file.createReadStream(), res);
   } finally { await file?.close(); }
 }

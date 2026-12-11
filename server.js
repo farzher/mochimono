@@ -463,8 +463,9 @@ const server = http.createServer({ requestTimeout:30 * 60_000 }, async (req, res
       if (req.method === 'GET' && (url.pathname === '/api/health' || url.pathname === '/api/stats')) return await handleCoreApi(req, res, url);
       const read = req.method === 'GET' || req.method === 'HEAD';
       if (!read && socketPath) res.once('finish', warmHostedTimeline);
-      if (read && (url.pathname === '/api/browse' || /^\/api\/(?:thumbs|objects|browse\/file|representations)\/[a-f0-9]{64}(?:\/|$)/.test(url.pathname))) {
-        prioritizeBrowseRead(res);
+      const thumbnail = read && /^\/api\/thumbs\/[a-f0-9]{64}$/.test(url.pathname);
+      if (read && (thumbnail || url.pathname === '/api/browse' || /^\/api\/(?:objects|browse\/file|representations)\/[a-f0-9]{64}(?:\/|$)/.test(url.pathname))) {
+        prioritizeBrowseRead(res, thumbnail);
       }
       // Wait before acquiring a media upload lock; existing previews remain readable.
       if (req.method === 'PUT' && /^\/api\/(?:objects|thumbs|integrity\/repair|renditions\/[a-f0-9]{64}\/upload)\/[a-f0-9]{64}$/.test(url.pathname)) await initializeQuota();

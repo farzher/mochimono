@@ -79,7 +79,7 @@ if (hosted) {
 export const hostedLibrary = () => !ended && !document.hidden && deadline > Date.now() ? account?.library : null;
 
 export async function hostedFetch(url, library, options = {}) {
-  const response = await fetch(url, { ...options, cache:'no-store', headers:{ 'x-mochimono-cache-library':library } });
+  const response = await fetch(url, { cache:'no-store', ...options, headers:{ 'x-mochimono-cache-library':library } });
   if ([401, 403].includes(response.status)) {
     deadline = 0;
     lock(true);
@@ -156,25 +156,30 @@ function savePreview(db, library, record) {
 
 // The caller owns the resulting object URL. Never cache an original, an
 // unrevisioned thumbnail, or a response from a different session scope.
-export async function hostedPreview(hash, revision, url, signal, priority) {
+export async function hostedPreview(hash, revision, url, signal, priority, queueDownload) {
   if (!revision) return url;
   if (!hostedLibrary() && checking) await checking;
   signal.throwIfAborted();
   const library = hostedLibrary();
   if (!library) return url;
-  const db = await hostedDb(library);
+  const db = await hostedDb(library).catch(() => null);
   if (signal.aborted || hostedLibrary() !== library) throw new DOMException('Preview canceled', 'AbortError');
-  if (!db) return url;
-  const cached = await idbResult(db.transaction('previews').objectStore('previews').get(hash)).catch(() => null);
+  const cached = db && await idbResult(db.transaction('previews').objectStore('previews').get(hash)).catch(() => null);
   if (signal.aborted || hostedLibrary() !== library) throw new DOMException('Preview canceled', 'AbortError');
   if (cached?.revision === revision) {
     if (Date.now() - cached.used > 86400_000) savePreview(db, library, { ...cached, used:Date.now() });
     return URL.createObjectURL(cached.blob);
   }
-  const response = await hostedFetch(url, library, { signal:AbortSignal.any([signal, AbortSignal.timeout(35_000)]), priority });
-  if (!response.ok || !response.headers.get('content-type')?.startsWith('image/')) throw Object.assign(new Error('Preview unavailable'), { status:response.status });
-  const blob = await response.blob();
+  const download = async (fetchPriority = priority) => {
+    if (signal.aborted || hostedLibrary() !== library) throw new DOMException('Preview canceled', 'AbortError');
+    // Let a revisioned HTTP entry revalidate when IndexedDB doesn't have it.
+    // The gateway still authenticates the request before the worker can reply 304.
+    const response = await hostedFetch(url, library, { cache:'no-cache', signal:AbortSignal.any([signal, AbortSignal.timeout(35_000)]), priority:fetchPriority });
+    if (!response.ok || !response.headers.get('content-type')?.startsWith('image/')) throw Object.assign(new Error('Preview unavailable'), { status:response.status });
+    return response.blob();
+  };
+  const blob = await (queueDownload ? queueDownload(download) : download());
   if (signal.aborted || hostedLibrary() !== library) throw new DOMException('Preview canceled', 'AbortError');
-  savePreview(db, library, { hash, revision, blob, used:Date.now() });
+  if (db) savePreview(db, library, { hash, revision, blob, used:Date.now() });
   return URL.createObjectURL(blob);
 }

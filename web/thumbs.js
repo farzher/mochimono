@@ -13,7 +13,8 @@ const HOSTED_PREFETCH_IDLE = 220;
 const CARD_PRELOAD_MARGIN = Math.max(900, Math.round(innerHeight * 2.25));
 const IMAGE_POOL_MAX = 512;
 const IMAGE_POOL_BYTES = 128 * 1024 * 1024;
-const MAX_IMAGE_LOADS = CLIENT ? 16 : 6;
+const MAX_IMAGE_LOADS = CLIENT ? 16 : 24;
+const HOSTED_DOWNLOAD_LIMIT = 6;
 const NEAR_LOAD_LIMIT = CLIENT ? 6 : 2;
 const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
 
@@ -184,12 +185,39 @@ function touchPool(hash, image) {
 }
 
 const hostedLoads = new WeakMap();
+const hostedDownloads = new Map();
+let activeHostedDownloads = 0;
+
+// A visible IndexedDB hit should never wait behind a slow Cloud download.
+function pumpHostedDownloads() {
+  if (!hostedDownloads.size || !imageLoadLimit()) return;
+  while (activeHostedDownloads < HOSTED_DOWNLOAD_LIMIT) {
+    let next, nearbyDownload;
+    for (const entry of hostedDownloads) {
+      const { card } = entry[1];
+      if (isVisible(card)) { next = entry; break; }
+      if (!nearbyDownload && (prioritized.has(card) || nearby.has(card))) nearbyDownload = entry;
+    }
+    const urgent = Boolean(next);
+    if (!next && activeHostedDownloads < NEAR_LOAD_LIMIT && performance.now() >= prefetchAt) next = nearbyDownload;
+    if (!next) return;
+    const [image, { download, resolve, reject }] = next;
+    hostedDownloads.delete(image);
+    activeHostedDownloads++;
+    void download(urgent ? 'high' : 'low').then(resolve, reject).finally(() => {
+      activeHostedDownloads--;
+      pumpHostedDownloads();
+    });
+  }
+}
 
 function finishNetwork(image) {
   if (image?.dataset?.thumbActive !== '1') return;
   const load = hostedLoads.get(image);
   if (load) {
     load.controller.abort();
+    hostedDownloads.get(image)?.reject(load.controller.signal.reason);
+    hostedDownloads.delete(image);
     if (load.url?.startsWith('blob:')) URL.revokeObjectURL(load.url);
     hostedLoads.delete(image);
   }
@@ -219,6 +247,13 @@ function cancelCardLoad(card) {
   }
   pending(card);
   return true;
+}
+
+function cancelHostedTransfer(card) {
+  if (CLIENT) return;
+  const image = card.querySelector('img.cached-thumb[data-thumb-active="1"]');
+  const load = hostedLoads.get(image);
+  if (load && !load.url) cancelCardLoad(card);
 }
 
 function stashImage(card) {
@@ -413,7 +448,11 @@ function startImage(card, tier) {
   else {
     const load = { controller:new AbortController() };
     hostedLoads.set(image, load);
-    void hostedPreview(hash, revision, url, load.controller.signal, tier === 0 ? 'high' : 'low').then(src => {
+    const queueDownload = download => new Promise((resolve, reject) => {
+      hostedDownloads.set(image, { card, download, resolve, reject });
+      pumpHostedDownloads();
+    });
+    void hostedPreview(hash, revision, url, load.controller.signal, tier === 0 ? 'high' : 'low', queueDownload).then(src => {
       if (load.controller.signal.aborted) {
         if (src.startsWith('blob:')) URL.revokeObjectURL(src);
         return;
@@ -611,7 +650,10 @@ const nearObserver = observeCards(entries => {
     if (isIntersecting && card.isConnected) {
       nearby.add(card);
       prepareCard(card, isVisible(card) ? 0 : 1);
-    } else nearby.delete(card);
+    } else {
+      nearby.delete(card);
+      if (!prioritized.has(card) && !isVisible(card)) cancelHostedTransfer(card);
+    }
   }
 }, { rootMargin:`${CARD_PRELOAD_MARGIN}px 0px` });
 const visibleObserver = observeCards(entries => {
@@ -621,9 +663,13 @@ const visibleObserver = observeCards(entries => {
       prepareVisibleCard(card);
     } else {
       observedVisible.delete(card);
-      if (!visible.has(card) && loadWork[0].delete(card) && nearby.has(card)) queueCard(card);
+      if (!visible.has(card)) {
+        if (loadWork[0].delete(card) && nearby.has(card)) queueCard(card);
+        if (!nearby.has(card) || loadWork[0].size) cancelHostedTransfer(card);
+      }
     }
   }
+  pumpHostedDownloads();
 });
 
 function prepare(node) {
@@ -940,6 +986,7 @@ function ensureHashes(hashes, options = {}) {
 function resumeVisible() {
   if (document.hidden || viewer?.hidden === false) return;
   if (CLIENT) for (const card of new Set([...visible, ...observedVisible])) prepareVisibleCard(card);
+  pumpHostedDownloads();
   scheduleImageLoads();
   scheduleOutstanding();
 }
@@ -999,11 +1046,14 @@ window.mochimonoThumbnails = {
       else if (queued) queueCard(card, isVisible(card) ? 0 : 1);
     }
     for (const card of previous) {
-      if (!prioritized.has(card) && !nearby.has(card) && !observedVisible.has(card)) {
+      const outside = !prioritized.has(card) && !nearby.has(card) && !observedVisible.has(card);
+      if (outside) {
         loadWork[0].delete(card);
         loadWork[1].delete(card);
       }
+      if (outside || (previousVisible.has(card) && !isVisible(card) && loadWork[0].size)) cancelHostedTransfer(card);
     }
+    pumpHostedDownloads();
     scheduleImageLoads();
     scheduleOutstanding();
   },
@@ -1030,7 +1080,7 @@ if (files) {
   if (!CLIENT) addEventListener('scroll', () => {
     prefetchAt = performance.now() + HOSTED_PREFETCH_IDLE;
     clearTimeout(prefetchTimer);
-    prefetchTimer = setTimeout(() => { prefetchAt = 0; scheduleImageLoads(); }, HOSTED_PREFETCH_IDLE);
+    prefetchTimer = setTimeout(() => { prefetchAt = 0; pumpHostedDownloads(); scheduleImageLoads(); }, HOSTED_PREFETCH_IDLE);
   }, { passive:true });
   connectPreviewEvents();
   addEventListener('pageshow', connectPreviewEvents);

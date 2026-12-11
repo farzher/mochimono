@@ -70,9 +70,13 @@ function proxy(req, res, url, worker, confirmedPurge, timing, privateRevalidatio
     }
     reply['content-security-policy'] = "sandbox; default-src 'none'; frame-ancestors 'none'";
     res.writeHead(response.statusCode, reply);
-    if (url.pathname === '/api/browse' && response.statusCode === 200) {
+    if (req.method === 'GET' && response.statusCode === 200 &&
+        (url.pathname === '/api/browse' || url.pathname.startsWith('/api/thumbs/') && reply['content-type']?.startsWith('image/'))) {
       res.flushHeaders();
-      if (timing) response.once('data', () => { timing.firstBodyAt = Date.now(); });
+      if (timing) {
+        timing.measureBody = true;
+        response.once('data', () => { timing.firstBodyAt = Date.now(); });
+      }
     }
     response.on('error', error => {
       if (!res.destroyed) logFailure(`worker response interrupted (${error.code || error.name})`);
@@ -176,10 +180,10 @@ const server = http.createServer({ headersTimeout:15_000, requestTimeout:30 * 60
       if (timing) res.once('close', () => {
         const finished = Date.now();
         const elapsed = finished - timing.receivedAt;
-        if (elapsed < 5000 && !timing.uploadId) return;
+        if (elapsed < (thumb ? 2000 : 5000) && !timing.uploadId) return;
         const acquire = (timing.acquiredAt || finished) - timing.receivedAt;
         const upstream = timing.acquiredAt ? `, upstream headers ${timing.headersAt ? timing.headersAt - timing.acquiredAt + ' ms' : 'not received'}` : '';
-        const firstBody = path === '/api/browse' && timing.headersAt
+        const firstBody = timing.measureBody
           ? `, first body ${timing.firstBodyAt ? timing.firstBodyAt - timing.headersAt + ' ms' : 'not received'}` : '';
         console.warn(`Library ${req.method} ${timing.uploadId || timedPath}: ${res.writableFinished ? `HTTP ${res.statusCode}` : 'client disconnected'} after ${elapsed} ms (acquire ${acquire} ms${upstream}${firstBody})`);
       });

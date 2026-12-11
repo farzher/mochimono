@@ -9,6 +9,12 @@ The local-only Windows Agent was responsive. Hosted browsing and Cloud backups o
 - Usage reads report the media ledger total: originals, thumbnails and optimized copies. A cold usage request returns immediately and warms the ledger asynchronously, without substituting an originals-only count. Hosted startup requests usage after the catalog opens.
 - The initial index build and any first-time media inventory can still take time on a slow disk. No new VPS timings have been collected.
 
+### Viewport thumbnails — Dec 11, 14:13 trace
+
+- The 36 thumbnail requests with responses all returned existing WebPs. Time to headers was 21 ms to 3.29 s, with a 1.13 s median; completed bodies arrived a median of about 4 ms after headers. Worker acquisition was 0–1 ms. The old header timing included the first file read and could not separate it from a worker stall before the thumbnail handler ran. The trace does not show a thumbnail generation or download bandwidth bottleneck.
+- Visible browser-cache lookups no longer share the six download slots, and a newly visible viewport can cancel obsolete transfers. Revisioned HTTP cache entries can revalidate after the normal session check. Existing preview reads take priority over background indexing and optional FFmpeg starts. The worker and gateway now flush headers separately and log the wait for first body bytes on slow thumbnail requests.
+- No post-change timings collected.
+
 ## Prior deployments
 
 ### Persistent media accounting — VPS redeploy and Agent update
