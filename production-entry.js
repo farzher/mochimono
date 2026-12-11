@@ -28,7 +28,8 @@ const unsafe = req => !['GET', 'HEAD', 'OPTIONS'].includes(req.method);
 const body = req => readJson(req, 8192);
 const hopHeaders = ['connection','keep-alive','proxy-connection','proxy-authenticate','proxy-authorization','upgrade','trailer','transfer-encoding','te'];
 const watchLatency = new Set(['/api/health', '/api/objects/check', '/api/objects/presence', '/api/sources', '/api/sources/publish', '/api/imports',
-  '/api/browse', '/api/browse/folders', '/api/browse/mirror', '/api/catalog', '/api/catalog/version', '/api/catalog/export', '/api/thumbs/check', '/api/thumbs/:hash',
+  '/api/browse', '/api/browse/folders', '/api/browse/sources', '/api/browse/file/:hash', '/api/browse/mirror',
+  '/api/catalog', '/api/catalog/version', '/api/catalog/export', '/api/thumbs/check', '/api/thumbs/:hash', '/api/objects/:hash',
   '/api/protection/summary', '/api/protection/storage-map', '/api/protection/plan']);
 function endToEnd(headers) {
   const copy = { ...headers };
@@ -124,8 +125,8 @@ function proxy(req, res, url, worker, confirmedPurge, timing, privateRevalidatio
     }
     reply['content-security-policy'] = "sandbox; default-src 'none'; frame-ancestors 'none'";
     res.writeHead(response.statusCode, reply);
-    if (req.method === 'GET' && response.statusCode === 200 &&
-        (url.pathname === '/api/browse' || url.pathname.startsWith('/api/thumbs/') && reply['content-type']?.startsWith('image/'))) {
+    if (req.method === 'GET' && [200, 206].includes(response.statusCode) &&
+        (url.pathname === '/api/browse' || /^\/api\/(?:thumbs|objects)\/[a-f0-9]{64}$/.test(url.pathname))) {
       res.flushHeaders();
       if (timing) {
         timing.measureBody = true;
@@ -225,7 +226,7 @@ const server = http.createServer({ headersTimeout:15_000, requestTimeout:30 * 60
       const thumb = read && /^\/api\/thumbs\/[a-f0-9]{64}$/.test(path);
       const privateRevalidation = account.kind === 'browser' && thumb && Boolean(url.searchParams.get('rev'));
       const objectPut = req.method === 'PUT' && /^\/api\/objects\/[a-f0-9]{64}$/.test(path);
-      const timedPath = thumb ? '/api/thumbs/:hash' : objectPut ? '/api/objects/:hash' : path;
+      const timedPath = path.replace(/[a-f0-9]{64}(?=\/|$)/g, ':hash');
       const uploadId = req.headers['x-mochimono-upload-id'];
       const timing = watchLatency.has(timedPath) || objectPut ? { receivedAt:Date.now() } : null;
       if (objectPut && account.kind === 'device' && /^[a-f0-9-]{36}$/.test(uploadId || '')) {
@@ -235,7 +236,8 @@ const server = http.createServer({ headersTimeout:15_000, requestTimeout:30 * 60
       if (timing) res.once('close', () => {
         const finished = Date.now();
         const elapsed = finished - timing.receivedAt;
-        if (elapsed < (thumb ? 2000 : 5000) && !timing.uploadId) return;
+        const mediaWait = (timing.firstBodyAt || (timing.measureBody ? finished : timing.headersAt || finished)) - timing.receivedAt;
+        if ((media ? mediaWait < 1000 : elapsed < 5000) && !timing.uploadId) return;
         const acquire = (timing.acquiredAt || finished) - timing.receivedAt;
         const upstream = timing.acquiredAt ? `, upstream headers ${timing.headersAt ? timing.headersAt - timing.acquiredAt + ' ms' : 'not received'}` : '';
         const firstBody = timing.measureBody

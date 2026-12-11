@@ -999,13 +999,14 @@ window.mochimonoThumbnails = {
   ensureHashes,
   busy:() => activeImageLoads > 0 || loadWork[0].size > 0,
   resume:resumeVisible,
-  displayedUrl(hash) {
+  displayedUrl(hash, revision) {
+    const url = image => image?.complete && image.naturalWidth &&
+      (revision === undefined || (image.dataset.thumbRevision || '') === revision) ? image.currentSrc || image.src : '';
     for (const card of cardsByHash.get(hash) || []) {
-      const image = card.querySelector('img.cached-thumb');
-      if (image?.complete && image.naturalWidth) return image.currentSrc || image.src;
+      const source = url(card.querySelector('img.cached-thumb'));
+      if (source) return source;
     }
-    const image = imagePool.get(hash)?.image;
-    return image?.naturalWidth ? image.currentSrc || image.src : '';
+    return url(imagePool.get(hash)?.image);
   },
   restorePooledRow(row) {
     if (!imagePool.size) return;

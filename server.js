@@ -2,6 +2,7 @@ import { createReadStream } from 'node:fs';
 import { mkdir, rm, stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import http from 'node:http';
+import { monitorEventLoopDelay } from 'node:perf_hooks';
 import { pipeline } from 'node:stream/promises';
 import { backupCatalog, catalogVisible, originalStored, sourceUpsert } from './lib/db.js';
 import { objectPath, readObject, removeObject, validHash, writeVerifiedObject } from './lib/store.js';
@@ -87,6 +88,7 @@ function cleanRelativePath(value) {
 }
 
 async function serveObject(req, res, hash) {
+  const started = Date.now();
   const row = db.prepare("SELECT size, mime FROM objects WHERE hash = ? AND state = 'active'").get(hash);
   if (!row) return json(res, 404, { error: 'Object not found' });
   const integrity = db.prepare('SELECT status FROM object_integrity WHERE hash = ?').get(hash);
@@ -96,11 +98,13 @@ async function serveObject(req, res, hash) {
   catch { return json(res, 503, { error: 'Object is cataloged but missing from primary storage' }); }
 
   if (!info.isFile() || info.size !== row.size) return json(res, 503, { error:'Primary object size does not match its catalog' });
-  const headers = { 'content-type': row.mime, 'accept-ranges': 'bytes', 'cache-control': 'private, max-age=3600' };
+  const headers = { 'content-type': row.mime, 'accept-ranges': 'bytes', 'cache-control': 'private, max-age=3600',
+    'server-timing':`object_lookup;dur=${Date.now() - started}` };
   const range = req.headers.range;
   if (!range) {
     res.writeHead(200, { ...headers, 'content-length': info.size });
     if (req.method === 'HEAD') return res.end();
+    res.flushHeaders();
     return pipeline(readObject(DATA_DIR, hash), res);
   }
 
@@ -122,6 +126,7 @@ async function serveObject(req, res, hash) {
   end = Math.min(end, info.size - 1);
   res.writeHead(206, { ...headers, 'content-range': `bytes ${start}-${end}/${info.size}`, 'content-length': end - start + 1 });
   if (req.method === 'HEAD') return res.end();
+  res.flushHeaders();
   await pipeline(readObject(DATA_DIR, hash, { start, end }), res);
 }
 
@@ -494,8 +499,16 @@ const server = http.createServer({ requestTimeout:30 * 60_000 }, async (req, res
 });
 
 function listening() {
-  if (socketPath) process.send('ready');
-  else console.log(`Mochimono listening on http://${HOST}:${PORT}`);
+  if (socketPath) {
+    const lag = monitorEventLoopDelay({ resolution:100 });
+    lag.enable();
+    setInterval(() => {
+      const max = Math.round(lag.max / 1e6);
+      if (max >= 500) console.warn(`Library ${process.env.MOCHIMONO_LIBRARY_ID} event loop stalled for up to ${max} ms`);
+      lag.reset();
+    }, 5000).unref();
+    process.send('ready');
+  } else console.log(`Mochimono listening on http://${HOST}:${PORT}`);
   setImmediate(warmHostedTimeline);
   startServerThumbnailWorker(() => activeUploads > 0 || Date.now() - Math.max(lastUploadAt, lastBackupRequestAt) < 2000, initializeQuota);
 }

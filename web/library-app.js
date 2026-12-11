@@ -1377,6 +1377,7 @@ function loadFullViewerImage(file, preferredUrl) {
   const fullUrl = preferredUrl || shown.dataset.fullSrc;
   const image = new Image();
   image.decoding = 'async';
+  image.fetchPriority = 'high';
   viewerImageLoad = image;
   const swap = () => {
     if (selected?.hash !== hash || viewerImageLoad !== image || !shown.isConnected) return;
@@ -1576,21 +1577,27 @@ function renderViewerState() {
   } else if (!CLIENT && selected.previewReady && ['image', 'video'].includes(kind(selected))) {
     const { hash, previewRevision } = selected;
     media.dataset.previewRevision = previewRevision || '';
-    if (media.matches('img')) media.dataset.viewerPreviewPending = '';
-    void hostedPreview(hash, previewRevision, previewUrl(hash, previewRevision), signal, 'high').then(url => {
-      if (url.startsWith('blob:')) {
-        if (signal.aborted) { URL.revokeObjectURL(url); return; }
-        signal.addEventListener('abort', () => URL.revokeObjectURL(url), { once:true });
-      }
-      if (signal.aborted || !media.isConnected) return;
-      delete media.dataset.viewerPreviewPending;
-      if (media.matches('video')) media.poster = url;
-      else if (media.dataset.fullSrc || open.hidden) media.src = url;
-    }).catch(() => {
-      delete media.dataset.viewerPreviewPending;
-      if (!signal.aborted && media.matches('img:not([src])') &&
-          (!media.dataset.fullSrc || media.hasAttribute('data-viewer-full-failed'))) viewerImageUnavailable(media);
-    });
+    const displayed = window.mochimonoThumbnails?.displayedUrl(hash, previewRevision || '');
+    if (displayed?.startsWith('blob:')) {
+      if (media.matches('video')) media.poster = displayed;
+      else media.src = displayed;
+    } else {
+      if (media.matches('img')) media.dataset.viewerPreviewPending = '';
+      void hostedPreview(hash, previewRevision, previewUrl(hash, previewRevision), signal, 'high').then(url => {
+        if (url.startsWith('blob:')) {
+          if (signal.aborted) { URL.revokeObjectURL(url); return; }
+          signal.addEventListener('abort', () => URL.revokeObjectURL(url), { once:true });
+        }
+        if (signal.aborted || !media.isConnected) return;
+        delete media.dataset.viewerPreviewPending;
+        if (media.matches('video')) media.poster = url;
+        else if (media.dataset.fullSrc || open.hidden) media.src = url;
+      }).catch(() => {
+        delete media.dataset.viewerPreviewPending;
+        if (!signal.aborted && media.matches('img:not([src])') &&
+            (!media.dataset.fullSrc || media.hasAttribute('data-viewer-full-failed'))) viewerImageUnavailable(media);
+      });
+    }
   } else if (open.hidden && ['image', 'video'].includes(kind(selected))) {
     const { hash } = selected;
     const signal = viewerSignal();

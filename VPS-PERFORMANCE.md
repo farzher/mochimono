@@ -2,6 +2,12 @@
 
 The local-only Windows Agent was responsive. Hosted browsing and Cloud backups on a one-vCPU VPS behind Caddy were not. The library had about 93,600 file intents and 23.6 GB of data. Mochimono, Nextcloud, and swap shared the same virtual disk (`/dev/sda`); the Mochimono data directory was on the ext4 root partition (`/dev/sda4`).
 
+## Dec 11, 16:19 trace — VPS redeploy
+
+- 103 thumbnail requests returned WebPs, 10 ended without headers, and two were still pending when recording stopped. Median time to headers was 51 ms, but bursts waited up to 7.8 s. Completed bodies took a median of about 4.5 ms after headers. The slowest burst acquired the worker in 0 ms and mostly spent about 7.2 s upstream before a 1–2 ms thumbnail lookup. The original that completed also waited 1.8 s for headers. Earlier browse and viewer requests ended without headers. This is not evidence of missing previews or slow image transfer. The browser capture cannot identify which server task or host resource was responsible.
+- Hosted status now samples an already committed media ledger without starting a cold inventory or recovering interrupted media installs. Writes still do both before changing media. Cold browse reads and outline indexing use smaller slices; background indexing also pauses between slices and backs off after slow disk work. The viewer can show an already loaded grid preview while requesting the original.
+- The journal now reports long library event-loop stalls and slow outline index slices. Gateway timing for original reads separates acquisition, headers and first body bytes, as it does for thumbnails. Correlate slow requests with these messages and host disk I/O. No post-change VPS timings collected.
+
 ## Hosted search and folder browsing — VPS redeploy
 
 - Cold text and storage-location filters can scan the packed browse index without joining the main catalog for each card. Searches yield during sparse matches and send progress even if no files match. Hosted search also waits briefly for typing to settle before starting a request.

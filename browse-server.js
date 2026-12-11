@@ -18,7 +18,8 @@ import { sourceTimeline } from './web/local-date.js';
 import { buildSearchText, fileKind, isVisualMedia, normalizeText, queryTerms } from './web/search-query.js';
 import { compareText, packOutline, sqliteLower } from './web/hosted-outline.js';
 
-const OUTLINE_SLICE = 192;
+const OUTLINE_SLICE = 64;
+const INDEX_SLICE = 192;
 const OUTLINE_BATCH = 768;
 const gzipBuffer = promisify(gzip);
 const acceptsGzip = req => /(?:^|,)\s*gzip\s*(?:,|$)/i.test(req.headers['accept-encoding'] || '');
@@ -279,12 +280,12 @@ async function browseIndexed(req, res, params, terms, started) {
       for (const { row } of indexed.rows()) {
         if (res.destroyed) return;
         if (row !== null) batch.push(row);
-        if (batch.length >= OUTLINE_BATCH || (scanned % OUTLINE_SLICE === 0 && Date.now() - sentAt >= 1000)) {
+        if (batch.length >= OUTLINE_BATCH || (scanned % INDEX_SLICE === 0 && Date.now() - sentAt >= 1000)) {
           yield `{"rows":[${batch.join(',')}]}\n`;
           batch = [];
           sentAt = Date.now();
         }
-        if (++scanned % OUTLINE_SLICE === 0) await yieldToRequests();
+        if (++scanned % INDEX_SLICE === 0) await yieldToRequests();
       }
       if (!res.destroyed) yield `{"rows":[${batch.join(',')}],"done":true}\n`;
     }, started, params.get('sort') === 'date-desc');
