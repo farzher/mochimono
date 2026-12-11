@@ -144,9 +144,10 @@ function render(localState, stats) {
     : retrying ? 'Backup retry scheduled'
     : folderProblem ? 'Folder backup needs attention'
     : paused ? 'Automatic backup paused'
-    : unchecked.length || stats.some(stat => stat.protected && stat.pending) ? 'Cloud backup pending'
-    : 'Cloud backup confirmed';
-  const cloudTone = !hasBackupFolders ? '' : cloudTitle === 'Cloud backup confirmed' ? 'good' : 'needs';
+    : selected.some(folder => !statsByPath.has(pathKey(folder.path))) ? 'Checking backup status…'
+    : unchecked.length ? 'Cloud backup not confirmed'
+    : 'Last Cloud backup confirmed';
+  const cloudTone = !hasBackupFolders ? '' : cloudTitle === 'Last Cloud backup confirmed' ? 'good' : 'needs';
   const strip = (title, tone) => `<div class="backup-status-strip ${tone}"><strong>${esc(title)}</strong>${coverageDetail ? `<p>${esc(coverageDetail)}</p>` : ''}</div>`;
   if (!showCoverage) {
     section.hidden = health.hidden = false;

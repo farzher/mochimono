@@ -2,10 +2,31 @@
 set -eu
 cd "$(dirname "$0")"
 
+if ! command -v node >/dev/null 2>&1 || ! command -v npm >/dev/null 2>&1; then
+  nvm_dir="${NVM_DIR:-${XDG_CONFIG_HOME:+$XDG_CONFIG_HOME/nvm}}"
+  nvm_script="${nvm_dir:-$HOME/.nvm}/nvm.sh"
+  if [ -s "$nvm_script" ]; then
+    set +u
+    if . "$nvm_script"; then
+      nvm use --silent default || :
+    fi
+    set -u
+  fi
+fi
+
+if ! command -v node >/dev/null 2>&1 || ! command -v npm >/dev/null 2>&1; then
+  printf '%s\n' 'Updating requires Node.js 22.16+ and npm. Install them on PATH or set an nvm default for this user.' >&2
+  exit 1
+fi
+
+as_root() {
+  if [ "$(id -u)" -eq 0 ]; then "$@"; else sudo "$@"; fi
+}
+
 git pull --ff-only
 npm run release:server
 
-sudo systemctl stop mochimono
-sudo cp -a dist/server/. /opt/mochimono/
-sudo chown -R root:root /opt/mochimono
-sudo systemctl start mochimono
+as_root systemctl stop mochimono
+as_root cp -a dist/server/. /opt/mochimono/
+as_root chown -R root:root /opt/mochimono
+as_root systemctl start mochimono

@@ -351,7 +351,7 @@ function renderFolderStatuses() {
       continue;
     }
     if (stats?.lastSynced && stats.files > 0) setBackedUpStatus(row, stats.lastSynced);
-    else setFolderStatus(row, stats?.lastSynced ? 'No selected files' : 'Not yet backed up');
+    else setFolderStatus(row, !stats ? 'Checking…' : stats.lastSynced ? 'No selected files' : 'Cloud backup not confirmed');
   }
 }
 

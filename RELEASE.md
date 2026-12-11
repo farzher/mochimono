@@ -71,6 +71,8 @@ Sign in at the HTTPS hostname with the bootstrap admin credentials. The login op
 
 After the first install, pull once to get the update script, then run `./update` from the checkout. For later updates, just run `./update`.
 
+Updating from a checkout requires Node.js 22.16+ and npm. If they aren't on `PATH`, `./update` loads the current user's `nvm` default. To set that default, run `nvm install --lts` and `nvm alias default 'lts/*'` once as the user that will run the update.
+
 The script pulls fast-forward only and builds before stopping the service, then copies the release into `/opt/mochimono` and starts the service. It leaves `/var/lib/mochimono`, `/etc/mochimono.env`, and the installed systemd and Nginx configuration alone. It copies over the existing release, so files removed from the build are not removed from `/opt/mochimono`.
 
 ### Data and limits

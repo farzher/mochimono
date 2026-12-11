@@ -63,9 +63,9 @@ const serverFiles = new Set([
   'representation-policy-server.js', 'source-scope-server.js', 'tags-server.js', 'thumbnail-server.js',
   'production-entry.js', 'production-accounts.js', 'production-libraries.js',
   'lib/account-password.js', 'lib/backup-health.js', 'lib/db.js', 'lib/durable-file.js', 'lib/hosted-changes.js', 'lib/server-context.js',
-  'lib/server-http.js', 'lib/server-quota.js', 'lib/server-thumbnail-worker.js', 'lib/server-web.js',
+  'lib/server-http.js', 'lib/server-quota.js', 'lib/server-stats.js', 'lib/server-thumbnail-worker.js', 'lib/server-web.js',
   'lib/storage-identity.js', 'lib/store.js',
-  'web/admin.html', 'web/admin.css', 'web/admin.js', 'web/hosted-outline.js', 'web/local-date.js',
+  'web/admin.html', 'web/admin.css', 'web/admin.js', 'web/hosted-outline.js', 'web/local-date.js', 'web/search-query.js',
   'deploy/mochimono.env.example', 'deploy/mochimono.service', 'deploy/nginx.conf'
 ]);
 const webAsset = /^(?:agent-web|web)\/[^/]+\.(?:js|css|html|ico)$/;
