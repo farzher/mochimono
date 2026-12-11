@@ -132,6 +132,8 @@ db.exec(`
   CREATE INDEX IF NOT EXISTS source_replicas_device ON source_replicas(device_name, object_hash);
   CREATE INDEX IF NOT EXISTS protection_intents_hash ON protection_intents(object_hash) WHERE object_hash <> '';
   CREATE INDEX IF NOT EXISTS protection_intents_device ON protection_intents(device_name, root_path);
+  CREATE INDEX IF NOT EXISTS protection_intents_folder_hash ON protection_intents(device_name, root_path, object_hash);
+  CREATE INDEX IF NOT EXISTS protection_intents_preparing ON protection_intents(device_name,root_path,relative_path) WHERE object_hash='';
   CREATE INDEX IF NOT EXISTS replica_deletions_drive ON replica_deletions(drive_id, requested_at);
   CREATE INDEX IF NOT EXISTS source_deletions_device ON source_deletions(device_name, requested_at);
 
@@ -145,10 +147,10 @@ db.exec(`
   END;
 `);
 
-let snapshot, summaryCache, summaryPending, summaryFailure;
+let summaryCache, summaryPending, summaryFailure, planPending, backupPlan;
 let protectionRevision = 0;
 const sourcePublications = new Map();
-const invalidate = () => { snapshot = summaryCache = null; protectionRevision++; };
+const invalidate = () => { summaryCache = null; protectionRevision++; };
 function invalidateSourcePublication(device, kind, final) {
   invalidate();
   // Give slower batches time to arrive without starting another library-wide summary.
@@ -286,13 +288,15 @@ function saveLocation(id, input = {}) {
 }
 
 function primaryLocation(readOnly = false) {
-  if (readOnly) {
-    const row = locationJson(db.prepare("SELECT * FROM storage_locations WHERE id='primary'").get());
-    const identity = storageIdentity(DATA_DIR, { background:true });
-    return { id:'primary', kind:'primary', name:'Mochimono', ...row, ...identity,
-      place: row?.failureDomain === identity.failureDomain ? row.place : '' };
-  }
+  const identity = storageIdentity(DATA_DIR, { background:true });
+  const localPlace=identity.machine ? db.prepare(`SELECT sp.place FROM storage_placement sp JOIN storage_locations sl ON sl.id=sp.location_id
+    WHERE sl.kind='source' AND sp.machine=? AND sl.last_seen>? ORDER BY sl.last_seen DESC LIMIT 1`).get(identity.machine,new Date(Date.now()-5*60_000).toISOString()) : null;
   let row = db.prepare("SELECT * FROM storage_locations WHERE id='primary'").get();
+  if (readOnly) {
+    const location = locationJson(row);
+    return { id:'primary', kind:'primary', name:'Mochimono', reliability:'normal', remote:true, ...location, ...identity,
+      place:localPlace?.place ?? (location?.failureDomain === identity.failureDomain ? location?.place || '' : '') };
+  }
   if (!row) {
     saveLocation('primary', {
       name: 'Mochimono', kind: 'primary', deviceName: 'Mochimono server',
@@ -300,10 +304,7 @@ function primaryLocation(readOnly = false) {
     });
     row = db.prepare("SELECT * FROM storage_locations WHERE id='primary'").get();
   }
-  const identity = storageIdentity(DATA_DIR, { background:true });
   const placement = placementFor('primary');
-  const localPlace=identity.machine ? db.prepare(`SELECT sp.place FROM storage_placement sp JOIN storage_locations sl ON sl.id=sp.location_id
-    WHERE sl.kind='source' AND sp.machine=? AND sl.last_seen>? ORDER BY sl.last_seen DESC LIMIT 1`).get(identity.machine,new Date(Date.now()-5*60_000).toISOString()) : null;
   if (placement.failureDomain !== identity.failureDomain || (localPlace && placement.place!==localPlace.place)) {
     saveLocation('primary', { ...identity, ...(localPlace ? {place:localPlace.place} : {}) });
     row = db.prepare("SELECT * FROM storage_locations WHERE id='primary'").get();
@@ -467,58 +468,50 @@ function protectionView(state) {
     ? (evaluated.meets ? 'protected' : 'needs-backup') : state.protectionState };
 }
 
-const intentRows = `SELECT device_name AS deviceName,root_path AS rootPath,relative_path AS relativePath,
-    object_hash AS hash,size,import_id AS importId,updated_at AS publishedAt
-  FROM protection_intents intent
-  WHERE NOT EXISTS(SELECT 1 FROM ignored_hashes ignored WHERE ignored.hash=intent.object_hash)
-    AND NOT EXISTS(SELECT 1 FROM protection_trash trash WHERE trash.object_hash=intent.object_hash)`;
-const intentOrder = 'ORDER BY device_name,root_path,relative_path';
+const intentFields = `device_name AS deviceName,root_path AS rootPath,relative_path AS relativePath,
+    object_hash AS hash,size,import_id AS importId,updated_at AS publishedAt`;
+const includedIntent = `NOT EXISTS(SELECT 1 FROM ignored_hashes WHERE hash=intent.object_hash)
+    AND NOT EXISTS(SELECT 1 FROM protection_trash WHERE object_hash=intent.object_hash)`;
+const intentRows = `SELECT ${intentFields} FROM protection_intents intent WHERE ${includedIntent}`;
+const PAGE = 192;
+const readIntentHashes = db.prepare(`SELECT DISTINCT object_hash AS hash FROM protection_intents intent
+  WHERE object_hash <> '' AND object_hash > ? AND ${includedIntent} ORDER BY object_hash LIMIT ${PAGE}`);
+const readActiveHashes = db.prepare(`SELECT o.hash,o.size,EXISTS(SELECT 1 FROM object_lifecycle WHERE object_hash=o.hash) AS retained
+  FROM objects o WHERE o.state='active' AND o.hash > ? ORDER BY o.hash LIMIT ${PAGE}`);
+const readHashIntents = db.prepare(`${intentRows} AND object_hash <> '' AND object_hash IN (SELECT value FROM json_each(?))`);
 
-function snapshotIntents(scope = '', params = []) {
-  return db.prepare(`${intentRows}${scope} ${scope ? '' : intentOrder}`).all(...params);
+function accountingPage(after) {
+  const active = readActiveHashes.all(after);
+  const intended = new Set(readIntentHashes.all(after).map(row => row.hash));
+  const end = [...new Set([...active.map(row => row.hash), ...intended])].sort()[PAGE - 1];
+  return {active:active.filter(row => !end || row.hash <= end), intended:[...intended].filter(hash => !end || hash <= end), end};
 }
 
 function publishingDevices() {
   return new Set(db.prepare('SELECT device_name FROM protection_intent_publications WHERE complete=0').all().map(row => row.device_name));
 }
 
-function protectionSnapshot(simulated = false, readOnly = false, hashes = null, primary, goals, page) {
-  const key = `${readOnly}:${simulated}`;
-  if (snapshot && Date.now() - snapshot.at >= 10_000) snapshot = null;
-  if (!hashes && snapshot?.key === key) return snapshot;
-  if (!hashes) snapshot = null;
-  primary ??= primaryLocation(readOnly);
-  goals ??= folderGoals();
-
-  const scope = column => hashes ? ` AND ${column} IN (SELECT value FROM json_each(?))` : '';
-  const params = hashes ? [JSON.stringify(hashes)] : [];
-  const objects = page?.objects ?? db.prepare(`SELECT hash,size,mime FROM objects WHERE ${hashes ? catalogVisible() : "state='active'"}${scope('hash')} ORDER BY hash`).all(...params);
-  const intents = page ? [] : snapshotIntents(hashes ? " AND intent.object_hash <> ''" + scope('intent.object_hash') : '', params);
+function protectionPage(hashes, { primary = primaryLocation(true), goals = folderGoals(), placements = new Map(), display = devPreview, pending = false, compact = false, details = true } = {}) {
+  const scope = column => ` AND ${column} IN (SELECT value FROM json_each(?))`;
+  const params = [JSON.stringify(hashes)];
+  const objects = db.prepare(`SELECT hash,size,mime FROM objects WHERE ${pending ? catalogVisible() : "state='active'"}${scope('hash')} ORDER BY hash`).all(...params);
   const remoteOnly = new Set();
   const levelsByHash = new Map();
   const overridden = new Set();
-  if (page) {
-    for (const row of objects) {
-      if (row.remoteOnly) remoteOnly.add(row.hash);
-      if (row.overrideLevel) {
-        overridden.add(row.hash);
-        levelsByHash.set(row.hash, row.overrideLevel);
-      } else if (page.levels.has(row.hash)) levelsByHash.set(row.hash, page.levels.get(row.hash));
-    }
-  } else {
-    for (const row of db.prepare(`SELECT object_hash AS hash FROM object_lifecycle WHERE mode='remote-only'${scope('object_hash')}`).iterate(...params)) remoteOnly.add(row.hash);
-    for (const row of db.prepare(`SELECT object_hash AS hash,level FROM object_protection WHERE 1=1${scope('object_hash')}`).iterate(...params)) {
-      overridden.add(row.hash);
-      levelsByHash.set(row.hash,row.level);
-    }
+  for (const row of db.prepare(`SELECT object_hash AS hash FROM object_lifecycle WHERE mode='remote-only'${scope('object_hash')}`).iterate(...params)) remoteOnly.add(row.hash);
+  for (const row of db.prepare(`SELECT object_hash AS hash,level FROM object_protection WHERE 1=1${scope('object_hash')}`).iterate(...params)) {
+    overridden.add(row.hash);
+    levelsByHash.set(row.hash,row.level);
   }
-
-  const intentLevelByHash=page?.levels ?? new Map();
-  for(const intent of intents){
-    if(!validHash(intent.hash))continue;
+  const getPlacement=id=>{ if(!placements.has(id))placements.set(id,placementFor(id));return placements.get(id); };
+  const intentLevelByHash=new Map(), references=new Map();
+  for(const intent of readHashIntents.iterate(...params)){
     const level=goals.level(intent);
     const current=intentLevelByHash.get(intent.hash);
     if(!current||rank(level)>rank(current))intentLevelByHash.set(intent.hash,level);
+    if(!references.has(intent.hash)) references.set(intent.hash,new Set());
+    const placement=getPlacement(`source:${intent.deviceName}`);
+    references.get(intent.hash).add(placement.failureDomain ? placement.place || '' : '');
   }
   // Legacy source paths and retained goals only matter without a current intent or override.
   const fallback = hashes?.filter(hash => !intentLevelByHash.has(hash) && !overridden.has(hash));
@@ -534,11 +527,9 @@ function protectionSnapshot(simulated = false, readOnly = false, hashes = null, 
       if (!intentLevelByHash.has(row.hash) && !overridden.has(row.hash)) levelsByHash.set(row.hash, row.level);
     }
   }
-  if (!page) for(const [hash,level] of intentLevelByHash)if(!overridden.has(hash))levelsByHash.set(hash,level);
+  for(const [hash,level] of intentLevelByHash)if(!overridden.has(hash))levelsByHash.set(hash,level);
 
   const copiesByHash=new Map();
-  const placements=page?.placements ?? new Map();
-  const getPlacement=id=>{ if(!placements.has(id))placements.set(id,placementFor(id));return placements.get(id); };
   const addCopy=(hash,copy)=>{
     let copies=copiesByHash.get(hash);
     if(!copies)copiesByHash.set(hash,copies=[]);
@@ -548,13 +539,12 @@ function protectionSnapshot(simulated = false, readOnly = false, hashes = null, 
       copies.push({ ...copy, ...placement });
     }
   };
-  if (simulated) primary = previewPlacement(primary);
+  if (display) primary = previewPlacement(primary);
   placements.set('primary', primary);
-  const originals = page ? objects : db.prepare(`SELECT o.hash, i.verified_at AS verifiedAt
+  const originals = db.prepare(`SELECT o.hash, i.verified_at AS verifiedAt
     FROM objects o LEFT JOIN object_integrity i ON i.hash=o.hash
     WHERE o.state='active' AND (i.status IS NULL OR i.status='healthy')${scope('o.hash')}`).iterate(...params);
   for (const row of originals) {
-    if (page && row.integrityStatus && row.integrityStatus !== 'healthy') continue;
     let copies = copiesByHash.get(row.hash);
     if (!copies) copiesByHash.set(row.hash, copies = []);
     copies.push({ id:primary.id, kind:primary.kind, name:primary.name, reliability:primary.reliability,
@@ -572,22 +562,22 @@ function protectionSnapshot(simulated = false, readOnly = false, hashes = null, 
   `).iterate(...params))addCopy(row.hash,{
     id:`source:${row.deviceName}`,kind:'source',name:row.name||row.deviceName,
     deviceName:row.deviceName,site:row.site||row.deviceName,reliability:row.reliability||'normal',
-    remote:Boolean(row.remote),encrypted:Boolean(row.encrypted),verified:Boolean(row.verifiedAt&&row.complete),representation:'original'
+    remote:Boolean(row.remote),encrypted:Boolean(row.encrypted),verified:Boolean(row.verifiedAt&&row.complete),verifiedAt:row.verifiedAt,representation:'original'
   });
 
   for(const row of db.prepare(`
-    SELECT r.object_hash AS hash,r.drive_id AS id,r.verified_at AS verifiedAt,d.name,
+    SELECT r.object_hash AS hash,r.drive_id AS id,r.verified_at AS verifiedAt,d.name,d.last_seen AS lastSeen,
            sl.kind,sl.device_name AS deviceName,sl.site,sl.reliability,sl.remote,sl.encrypted
     FROM replicas r JOIN drives d ON d.id=r.drive_id LEFT JOIN storage_locations sl ON sl.id=r.drive_id
     WHERE 1=1${scope('r.object_hash')}
   `).iterate(...params))addCopy(row.hash,{
     id:row.id,kind:row.kind||'backup',name:row.name,deviceName:row.deviceName||row.name,
     site:row.site||row.deviceName||row.name,reliability:row.reliability||'normal',
-    remote:Boolean(row.remote),encrypted:Boolean(row.encrypted),verified:Boolean(row.verifiedAt),representation:'original'
+    remote:Boolean(row.remote),encrypted:Boolean(row.encrypted),verified:Boolean(row.verifiedAt),verifiedAt:row.verifiedAt,lastSeen:row.lastSeen,representation:'original'
   });
 
   // Compact copies are shown in detailed plans but never satisfy an Original goal.
-  if (!hashes) for(const row of db.prepare(`
+  if (compact) for(const row of db.prepare(`
     SELECT rp.original_hash AS hash,substr(rp.location_id,8) AS id,rp.verified_at AS verifiedAt,d.name,
            sl.kind,sl.device_name AS deviceName,sl.site,sl.reliability,sl.remote,sl.encrypted
     FROM representation_presence rp
@@ -605,39 +595,30 @@ function protectionSnapshot(simulated = false, readOnly = false, hashes = null, 
     representation:'compact',reducedFidelity:true
   });
 
-  const references=page?.references ?? new Map();
-  for(const intent of intents){
-    if(!validHash(intent.hash))continue;
-    if(!references.has(intent.hash))references.set(intent.hash,new Set());
-    const placement=getPlacement(`source:${intent.deviceName}`);
-    references.get(intent.hash).add(placement.failureDomain ? placement.place || '' : '');
-  }
   const states=new Map();
   for(const object of objects){
     const level=levelsByHash.get(object.hash)||'normal';
     const target={ ...TARGETS[level], referencePlaces:[...(references.get(object.hash)||[])] };
-    const evaluated=evaluateBackup(target,copiesByHash.get(object.hash)||[],Boolean(hashes));
-    const meets=hashes ? evaluated : evaluated.meets;
+    const evaluated=evaluateBackup(target,copiesByHash.get(object.hash)||[],!details);
+    const meets=details ? evaluated.meets : evaluated;
     const lifecycle=references.has(object.hash)?'current':remoteOnly.has(object.hash)?'remote-only':'unlinked';
     states.set(object.hash,{
       hash:object.hash, lifecycle,
       protectionState:lifecycle==='current'?(meets?'protected':'needs-backup'):lifecycle,
       level, meets,
-      ...(hashes ? {} : { status:evaluated.status, missing:evaluated.missing })
+      ...(details ? { status:evaluated.status, missing:evaluated.missing } : {})
     });
   }
-  if (hashes) return { states };
-  const objectByHash = new Map(objects.map(row => [row.hash,row]));
-  return snapshot = {key,states,intents,copiesByHash,references,objectByHash,overridden,goals,levelsByHash,publishing:publishingDevices(),at:Date.now()};
+  return {states,objects,copiesByHash,references,overridden,levelsByHash};
 }
 
 function protectionSummary() {
   if (summaryCache) {
     const age = Date.now() - summaryCache.at;
-    if (age < 15_000 || summaryCache.version === catalogVersion()) return summaryCache.value;
+    if (age < 60_000 || (age < 5 * 60_000 && summaryCache.version === catalogVersion())) return summaryCache.value;
   }
   for (const [key, until] of sourcePublications) if (until <= Date.now()) sourcePublications.delete(key);
-  if (sourcePublications.size) return null;
+  if (sourcePublications.size || planPending) return null;
   if (summaryFailure && Date.now() - summaryFailure.at < 15_000) throw summaryFailure.error;
   summaryPending ||= buildProtectionSummary().catch(error => {
     summaryFailure = { error, at:Date.now() };
@@ -648,193 +629,113 @@ function protectionSummary() {
 async function buildProtectionSummary() {
   const started = Date.now();
   await yieldToRequests();
-  const primary = primaryLocation();
-  const revision = protectionRevision;
-  const version = catalogVersion();
-  const goals = folderGoals();
-  const intents = [];
-  const references = new Map();
-  const placements = new Map();
-  const placeLists = new Map();
-  const levelsByHash = new Map();
-  const readFirst = db.prepare(`${intentRows} ${intentOrder} LIMIT 1000`);
-  const readMore = db.prepare(`${intentRows}
-    AND (device_name,root_path,relative_path) > (?,?,?) ${intentOrder} LIMIT 1000`);
-  let cursor;
-  let intentSqlMs = 0, slowestIntentPageMs = 0;
-  for (;;) {
-    await yieldToRequests();
-    if (revision !== protectionRevision) return;
-    const readAt = Date.now();
-    const batch = cursor ? readMore.all(cursor.deviceName, cursor.rootPath, cursor.relativePath) : readFirst.all();
-    const readMs = Date.now() - readAt;
-    intentSqlMs += readMs;
-    slowestIntentPageMs = Math.max(slowestIntentPageMs, readMs);
-    for (const intent of batch) {
-      intents.push(intent);
-      if (!validHash(intent.hash)) continue;
-      const level = goals.level(intent);
-      const previous = levelsByHash.get(intent.hash);
-      if (!previous || rank(level) > rank(previous)) levelsByHash.set(intent.hash, level);
-      const id = `source:${intent.deviceName}`;
-      if (!placements.has(id)) placements.set(id, placementFor(id));
-      const placement = placements.get(id);
-      const place = placement.failureDomain ? placement.place || '' : '';
-      const places = references.get(intent.hash);
-      if (!places) {
-        if (!placeLists.has(place)) placeLists.set(place, [place]);
-        references.set(intent.hash, placeLists.get(place));
-      } else if (!places.includes(place)) references.set(intent.hash, [...places, place]);
-    }
-    if (batch.length < 1000) break;
-    cursor = batch.at(-1);
-  }
-  const preparedAt = Date.now();
-  const readObjects = db.prepare(`SELECT o.hash,o.size,l.object_hash IS NOT NULL AS remoteOnly,
-      p.level AS overrideLevel,i.verified_at AS verifiedAt,i.status AS integrityStatus
-    FROM objects o LEFT JOIN object_lifecycle l ON l.object_hash=o.hash
-    LEFT JOIN object_protection p ON p.object_hash=o.hash
-    LEFT JOIN object_integrity i ON i.hash=o.hash
-    WHERE o.state='active' AND o.hash > ? ORDER BY o.hash LIMIT 1000`);
-  const remote = [];
-  const states = new Map();
-  let unlinkedFiles = 0, unlinkedBytes = 0;
-  let after = '';
-  for (;;) {
-    // Bound both the catalog scan and copy evaluation between yields.
-    await yieldToRequests();
-    if (revision !== protectionRevision) return;
-    const objects = readObjects.all(after);
-    const wanted = [];
-    for (const row of objects) {
-      if (references.has(row.hash)) wanted.push(row);
-      else if (row.remoteOnly) { remote.push({ hash:row.hash, size:row.size }); wanted.push(row); }
-      else { unlinkedFiles++; unlinkedBytes += row.size; }
-    }
-    if (wanted.length) {
-      const page = protectionSnapshot(devPreview, true, wanted.map(row => row.hash), primary, goals,
-        { objects:wanted, levels:levelsByHash, references, placements });
-      for (const [hash,state] of page.states) {
-        states.set(hash, state.meets);
-        levelsByHash.set(hash, state.level);
-      }
-    }
-    if (objects.length < 1000) break;
-    after = objects.at(-1).hash;
-  }
-  const evaluatedAt = Date.now();
-  // Retain explicit goals even for pending intents pointing at inactive objects.
-  for (const row of db.prepare(`SELECT p.object_hash AS hash,p.level FROM object_protection p
-    JOIN objects o ON o.hash=p.object_hash WHERE o.state!='active'`).iterate()) {
-    if (references.has(row.hash)) levelsByHash.set(row.hash, row.level);
-  }
-  const levels=Object.fromEntries(LEVELS.map(level=>[level,{files:0,bytes:0,needsProtection:0,protectedFiles:0}]));
-  const imports=new Map();
-  const sources=new Map();
-  const desired=new Map();
-  const levelFor = intent => levelsByHash.get(intent.hash) || goals.level(intent);
-  const importSeen = new Map();
-  // Folder coverage counts paths; library and import totals count distinct content.
-  const countIntent = (group, hash) => {
+  const primary = primaryLocation(true), goals = folderGoals(), placements = new Map();
+  const revision = protectionRevision, version = catalogVersion();
+  const levels = Object.fromEntries(LEVELS.map(level => [level,{files:0,bytes:0,needsProtection:0,protectedFiles:0}]));
+  const imports = new Map(), sources = new Map(), publishing = publishingDevices();
+  const totals = {files:0,currentFiles:0,bytes:0,storedFiles:0,protectedFiles:0,protectedBytes:0,needsProtection:0,
+    needsBytes:0,pendingFiles:0,preparingFiles:0,unlinkedFiles:0,unlinkedBytes:0,remoteOnlyFiles:0,
+    remoteOnlyBytes:0,remoteOnlyNeedsProtection:0};
+  const counts = () => ({files:0,protectedFiles:0,needsProtection:0,pendingFiles:0,preparingFiles:0});
+  const count = (group, hash, state) => {
     group.files++;
     if (!hash) group.preparingFiles++;
-    else if (states.get(hash)) group.protectedFiles++;
-    else {
-      group.needsProtection++;
-      if (!states.has(hash)) group.pendingFiles++;
-    }
+    else if (state?.meets) group.protectedFiles++;
+    else { group.needsProtection++; if (!state) group.pendingFiles++; }
   };
-  for (let index = 0; index < intents.length; index++) {
-    if (index % 1000 === 0) {
-      await yieldToRequests();
-      if (revision !== protectionRevision) return;
-    }
-    const intent = intents[index];
-    const hash = references.has(intent.hash) ? intent.hash : '';
-    const sourceKey=`${intent.deviceName}\0${intent.rootPath}`;
-    const key=hash || `${sourceKey}\0${intent.relativePath}`;
-    if (!desired.has(key)) desired.set(key, intent);
-    const importId=Number(intent.importId)||0;
-    let group=imports.get(importId);
-    let seen=importSeen.get(importId);
-    if (!group) {
-      imports.set(importId,group={importId,files:0,protectedFiles:0,needsProtection:0,pendingFiles:0,preparingFiles:0});
-      importSeen.set(importId,seen=new Set());
-    }
-    if (!seen.has(key)) { seen.add(key); countIntent(group, hash); }
-    let source=sources.get(sourceKey);
-    if (!source) sources.set(sourceKey,source={deviceName:intent.deviceName,rootPath:intent.rootPath,importId:intent.importId,
-      files:0,protectedFiles:0,needsProtection:0,pendingFiles:0,preparingFiles:0,oneCopyFiles:0,oneCopyProtectedFiles:0,publishedAt:intent.publishedAt});
-    countIntent(source, hash);
-    if (intent.publishedAt < source.publishedAt) source.publishedAt = intent.publishedAt;
-    if (levelFor(intent) === 'disposable') {
+  const add = (size, level, hash, state, remote = false) => {
+    const bucket = levels[level];
+    bucket.files++; bucket.bytes += size;
+    count(totals, hash, state);
+    totals.bytes += size;
+    if (state) totals.storedFiles++;
+    if (state?.meets) { totals.protectedBytes += size; bucket.protectedFiles++; }
+    else if (hash) { totals.needsBytes += size; bucket.needsProtection++; }
+    if (remote) {
+      totals.remoteOnlyFiles++; totals.remoteOnlyBytes += size;
+      if (!state.meets) totals.remoteOnlyNeedsProtection++;
+    } else totals.currentFiles++;
+  };
+  let intents = 0, evaluated = 0;
+  const countPath = (intent, state, level, seen) => {
+    intents++;
+    const {hash, importId, deviceName, rootPath, publishedAt} = intent;
+    const key = `${deviceName}\0${rootPath}`;
+    if (!sources.has(key)) sources.set(key, { ...counts(), deviceName, rootPath, importId, publishedAt,
+      publishing:publishing.has(deviceName), oneCopyFiles:0, oneCopyProtectedFiles:0 });
+    const source = sources.get(key);
+    count(source, hash, state);
+    if (publishedAt < source.publishedAt) source.publishedAt = publishedAt;
+    if (level === 'disposable') {
       source.oneCopyFiles++;
-      if (states.get(hash)) source.oneCopyProtectedFiles++;
+      if (state?.meets) source.oneCopyProtectedFiles++;
     }
-  }
-
-  let protectedFiles=0,protectedBytes=0,needsProtection=0,needsBytes=0,pendingFiles=0,preparingFiles=0,storedFiles=0,totalBytes=0;
-  let aggregated = 0;
-  for(const [hash,item] of desired){
-    if (aggregated++ % 1000 === 0) {
-      await yieldToRequests();
-      if (revision !== protectionRevision) return;
+    if (!seen?.has(importId)) {
+      if (!imports.has(importId)) imports.set(importId, { importId, ...counts() });
+      count(imports.get(importId), hash, state);
+      seen?.add(importId);
     }
-    const size=Math.max(0,Number(item.size)||0);
-    const bucket=levels[levelFor(item)]||levels.normal;
-    bucket.files++;bucket.bytes+=size;totalBytes+=size;
-    let state='preparing';
-    if(hash === item.hash){
-      if(!states.has(hash)){state='pending';pendingFiles++;}
-      else{
-        storedFiles++;
-        state=states.get(hash)?'protected':'needs-backup';
-      }
-    }else preparingFiles++;
-
-    if(state==='protected'){protectedFiles++;protectedBytes+=size;bucket.protectedFiles++;}
-    else if(state!=='preparing'){needsProtection++;needsBytes+=size;bucket.needsProtection++;}
-
-  }
-
-  let remoteOnlyNeedsProtection = 0;
-  for(const object of remote){
-    if (aggregated++ % 1000 === 0) {
-      await yieldToRequests();
-      if (revision !== protectionRevision) return;
-    }
-    const size=Number(object.size)||0;
-    const level=levelsByHash.get(object.hash)||'normal';
-    const bucket=levels[level]||levels.normal;
-    bucket.files++;bucket.bytes+=size;totalBytes+=size;storedFiles++;
-    if(states.get(object.hash)){
-      protectedFiles++;protectedBytes+=size;bucket.protectedFiles++;
-    }else{
-      needsProtection++;needsBytes+=size;bucket.needsProtection++;remoteOnlyNeedsProtection++;
-    }
-  }
-  const trash=Number(db.prepare('SELECT COUNT(*) AS count FROM protection_trash').get().count)||0;
-  const ignoredSourceFiles=Number(db.prepare(`SELECT COUNT(*) AS files
-    FROM (SELECT hash FROM ignored_hashes UNION SELECT object_hash FROM protection_trash) excluded
-    WHERE EXISTS(SELECT 1 FROM protection_intents intent WHERE intent.object_hash <> '' AND intent.object_hash=excluded.hash)`).get().files)||0;
-  const publishing = publishingDevices();
-  const summary={
-    files:desired.size+remote.length,currentFiles:desired.size,bytes:totalBytes,storedFiles,protectedFiles,protectedBytes,
-    needsProtection,needsBytes,pendingFiles,preparingFiles,ignoredSourceFiles,
-    unlinkedFiles,unlinkedBytes,
-    remoteOnlyFiles:remote.length,remoteOnlyBytes:remote.reduce((sum,row)=>sum+(Number(row.size)||0),0),
-    remoteOnlyNeedsProtection,
-    levels,imports:[...imports.values()].filter(item=>item.importId||item.files),sources:[...sources.values()].map(source => ({...source,publishing:publishing.has(source.deviceName)})),trash,generatedAt:now()
   };
+  for (let after = '';;) {
+    await yieldToRequests();
+    if (revision !== protectionRevision || planPending) return;
+    const {active,intended,end} = accountingPage(after);
+    const wanted = new Set(intended);
+    for (const row of active) if (row.retained) wanted.add(row.hash);
+    if (!wanted.size) {
+      for (const row of active) { totals.unlinkedFiles++; totals.unlinkedBytes += row.size; }
+      if (!end) break;
+      after = end;
+      continue;
+    }
+    const page = protectionPage([...wanted], {primary, goals, placements, details:false});
+    const seen = new Map();
+    for (const intent of readHashIntents.iterate(JSON.stringify(intended))) {
+      const state = page.states.get(intent.hash);
+      const level = page.levelsByHash.get(intent.hash) || goals.level(intent);
+      if (!seen.has(intent.hash)) {
+        seen.set(intent.hash, new Set());
+        add(intent.size, level, intent.hash, state);
+        if (state) evaluated++;
+      }
+      countPath(intent, state, level, seen.get(intent.hash));
+    }
+    for (const object of active) if (!seen.has(object.hash)) {
+      const state = page.states.get(object.hash);
+      if (state?.lifecycle === 'remote-only') { add(object.size, state.level, object.hash, state, true); evaluated++; }
+      else { totals.unlinkedFiles++; totals.unlinkedBytes += object.size; }
+    }
+    if (!end) break;
+    after = end;
+  }
+  const preparing = db.prepare(`${intentRows} AND object_hash='' AND (device_name,root_path,relative_path) > (?,?,?)
+    ORDER BY device_name,root_path,relative_path LIMIT ${PAGE}`);
+  let cursor = {deviceName:'',rootPath:'',relativePath:''};
+  for (;;) {
+    await yieldToRequests();
+    if (revision !== protectionRevision || planPending) return;
+    const rows = preparing.all(cursor.deviceName,cursor.rootPath,cursor.relativePath);
+    for (const intent of rows) {
+      const level = goals.level(intent);
+      countPath(intent, null, level);
+      add(intent.size, level, '', null);
+    }
+    if (rows.length < PAGE) break;
+    cursor = rows.at(-1);
+  }
+  const trash = db.prepare('SELECT COUNT(*) AS count FROM protection_trash').get().count;
+  const ignoredSourceFiles = db.prepare(`SELECT COUNT(*) AS files
+    FROM (SELECT hash FROM ignored_hashes UNION SELECT object_hash FROM protection_trash) excluded
+    WHERE EXISTS(SELECT 1 FROM protection_intents intent WHERE intent.object_hash <> '' AND intent.object_hash=excluded.hash)`).get().files;
+  const value = {...totals, levels, imports:[...imports.values()], sources:[...sources.values()], trash, ignoredSourceFiles, generatedAt:now()};
   const finished = Date.now();
-  if (finished - started >= 1000) console.warn(`Protection summary (${intents.length} intents, ${states.size} evaluated objects): prepare ${preparedAt - started} ms (intent queries ${intentSqlMs} ms, slowest page ${slowestIntentPageMs} ms), scan/evaluate ${evaluatedAt - preparedAt} ms, aggregate ${finished - evaluatedAt} ms`);
-  if (revision === protectionRevision) summaryCache = { value:summary, at:finished, version };
-  return summary;
+  if (finished - started >= 1000) console.warn(`Protection summary (${intents} intents, ${evaluated} evaluated objects): ${finished - started} ms`);
+  summaryCache = {value, at:finished, version};
 }
 
 export function protectionCatalogStates(hashes){
   if (!hashes.length) return [];
-  const states=protectionSnapshot(devPreview, true, hashes).states;
+  const states=protectionPage(hashes, { pending:true, details:false }).states;
   return hashes.map(hash=>{
     const state=states.get(String(hash));
     return state?{
@@ -845,172 +746,208 @@ export function protectionCatalogStates(hashes){
 }
 
 const verifiedOriginal = copy => copy.verified && copy.representation === 'original' && (!copy.encrypted || copy.recoveryReady === true);
-const backupIntent = (snap, intent) => (snap.levelsByHash.get(intent.hash) || snap.goals.level(intent)) !== 'disposable';
-const remoteBackup = state => state.lifecycle === 'remote-only' && state.level !== 'disposable';
-
-function storageMap(excludedIds) {
-  const snap = protectionSnapshot(devPreview, true);
+const folderIndex = db.prepare(`SELECT device_name AS deviceName,root_path AS path,MIN(import_id) AS importId,
+    COUNT(*) AS indexed,MIN(updated_at) AS publishedAt
+  FROM protection_intents GROUP BY device_name,root_path ORDER BY device_name,root_path`);
+let mapIndex;
+function storageMap(excludedIds, query) {
+  const goals = folderGoals();
+  const primary = primaryLocation(true);
   const registered = db.prepare(`SELECT sl.id,sl.name,COALESCE(sp.failure_domain,'') AS failureDomain
     FROM storage_locations sl LEFT JOIN storage_placement sp ON sp.location_id=sl.id
     WHERE sl.id!='primary' ORDER BY sl.kind,sl.name`).all();
-  const primary = primaryLocation(true);
   registered.unshift(devPreview ? previewPlacement(primary) : primary);
-  const drives = new Map();
-  const excludedDomains = new Set();
+  const drives = new Map(), excludedDomains = new Set();
   for (const {id,name,failureDomain} of registered) {
     const key = failureDomain || id;
     if (!drives.has(key)) drives.set(key, {id:key, name, unknown:!failureDomain});
     else drives.get(key).name += ` / ${name}`;
-    if (excludedIds.has(key)) excludedDomains.add(failureDomain);
+    if (excludedIds.has(key)) excludedDomains.add(failureDomain || '');
   }
-  const simulated = excludedDomains.size > 0;
-  const unknownDisk = excludedDomains.has('');
-  const assessed = new Map();
-  const assess = hash => {
-    if (assessed.has(hash)) return assessed.get(hash);
-    let state = snap.states.get(hash);
-    let copies = snap.copiesByHash.get(hash) || [];
+  const simulated = excludedDomains.size > 0, unknownDisk = excludedDomains.has('');
+  if (!query.has('device') && !query.has('remote')) {
+    if (!mapIndex || mapIndex.revision !== protectionRevision || Date.now() - mapIndex.at >= 60_000) {
+      mapIndex = { revision:protectionRevision, at:Date.now(), folders:folderIndex.all() };
+    }
+    const publishing = publishingDevices();
+    return { folders:mapIndex.folders.map(folder => ({...folder, goal:goals.base(folder.importId), publishing:publishing.has(folder.deviceName)})),
+      remoteOnly:db.prepare(`SELECT EXISTS(SELECT 1 FROM object_lifecycle l JOIN objects o ON o.hash=l.object_hash
+        WHERE o.state='active' AND NOT EXISTS(SELECT 1 FROM protection_intents intent
+          WHERE intent.object_hash <> '' AND intent.object_hash=l.object_hash AND ${includedIntent})) AS present`).get().present,
+      drives:[...drives.values()], simulated, unknownDisk };
+  }
+  const remote = query.has('remote');
+  const after = query.get('after');
+  const rows = remote ? db.prepare(`SELECT o.hash, o.size, o.hash AS relativePath FROM object_lifecycle l
+      CROSS JOIN objects o ON o.hash=l.object_hash WHERE l.object_hash>? AND o.state='active'
+        AND NOT EXISTS(SELECT 1 FROM protection_intents intent WHERE intent.object_hash <> '' AND intent.object_hash=l.object_hash AND ${includedIntent})
+      ORDER BY l.object_hash LIMIT ${PAGE + 1}`).all(after || '')
+    : db.prepare(`${intentRows} AND device_name=? AND root_path=? ${after === null ? '' : 'AND relative_path>?'}
+      ORDER BY relative_path LIMIT ${PAGE + 1}`).all(query.get('device'), query.get('path') || '', ...(after === null ? [] : [after]));
+  const more = rows.length > PAGE;
+  if (more) rows.pop();
+  const page = protectionPage([...new Set(rows.map(row => row.hash).filter(validHash))], {primary, goals, compact:true});
+  const detail = {files:0, bytes:0, unchecked:0, noOriginal:0, needsBackup:0, needsOffsite:0, needsIndependentDrive:0,
+    exceptions:[], attention:[], locations:[], examined:rows.length, next:more ? rows.at(-1).relativePath : null};
+  const locations = new Map();
+  for (const intent of rows) {
+    let state = page.states.get(intent.hash);
+    if ((page.levelsByHash.get(intent.hash) || (remote ? state?.level : goals.level(intent))) === 'disposable') continue;
+    detail.files++;
+    detail.bytes += intent.size;
+    let copies = page.copiesByHash.get(intent.hash) || [];
     if (simulated) {
       copies = unknownDisk ? [] : copies.filter(copy => copy.failureDomain && !excludedDomains.has(copy.failureDomain));
-      if (state) state = {...state, ...evaluate(state.level, copies, [...(snap.references.get(hash) || [])])};
+      if (state) state = {...state, ...evaluate(state.level, copies, [...(page.references.get(intent.hash) || [])])};
+      if (state && !copies.some(verifiedOriginal)) detail.noOriginal++;
     }
-    const result = {state, copies, noOriginal:simulated && Boolean(state) && !copies.some(verifiedOriginal)};
-    if (simulated) assessed.set(hash, result);
-    return result;
-  };
-  const folders = new Map();
-  const folderFor = ({deviceName,rootPath,importId,publishedAt}) => {
-    const key = `${deviceName}\0${rootPath}`;
-    if (!folders.has(key)) folders.set(key, { deviceName, path:rootPath, importId, goal:snap.goals.base(importId),
-      indexed:0, files:0, bytes:0, unchecked:0, noOriginal:0, needsBackup:0, needsOffsite:0, needsIndependentDrive:0, exceptions:[], attention:[], locations:new Map(), publishedAt,
-      publishing:snap.publishing.has(deviceName) });
-    const folder = folders.get(key);
-    if (publishedAt < folder.publishedAt) folder.publishedAt = publishedAt;
-    return folder;
-  };
-  for (const intent of snap.intents) {
-    const folder = folderFor(intent);
-    folder.indexed++;
-    if (!backupIntent(snap, intent)) continue;
-    folder.files++;
-    folder.bytes += intent.size;
-    const {state, copies, noOriginal} = assess(intent.hash);
-    if (!intent.hash) folder.unchecked++;
-    if (noOriginal) folder.noOriginal++;
+    if (!intent.hash) detail.unchecked++;
     if (!state?.meets) {
-      folder.needsBackup++;
-      if (state) folder.attention.push({path:intent.relativePath,hash:intent.hash});
+      detail.needsBackup++;
+      if (state) detail.attention.push({path:intent.relativePath,hash:intent.hash});
     }
-    if (state?.missing.remote || state?.missing.sites) folder.needsOffsite++;
-    if (state?.missing.devices && state.status.originals > state.status.qualifyingCopies) folder.needsIndependentDrive++;
-    if (snap.overridden.has(intent.hash) && rank(state?.level) > rank(snap.goals.level(intent))) {
-      folder.exceptions.push({path:intent.relativePath, hash:intent.hash, level:state.level});
+    if (state?.missing.remote || state?.missing.sites) detail.needsOffsite++;
+    if (state?.missing.devices && state.status.originals > state.status.qualifyingCopies) detail.needsIndependentDrive++;
+    if (!remote && page.overridden.has(intent.hash) && rank(state?.level) > rank(goals.level(intent))) {
+      detail.exceptions.push({path:intent.relativePath, hash:intent.hash, level:state.level});
     }
     for (const copy of copies) {
-      if (!folder.locations.has(copy.id)) folder.locations.set(copy.id, { id:copy.id, name:copy.name, kind:copy.kind, verified:0, verifiedBytes:0, unknown:0, smaller:0 });
-      const location = folder.locations.get(copy.id);
+      if (!locations.has(copy.id)) locations.set(copy.id, {id:copy.id, name:copy.name, kind:copy.kind, verified:0, verifiedBytes:0, unknown:0, smaller:0});
+      const location = locations.get(copy.id);
       if (copy.representation === 'compact') location.smaller++;
       else if (verifiedOriginal(copy)) { location.verified++; location.verifiedBytes += intent.size; }
       else location.unknown++;
     }
   }
-  for (const row of db.prepare(`SELECT device_name AS deviceName,root_path AS rootPath,
-    import_id AS importId,updated_at AS publishedAt FROM protection_intents intent
-    WHERE EXISTS(SELECT 1 FROM ignored_hashes WHERE hash=intent.object_hash) OR EXISTS(SELECT 1 FROM protection_trash WHERE object_hash=intent.object_hash)`).iterate()) {
-    folderFor(row).indexed++;
-  }
-  const remoteOnly = {files:0, noOriginal:0, needsBackup:0};
-  for (const [hash, state] of snap.states) {
-    if (!remoteBackup(state)) continue;
-    const after = assess(hash);
-    remoteOnly.files++;
-    if (after.noOriginal) remoteOnly.noOriginal++;
-    if (!after.state.meets) remoteOnly.needsBackup++;
-  }
-  return { folders:[...folders.values()].map(folder => ({...folder, locations:[...folder.locations.values()]})),
-    remoteOnly, drives:[...drives.values()], simulated, unknownDisk };
+  detail.locations = [...locations.values()];
+  return detail;
 }
 
-function improvesWithTarget(state, target) {
-  if (!state || !target || target.reliability === 'low' || state.copies.some(copy => copy.id === target.id && verifiedOriginal(copy))) return false;
-  const candidate = { ...target, verified: true, representation: 'original' };
-  const next = evaluateBackup(state.target, [...state.copies, candidate]);
-  return next.missing.copies < state.missing.copies || next.missing.originals < state.missing.originals || next.missing.devices < state.missing.devices ||
-    next.missing.remote < state.missing.remote || next.missing.sites < state.missing.sites || next.missing.managed < state.missing.managed;
+function offsiteGain(state, candidate) {
+  if (state.meets || state.copies.some(copy => copy.id === candidate.id && verifiedOriginal(copy))) return null;
+  const {missing} = evaluateBackup(state.target, [...state.copies, candidate]);
+  if (!Object.keys(missing).some(key => missing[key] < state.missing[key])) return null;
+  return state.missing.remote + state.missing.sites - missing.remote - missing.sites;
 }
 
-function planProtection(requested) {
-  const snap = protectionSnapshot();
+async function planProtection(requested, work) {
   const targets = new Map();
   for (const item of requested) {
     const location = locationJson(db.prepare('SELECT * FROM storage_locations WHERE id=?').get(String(item.id)));
     if (!location || !['backup','peer'].includes(location.kind) || location.reliability === 'low' || (location.encrypted && !location.recoveryReady)) continue;
-    targets.set(location.id, { ...location, budget:Math.max(0, Number(item.budget) || 0), overhead:Math.max(0, Number(item.overhead) || 0), objects:[] });
+    targets.set(location.id, { copy:{...location, verified:true, representation:'original'},
+      budget:Math.max(0, Number(item.budget) || 0), overhead:Math.max(0, Number(item.overhead) || 0), objects:new Map() });
   }
-  const groups = new Map(), nested = new Map(), stronger = new Map();
-  for (const intent of snap.intents) {
-    const base = snap.goals.base(intent.importId);
-    const key = `${intent.deviceName}\0${intent.rootPath}`;
-    const state = snap.states.get(intent.hash);
-    const include = (bucket, id, folder, level) => {
-      if (state && rank(state.level) < rank(level)) return;
-      if (!bucket.has(id)) bucket.set(id,{folder,level,hashes:new Set(),pending:false});
-      const group = bucket.get(id);
-      if (!state || snap.publishing.has(intent.deviceName)) group.pending = true;
-      else group.hashes.add(intent.hash);
-    };
-    include(groups,key,intent.rootPath,base);
-    const rules = snap.goals.rules(intent.importId,intent.relativePath);
-    let inherited = base;
-    for (const rule of rules) if (rank(rule.level) > rank(inherited)) {
-      include(nested,`${key}\0${rule.path}`,`${intent.rootPath}/${rule.path}`,rule.level);
-      inherited = rule.level;
-    }
-    if (state && state.level !== inherited && snap.overridden.has(intent.hash)) {
-      include(stronger,`${key}\0${intent.hash}`,intent.rootPath,state.level);
-    }
-  }
-  for (const [hash,state] of snap.states) if (state.lifecycle === 'remote-only') {
-    stronger.set(hash,{folder:'Remote only', level:state.level, hashes:new Set([hash])});
-  }
-  const virtual = new Map();
-  const copiesFor = hash => virtual.get(hash) || snap.copiesByHash.get(hash) || [];
   const space = [];
-  for (const group of [...groups.values(), ...[...nested.values()].sort((a,b) => a.folder.length-b.folder.length), ...stronger.values()]) {
-    if (group.pending || !group.hashes.size) continue;
-    const rows = [...group.hashes].map(hash => ({...snap.objectByHash.get(hash), copies:copiesFor(hash)}));
+  const result = () => ({destinations:[...targets].map(([id,target]) => ({id,objects:[...target.objects.values()]})),space});
+  if (!targets.size) return result();
+  const primary = primaryLocation(), goals = folderGoals(), placements = new Map();
+  const revision = protectionRevision;
+  const publishing = publishingDevices();
+  const pageFor = hashes => protectionPage(hashes, {primary,goals,placements,display:false,details:false});
+  const pause = async () => {
+    await yieldToRequests();
+    if (Date.now() - work.polledAt > 60_000) throw Object.assign(new Error('Backup plan was not collected'), {status:409});
+    if (revision !== protectionRevision) throw Object.assign(new Error('Backup records changed; plan again'), {status:409});
+  };
+  const copiesFor = (page, hash) => [...(page.copiesByHash.get(hash) || []),
+    ...[...targets.values()].filter(target => target.objects.has(hash)).map(target => target.copy)];
+  const missingCopy = (copies, target) => !copies.some(copy => copy.id === target.copy.id && verifiedOriginal(copy));
+  async function visit(read, args, level, use) {
+    for (let after = '';;) {
+      await pause();
+      const matches = read.all(...args, after);
+      if (!matches.length) break;
+      after = matches.at(-1).hash;
+      const page = pageFor(matches.map(row => row.hash));
+      if (matches.length !== page.objects.length) return false;
+      for (const row of page.objects) if (rank(page.states.get(row.hash).level) >= rank(level)) use(page, row);
+      if (matches.length < PAGE) break;
+    }
+    return true;
+  }
+  async function placeGroup(folder, level, read, args) {
     for (;;) {
-      const states = rows.map(row => ({...row, ...evaluate(group.level,row.copies,[...(snap.references.get(row.hash) || [])])}));
-      if (states.every(state => state.meets)) break;
-      const options = [];
-      for (const target of targets.values()) {
-        const missing = rows.filter(row => !row.copies.some(copy => copy.id === target.id && verifiedOriginal(copy)));
-        if (!missing.length) continue;
-        const covered = states.filter(state => !state.meets && improvesWithTarget(state,target));
-        if (!covered.length) continue;
-        const needed = missing.reduce((sum,row) => sum + row.size + target.overhead,0);
-        const offsite = covered.reduce((sum,state) => {
-          const next = evaluateBackup(state.target,[...state.copies,{...target,verified:true,representation:'original'}]);
-          return sum + state.missing.remote + state.missing.sites - next.missing.remote - next.missing.sites;
-        },0);
-        options.push({target, missing, needed, offsite, existing:rows.length-missing.length});
-      }
-      const choice = options.filter(item => item.needed <= item.target.budget).sort((a,b) =>
-        b.offsite-a.offsite || b.existing-a.existing || Number(a.target.encrypted)-Number(b.target.encrypted) || a.target.id.localeCompare(b.target.id))[0];
+      const options = [...targets.values()].map(target => ({target,needed:0,offsite:0,existing:0,improves:false}));
+      const complete = await visit(read,args,level,(page,row) => {
+        const copies = copiesFor(page,row.hash);
+        const state = {...evaluate(level,copies,[...(page.references.get(row.hash) || [])]),copies};
+        for (const option of options) {
+          if (!missingCopy(copies,option.target)) { option.existing++; continue; }
+          option.needed += row.size + option.target.overhead;
+          const gain = offsiteGain(state,option.target.copy);
+          if (gain == null) continue;
+          option.improves = true;
+          option.offsite += gain;
+        }
+      });
+      if (!complete) break;
+      const choices = options.filter(option => option.improves);
+      const choice = choices.filter(option => option.needed <= option.target.budget).sort((a,b) =>
+        b.offsite-a.offsite || b.existing-a.existing || Number(a.target.copy.encrypted)-Number(b.target.copy.encrypted) || a.target.copy.id.localeCompare(b.target.copy.id))[0];
       if (!choice) {
-        if (options.length) space.push({folder:group.folder, bytes:Math.min(...options.map(item => item.needed-item.target.budget))});
+        if (choices.length) space.push({folder, bytes:Math.min(...choices.map(option => option.needed-option.target.budget))});
         break;
       }
-      const {target, missing, needed} = choice;
-      for (const alias of targets.values()) if (alias === target || (target.failureDomain && alias.failureDomain === target.failureDomain)) alias.budget -= needed;
-      for (const row of missing) {
-        target.objects.push({hash:row.hash,size:row.size,mime:row.mime});
-        row.copies = [...row.copies,{...target, objects:undefined, verified:true, representation:'original'}];
-        virtual.set(row.hash,row.copies);
-      }
+      const {target,needed} = choice;
+      let remaining = needed;
+      const applied = await visit(read,args,level,(page,row) => {
+        if (!missingCopy(copiesFor(page,row.hash),target)) return;
+        remaining -= row.size + target.overhead;
+        if (remaining < 0) throw Object.assign(new Error('Backup records changed; plan again'), {status:409});
+        target.objects.set(row.hash,row);
+      });
+      if (!applied) throw Object.assign(new Error('Backup records changed; plan again'), {status:409});
+      for (const alias of targets.values()) if (alias === target || (target.copy.failureDomain && alias.copy.failureDomain === target.copy.failureDomain)) alias.budget -= needed;
     }
   }
-  return { destinations:[...targets.values()].map(({id,objects}) => ({id,objects})), space };
+  const scope = `device_name=? AND root_path=? AND (?='' OR (relative_path >= ? AND relative_path < ?)) AND ${includedIntent}`;
+  const groupHashes = db.prepare(`SELECT DISTINCT object_hash AS hash FROM protection_intents intent
+    WHERE ${scope} AND object_hash>? ORDER BY object_hash LIMIT ${PAGE}`);
+  const groupPreparing = db.prepare(`SELECT 1 FROM protection_intents intent WHERE ${scope} AND object_hash='' LIMIT 1`);
+  const folders = folderIndex.all(), groups = [], nested = [];
+  for (const folder of folders) {
+    if (publishing.has(folder.deviceName)) continue;
+    groups.push({...folder, level:goals.base(folder.importId), sub:''});
+    for (const rule of goals.nested.get(folder.importId) || []) {
+      if (rank(rule.level) > rank(goals.level({importId:folder.importId,relativePath:rule.path}))) nested.push({...folder,level:rule.level,sub:rule.path});
+    }
+  }
+  for (const folder of [...groups,...nested.sort((a,b) => (a.path.length+a.sub.length)-(b.path.length+b.sub.length))]) {
+    const args = [folder.deviceName,folder.path,folder.sub,`${folder.sub}/`,`${folder.sub}0`];
+    await pause();
+    if (!groupPreparing.get(...args)) await placeGroup(folder.sub ? `${folder.path}/${folder.sub}` : folder.path,folder.level,groupHashes,args);
+  }
+  const individual = db.prepare(`SELECT o.hash FROM objects o WHERE o.hash>? AND o.state='active' AND (
+    EXISTS(SELECT 1 FROM object_protection WHERE object_hash=o.hash) OR EXISTS(SELECT 1 FROM object_lifecycle WHERE object_hash=o.hash))
+    ORDER BY o.hash LIMIT ${PAGE}`);
+  await visit(individual,[],'disposable',(page,row) => {
+    const state = page.states.get(row.hash);
+    const remote = state.lifecycle === 'remote-only';
+    if (!remote && (state.lifecycle !== 'current' || !page.overridden.has(row.hash))) return;
+    let origin;
+    if (!remote) for (const intent of readHashIntents.iterate(JSON.stringify([row.hash]))) {
+      if (!publishing.has(intent.deviceName) && goals.level(intent) !== state.level) { origin = intent; break; }
+    }
+    if (!remote && !origin) return;
+    for (;;) {
+      const copies = copiesFor(page,row.hash);
+      const assessment = {...evaluate(state.level,copies,[...(page.references.get(row.hash)||[])]),copies};
+      if (assessment.meets) break;
+      const options = [...targets.values()].map(target => ({target,needed:row.size+target.overhead,offsite:offsiteGain(assessment,target.copy)}))
+        .filter(option => option.offsite != null);
+      const choice = options.filter(option => option.needed <= option.target.budget).sort((a,b) =>
+        b.offsite-a.offsite || Number(a.target.copy.encrypted)-Number(b.target.copy.encrypted) || a.target.copy.id.localeCompare(b.target.copy.id))[0];
+      if (!choice) {
+        if (options.length) space.push({folder:remote ? 'Remote only' : origin.rootPath,bytes:Math.min(...options.map(option => option.needed-option.target.budget))});
+        break;
+      }
+      const {target,needed} = choice;
+      for (const alias of targets.values()) if (alias === target || (target.copy.failureDomain && alias.copy.failureDomain === target.copy.failureDomain)) alias.budget -= needed;
+      target.objects.set(row.hash,row);
+    }
+  });
+  return result();
 }
 
 function setRetained(hashes, keep) {
@@ -1294,33 +1231,40 @@ export async function handleProtectionServer(req, res, url) {
   }
 
   if (req.method === 'GET' && url.pathname === '/api/protection/locations') {
-    primaryLocation();
-    json(res, 200, { locations: db.prepare('SELECT * FROM storage_locations ORDER BY kind,name').all().map(locationJson) });
+    const locations = db.prepare("SELECT * FROM storage_locations WHERE id!='primary' ORDER BY kind,name").all().map(locationJson);
+    json(res, 200, { locations:[primaryLocation(true), ...locations] });
     return true;
   }
 
   if (req.method === 'GET' && url.pathname === '/api/protection/storage-map') {
-    json(res, 200, storageMap(new Set(url.searchParams.getAll('exclude'))));
+    json(res, 200, storageMap(new Set(url.searchParams.getAll('exclude')), url.searchParams));
     return true;
   }
 
   const locationImpact = /^\/api\/protection\/locations\/([^/]+)\/impact$/.exec(url.pathname);
   if(locationImpact&&req.method==='GET'){
     const id=decodeURIComponent(locationImpact[1]);
-    const snap=protectionSnapshot();
+    const primary = primaryLocation(), goals = folderGoals(), placements = new Map();
+    const revision = protectionRevision;
     let files=0,bytes=0,newlyUnderProtected=0,newlyUnderProtectedBytes=0;
-    for(const [hash,brief] of snap.states){
-      if(brief.lifecycle==='unlinked')continue;
-      const state=protectionState(hash);
-      if(!state)continue;
-      const uses=state.copies.some(copy=>copy.id===id);
-      if(!uses)continue;
-      files++;
-      bytes+=Number(state.object?.size)||0;
-      const after=evaluateBackup(state.target,state.copies.filter(copy=>copy.id!==id));
-      if(state.meets&&!after.meets){
-        newlyUnderProtected++;
-        newlyUnderProtectedBytes+=Number(state.object?.size)||0;
+    for (let cursor = '';;) {
+      await yieldToRequests(res);
+      if (res.destroyed) return true;
+      if (revision !== protectionRevision) {
+        json(res,409,{error:'Backup records changed; check again'});
+        return true;
+      }
+      const hashes = readActiveHashes.all(cursor).map(row => row.hash);
+      if (!hashes.length) break;
+      cursor = hashes.at(-1);
+      const page = protectionPage(hashes,{primary,goals,placements,display:false,compact:true,details:false});
+      for (const {hash,size} of page.objects) {
+        const state = page.states.get(hash), copies = page.copiesByHash.get(hash) || [];
+        if (state.lifecycle === 'unlinked' || !copies.some(copy => copy.id === id)) continue;
+        files++; bytes += size;
+        if (state.meets && !evaluate(state.level,copies.filter(copy => copy.id !== id),[...(page.references.get(hash) || [])]).meets) {
+          newlyUnderProtected++; newlyUnderProtectedBytes += size;
+        }
       }
     }
     json(res,200,{id,files,bytes,newlyUnderProtected,newlyUnderProtectedBytes});
@@ -1335,15 +1279,21 @@ export async function handleProtectionServer(req, res, url) {
 
   if (req.method === 'GET' && url.pathname === '/api/protection/browser-originals') {
     const files = db.prepare(`
-      SELECT i.import_id AS importId, i.relative_path AS path, i.object_hash AS hash, o.size
+      SELECT i.device_name AS device,i.root_path AS root,i.import_id AS importId,i.relative_path AS path,i.object_hash AS hash,o.size
       FROM protection_intents i
       JOIN protection_intent_publications p ON p.device_name=i.device_name AND p.complete=1
       JOIN objects o ON o.hash=i.object_hash AND o.state='active'
       WHERE i.import_id>0 AND i.device_name GLOB 'Browser:*'
+        AND (i.device_name,i.root_path,i.relative_path) > (?,?,?)
         AND NOT EXISTS(SELECT 1 FROM ignored_hashes WHERE hash=i.object_hash)
-        AND NOT EXISTS(SELECT 1 FROM protection_trash WHERE hash=i.object_hash)
-    `).all();
-    json(res, 200, { files });
+        AND NOT EXISTS(SELECT 1 FROM protection_trash WHERE object_hash=i.object_hash)
+      ORDER BY i.device_name,i.root_path,i.relative_path LIMIT 513
+    `).all(url.searchParams.get('device') || '',url.searchParams.get('root') || '',url.searchParams.get('path') || '');
+    const more = files.length > 512;
+    if (more) files.pop();
+    const last = files.at(-1);
+    json(res, 200, { files:files.map(({importId,path,hash,size}) => ({importId,path,hash,size})),
+      next:more ? {device:last.device,root:last.root,path:last.path} : null });
     return true;
   }
 
@@ -1495,9 +1445,38 @@ export async function handleProtectionServer(req, res, url) {
   }
 
   if (req.method === 'POST' && url.pathname === '/api/protection/plan') {
-    const {destinations} = await readJson(req);
-    if (!Array.isArray(destinations)) return void json(res, 400, {error:'Destinations required'});
-    json(res, 200, planProtection(destinations));
+    const {id,destinations} = await readJson(req);
+    if (typeof id !== 'string' || id.length > 64 || !Array.isArray(destinations) || destinations.length > 100 || destinations.some(item => !item?.id)) {
+      json(res, 400, {error:'Request ID and up to 100 backup destinations required'});
+      return true;
+    }
+    if (backupPlan?.id === id) {
+      backupPlan.polledAt = Date.now();
+      if (planPending) json(res,202,{pending:true},{'retry-after':'5'});
+      else {
+        const {value,error,revision} = backupPlan;
+        backupPlan = null;
+        if (error) throw error;
+        if (revision !== protectionRevision) json(res,409,{error:'Backup records changed; plan again'});
+        else json(res,200,value);
+      }
+      return true;
+    }
+    if (planPending) {
+      json(res,429,{error:'A backup plan is already running'});
+      return true;
+    }
+    const work = backupPlan = {id,polledAt:Date.now()};
+    planPending = true;
+    void (async () => {
+      await summaryPending;
+      work.value = await planProtection(destinations,work);
+      work.revision = protectionRevision;
+    })().catch(error => { work.error = error; }).finally(() => {
+      planPending = false;
+      setTimeout(() => { if (backupPlan === work) backupPlan = null; }, 30_000).unref();
+    });
+    json(res,202,{pending:true},{'retry-after':'5'});
     return true;
   }
 

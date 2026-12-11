@@ -1,4 +1,3 @@
-import { randomUUID } from 'node:crypto';
 import { createReadStream } from 'node:fs';
 import { mkdir, rm, stat, statfs } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -25,21 +24,7 @@ import { warmStorageIdentity } from './lib/storage-identity.js';
 
 const socketPath = process.env.MOCHIMONO_LIBRARY_SOCKET;
 const handleFriendSignaling = socketPath ? null : (await import('./friend-signaling-server.js')).handleFriendSignaling;
-let quotaReady, quotaLoaded = false, quotaRetryAt = 0;
-const quotaUnavailable = () => Object.assign(new Error('Could not check server storage. Try again shortly.'), { status:503, code:'QUOTA_INVENTORY' });
-async function ensureQuota() {
-  if (Date.now() < quotaRetryAt) throw quotaUnavailable();
-  const started = Date.now();
-  return quotaReady ||= initializeQuota(DATA_DIR).then(() => {
-    quotaLoaded = true;
-    if (socketPath) console.info(`Library quota initialization: ${Date.now() - started} ms`);
-  }).catch(error => {
-    quotaReady = null;
-    quotaRetryAt = Date.now() + 30_000;
-    console.error(`Library quota initialization failed after ${Date.now() - started} ms:`, error);
-    throw quotaUnavailable();
-  });
-}
+const ensureQuota = () => initializeQuota(DATA_DIR);
 const PORT = Number(process.env.PORT || 8642);
 const HOST = process.env.HOST || '127.0.0.1';
 const featureRoutes = [handleThumbnails, handleCollections, handleBackupPolicy, handleSourceScopeServer, handleCompressionServer, handleRepresentationPolicyServer, handleBrowse, handleMetadata, handleIntegrity];
@@ -47,7 +32,9 @@ let exportingCatalog = false;
 let activeUploads = 0;
 let lastUploadAt = 0;
 let lastBackupRequestAt = 0;
-const countActiveObjects = db.prepare("SELECT COUNT(*) AS objects, COALESCE(SUM(size), 0) AS bytes FROM objects WHERE state = 'active'");
+const countActiveObjects = db.prepare("SELECT COUNT(*) AS objects, COALESCE(SUM(size), 0) AS bytes FROM objects INDEXED BY objects_active_size WHERE state='active'");
+const countDamagedObjects = db.prepare(`SELECT COUNT(*) AS count FROM object_integrity i WHERE i.status IN ('missing','corrupt')
+  AND EXISTS(SELECT 1 FROM objects WHERE hash=i.hash AND state='active')`);
 let statsTotals, statsTotalsAt = 0, statsDiskPending;
 const upsertObject = db.prepare(`
   INSERT INTO objects(hash, size, mime, state, created_at) VALUES(?, ?, ?, 'active', ?)
@@ -156,7 +143,7 @@ async function handleCoreApi(req, res, url) {
     const catalogReadAt = Date.now();
     let storage;
     try {
-      statsDiskPending ||= statfs(DATA_DIR).finally(() => { statsDiskPending = null; });
+      statsDiskPending ||= statfs(DATA_DIR).catch(() => null).finally(() => { statsDiskPending = null; });
       storage = await statsDiskPending;
     } finally {
       const finished = Date.now();
@@ -167,8 +154,13 @@ async function handleCoreApi(req, res, url) {
     return json(res, 200, {
       ...totals,
       ...quota,
-      capacityBytes: quota.quotaBytes ?? Number(storage.blocks) * Number(storage.bsize),
-      freeBytes: Math.min(quota.quotaFreeBytes ?? Infinity, Number(storage.bavail) * Number(storage.bsize))
+      damagedOriginals:countDamagedObjects.get().count,
+      usageBasis: quota.storedMediaBytes == null ? 'catalog-originals' : 'stored-media',
+      diskCapacityBytes: storage ? Number(storage.blocks) * Number(storage.bsize) : null,
+      diskFreeBytes: storage ? Number(storage.bavail) * Number(storage.bsize) : null,
+      capacityBytes: quota.quotaBytes ?? (storage ? Number(storage.blocks) * Number(storage.bsize) : null),
+      freeBytes: storage && (!quota.quotaBytes || quota.quotaFreeBytes != null)
+        ? Math.min(quota.quotaFreeBytes ?? Infinity, Number(storage.bavail) * Number(storage.bsize)) : null
     });
   }
 
@@ -460,12 +452,13 @@ async function handleCoreApi(req, res, url) {
   }
 
   if (req.method === 'GET' && url.pathname === '/api/catalog/export') {
-    const tempDir = join(DATA_DIR, 'tmp');
+    const tempDir = join(DATA_DIR, 'exports');
     if (exportingCatalog) return json(res, 429, { error:'A catalog export is already running' });
     exportingCatalog = true;
-    const temp = join(tempDir, `catalog-export-${randomUUID()}.sqlite`);
+    const temp = join(tempDir, 'catalog.sqlite');
     try {
       await mkdir(tempDir, { recursive:true });
+      await rm(temp, { force:true });
       await backupCatalog(db, temp);
       if (res.destroyed) return;
       const info = await stat(temp);
@@ -488,23 +481,16 @@ const server = http.createServer({ requestTimeout:30 * 60_000 }, async (req, res
     if (!socketPath && await handleServerAuth(req, res, url)) return;
     if (url.pathname.startsWith('/api/')) {
       if (!requireAuth(req, res)) return;
-      // Catalog metadata can be read or published without taking inventory.
-      // Operations that change media files still wait for quota accounting.
       const read = req.method === 'GET' || req.method === 'HEAD';
       if (read && /^\/api\/(?:thumbs|objects|browse\/file|representations)\/[a-f0-9]{64}(?:\/|$)/.test(url.pathname)) {
         prioritizeBrowseRead(res);
       }
-      const catalogOnly = req.method === 'POST' && /^\/api\/(?:thumbs\/check|objects\/(?:presence|check)|sources(?:\/publish)?|imports(?:\/\d+)?|import-roots|import-scope|file-dates|media-metadata\/[a-f0-9]{64}|protection\/(?:plan|rules\/import\/\d+|(?:intents|source-replicas|source-coverage)\/[^/]+))$/.test(url.pathname);
-      const metadataWrite = (req.method === 'POST' && (url.pathname === '/api/drives/register' ||
-        /^\/api\/(?:drives\/[^/]+\/replicas(?:\/remove)?|imports\/\d+\/source-paths\/remove|protection\/(?:locations\/[^/]+|source-replicas\/[^/]+\/remove|(?:source-)?deletions\/[^/]+\/ack|lifecycle))$/.test(url.pathname))) ||
-        (req.method === 'DELETE' && /^\/api\/drives\/[^/]+$/.test(url.pathname));
-      const needsInventory = read ? ['/api/stats', '/api/catalog/export'].includes(url.pathname) : !catalogOnly && !metadataWrite;
-      if (needsInventory) await ensureQuota();
+      // Wait before acquiring a media upload lock; existing previews remain readable.
+      if (req.method === 'PUT' && /^\/api\/(?:objects|thumbs|integrity\/repair|renditions\/[a-f0-9]{64}\/upload)\/[a-f0-9]{64}$/.test(url.pathname)) await ensureQuota();
       if (res.destroyed) return;
       if (req.method === 'POST' && ['/api/objects/check', '/api/sources', '/api/sources/publish'].includes(url.pathname)) lastBackupRequestAt = Date.now();
       if (req.method === 'GET' && url.pathname === '/api/browse/mirror' &&
           (!url.searchParams.has('epoch') || url.searchParams.has('after'))) {
-        if (quotaReady && !quotaLoaded) return json(res, 429, { error:'Catalog sync paused' }, { 'retry-after':'10' });
         // A cold mirror can still discover previews during a long backup. Pace
         // its bounded snapshot reads instead of waiting for all originals.
         if (activeUploads || Date.now() - Math.max(lastUploadAt, lastBackupRequestAt) < 3000) {

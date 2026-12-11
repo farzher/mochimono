@@ -120,8 +120,7 @@ function openSettings(row) {
   const {folderPath:path,browserFolder:browserId,folderImportId,folderProtected,sourceCloud,sourceScope,protectionLevel,sourceHealth} = row.dataset;
   const enabled = browserId ? sourceCloud === '1' : folderProtected === '1';
   const importId = Number(folderImportId);
-  const rule = model?.rules?.find(rule => Number(rule.scopeId) === importId);
-  let goal = !enabled ? 'browse' : rule?.level || protectionLevel || (importId && !model ? 'checking' : 'normal');
+  const goal = !enabled ? 'browse' : importId ? 'checking' : protectionLevel || 'normal';
   current = {row,path,browserId,importId,enabled,goal,scope:sourceScope === 'all' ? 'all' : 'media',needsAccess:sourceHealth === 'warn',
     backupSchedule:row.dataset.backupSchedule === 'daily' ? 'daily' : 'on-change'};
   const title = document.createElement(browserId ? 'span' : 'button');
@@ -162,8 +161,20 @@ function openSettings(row) {
   subfolders.open = false;
   subfolders.hidden = !enabled || !importId || goal === 'checking';
   find('[data-subfolder-path]').value = '';
-  renderSubfolders(model?.subfolders || []);
+  renderSubfolders([]);
   dialog.showModal();
+  if (goal !== 'checking') return;
+  const opening = current;
+  void backupRequest('/api/protection/rules').then(({rules, subfolders:rulesByFolder}) => {
+    if (current !== opening || !dialog.open) return;
+    current.goal = rules?.find(rule => Number(rule.scopeId) === importId)?.level || 'normal';
+    const level = current.goal;
+    setChoices(plan, ['browse','normal',level === 'critical' ? level : 'important',...(level === 'disposable' ? [level] : [])].map(value => [value,labels[value]]), level);
+    plan.disabled = scope.disabled = false;
+    subfolders.hidden = false;
+    renderSubfolders(rulesByFolder || []);
+    updateEditor();
+  }).catch(failure => { if (current === opening && dialog.open) error.textContent = failure.message; });
 }
 
 function renderSubfolders(rules) {

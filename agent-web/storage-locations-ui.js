@@ -14,6 +14,8 @@ if (storagePane && sourceSection && backupSection) {
   let cloudState;
   let localSettings;
   let cloudStatusFailed = false;
+  let usageAt = 0, usageFailedAt = 0, locationsRequested = false, locationError;
+  const cloudDetails = new Map();
   let transferJob;
   let backups = [];
   let friendBackups = [];
@@ -139,7 +141,7 @@ if (storagePane && sourceSection && backupSection) {
       body:options.body && typeof options.body !== 'string' ? JSON.stringify(options.body) : options.body
     });
     const data = await response.json().catch(() => ({}));
-    if (!response.ok) throw new Error(data.error || response.statusText);
+    if (!response.ok) throw Object.assign(new Error(data.error || response.statusText), {status:response.status});
     return data;
   }
   const local = (path, options) => request(friendOrigin, path, options);
@@ -188,9 +190,19 @@ if (storagePane && sourceSection && backupSection) {
   function cardHeading(type, name, caption) {
     return `<span class="managed-storage-head">${icon(type)}<span class="managed-storage-copy"><strong>${esc(name)}</strong>${caption ? `<span class="managed-storage-meta" title="${esc(caption)}">${esc(caption)}</span>` : ''}</span></span>`;
   }
+  function cloudWarning() {
+    if ((cloudState?.settings || localSettings)?.hasToken === false) return '';
+    const server = cloudState?.server;
+    const recent = ({status,at}) => status === 401 || status === 403 || Date.now() - at < 60_000;
+    const statuses = [server?.status, recent({status:server?.statsStatus,at:usageFailedAt}) ? server?.statsStatus : undefined,
+      ...[...cloudDetails.values()].filter(recent).map(detail => detail.status)];
+    if (statuses.some(status => status === 401 || status === 403)) return 'Reconnect to Cloud';
+    if (statuses.includes(504)) return 'Cloud is slow to respond';
+    if (cloudStatusFailed || (server && !server.online) || statuses.some(status => [502,503].includes(status))) return 'Cloud unavailable';
+    return '';
+  }
   function locationStatus(location) {
     return location.type === 'cloud' && (cloudState?.settings || localSettings)?.hasToken === false ? 'Not connected'
-      : location.type === 'cloud' && cloudStatusFailed ? 'Status unavailable'
       : location.type === 'cloud' && !cloudState?.server ? 'Checking connection…'
       : location.paused ? 'Paused' : location.online ? 'Online' : 'Offline';
   }
@@ -201,16 +213,20 @@ if (storagePane && sourceSection && backupSection) {
     const kind = { cloud:'Cloud storage', backup:'Backup drive', friend:'Friend drive', local:'Local cache' }[location.type];
     const caption = [protection?.place, location.online ? secondary(location) : location.path || location.server || location.peerName].filter(Boolean).join(' · ') || kind;
     const keyNeeded = location.target?.keySaved === false || (protection?.encrypted && protection.recoveryReady !== true);
-    const warnings = [location.statsStale ? 'Last known usage' : location.statsUnavailable && 'Usage unavailable', keyNeeded && 'Save recovery key', protection?.reliability === 'low' && 'Does not count toward goals'].filter(Boolean);
-    const hasSpace = (location.online || location.statsStale) && (u.free > 0 || Number(location.capacityBytes) > 0);
-    const showUsage = hasSpace || u.used > 0;
-    const cloudLimit = location.type === 'cloud' && location.quotaBytes ? bytes(location.quotaBytes) : '';
+    const cloud = location.type === 'cloud';
+    const warning = cloud ? cloudWarning() : '';
+    const warnings = [warning, location.damagedOriginals && 'Originals need repair', keyNeeded && 'Save recovery key', protection?.reliability === 'low' && 'Does not count toward goals'].filter(Boolean);
+    const hasSpace = (location.online || location.statsStale) && location.freeBytes != null && (cloud || u.free > 0 || Number(location.capacityBytes) > 0);
+    const showUsage = cloud ? location.mochimonoBytes != null : hasSpace || u.used > 0;
+    const cloudLimit = cloud && location.quotaBytes ? bytes(location.quotaBytes) : '';
     const free = bytes(u.free);
     const status = locationStatus(location);
+    const used = `${bytes(u.used)} ${location.estimated ? 'cataloged originals' : 'used'}`;
+    const meter = hasSpace && (!cloud || (!location.estimated && location.quotaBytes));
     return `<button class="managed-storage-card" type="button" data-location-id="${esc(location.id)}" data-location-type="${location.type}" aria-haspopup="dialog">
       ${cardHeading(location.type, title(location), caption)}
-      ${showUsage ? `<span class="managed-storage-usage"><span><strong>${bytes(u.used)} used${cloudLimit ? ` · ${cloudLimit} limit` : ''}</strong>${hasSpace && free !== cloudLimit ? `<span>${free} ${location.type === 'cloud' ? 'available' : 'free'}</span>` : ''}</span>
-        ${hasSpace ? `<span class="managed-storage-meter" aria-hidden="true"><i style="width:${u.percent}%"></i></span>` : ''}</span>` : ''}
+      ${showUsage ? `<span class="managed-storage-usage"><span><strong>${used}${cloudLimit ? ` · ${cloudLimit} limit` : ''}</strong>${hasSpace ? `<span>${free} ${cloud ? cloudLimit ? 'available' : 'free on server disk' : 'free'}</span>` : ''}</span>
+        ${location.statsStale ? '<small>Last known usage</small>' : ''}${meter ? `<span class="managed-storage-meter" aria-hidden="true"><i style="width:${u.percent}%"></i></span>` : ''}</span>` : ''}
       ${location.type === 'cloud' ? `<span class="managed-upload" data-cloud-transfer hidden>
         <span class="managed-upload-head">
           <strong><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 13V3m-4 4 4-4 4 4"/></svg><span data-transfer-label>Uploading</span></strong>
@@ -219,7 +235,7 @@ if (storagePane && sourceSection && backupSection) {
         <span class="managed-upload-track" data-transfer-meter aria-hidden="true"><i></i></span>
         <span class="managed-upload-note" data-transfer-note></span>
       </span>` : ''}
-      <span class="managed-storage-footer"><span class="managed-storage-status"><span class="${location.online ? 'online' : 'offline'}">${status}</span>${warnings.map(warning => `<span class="warning">${warning}</span>`).join('')}</span><span class="storage-chevron" aria-hidden="true">›</span></span>
+      <span class="managed-storage-footer"><span class="managed-storage-status">${!warning || location.online ? `<span class="${location.online ? 'online' : 'offline'}">${status}</span>` : ''}${warnings.map(warning => `<span class="warning">${warning}</span>`).join('')}</span><span class="storage-chevron" aria-hidden="true">›</span></span>
     </button>`;
   }
   function renderCloudTransfer() {
@@ -396,7 +412,10 @@ if (storagePane && sourceSection && backupSection) {
     if (location.type === 'cloud') {
       details.push(row('Server', location.server || localSettings?.server), row('Status', locationStatus(location)),
         row('Storage limit', location.quotaBytes ? bytes(location.quotaBytes) : ''),
-        row('Available', location.capacityBytes > 0 ? bytes(u.free) : ''));
+        row('Usage', location.mochimonoBytes == null ? 'Unavailable' : `${bytes(u.used)} ${location.estimated ? 'cataloged originals (estimate)' : 'stored media'}${location.statsStale ? ' · last known' : ''}`),
+        row(location.quotaBytes ? 'Available' : 'Disk free', location.freeBytes == null ? 'Unavailable' : `${bytes(u.free)}${location.statsStale ? ' · last known' : ''}`),
+        row('Integrity', location.damagedOriginals ? `${location.damagedOriginals.toLocaleString()} originals missing or corrupt${location.statsStale ? ' · last known' : ''}` : ''),
+        row('Health check', cloudState?.server?.error), row('Usage request', cloudState?.server?.statsError), row('Location list', locationError));
       actions = '<button class="secondary" data-action="cloud">Connection</button>';
     } else if (location.type === 'local') {
       details.push(row('Path', location.path || ''), row('Contains', 'Thumbnails · local metadata'), row('Status', location.online ? 'Online' : 'Offline'));
@@ -424,7 +443,7 @@ if (storagePane && sourceSection && backupSection) {
     inspectHeading(location.type, title(location), location.paused ? `${kind} · Paused by friend` : kind);
     const settings = protectionId ? `<details class="location-settings" data-protection-id="${esc(protectionId)}"><summary>Backup settings</summary><div data-location-settings></div></details>` : '';
     const body = inspectDialog.querySelector('[data-inspect-body]');
-    body.innerHTML = `<div class="storage-location-inspect">${(u.used || u.free) ? `<div class="storage-location-capacity"><div class="storage-location-capacity-head"><strong>${u.used ? `${bytes(u.used)} used` : ''}</strong><span>${u.free ? `${bytes(u.free)} free` : ''}</span></div>${u.used && u.free ? `<div class="storage-location-capacity-track"><i style="width:${u.percent}%"></i></div>` : ''}</div>` : ''}<dl class="storage-location-detail-list">${details.join('')}</dl>${actions ? `<div class="storage-location-actions">${actions}</div>` : ''}${settings}</div>`;
+    body.innerHTML = `<div class="storage-location-inspect">${location.type !== 'cloud' && (u.used || u.free) ? `<div class="storage-location-capacity"><div class="storage-location-capacity-head"><strong>${u.used ? `${bytes(u.used)} used` : ''}</strong><span>${u.free ? `${bytes(u.free)} free` : ''}</span></div>${u.used && u.free ? `<div class="storage-location-capacity-track"><i style="width:${u.percent}%"></i></div>` : ''}</div>` : ''}<dl class="storage-location-detail-list">${details.join('')}</dl>${actions ? `<div class="storage-location-actions">${actions}</div>` : ''}${settings}</div>`;
     const box = body.querySelector('[data-protection-id]');
     box?.addEventListener('toggle', () => {
       if (box.open && !box.dataset.loaded) void loadLocationSettings(box, location.type);
@@ -557,10 +576,10 @@ if (storagePane && sourceSection && backupSection) {
   function cloudLocation(state) {
     const stats = state?.server?.stats;
     const location = { id:'cloud', type:'cloud', name:'Cloud', online:Boolean(!cloudStatusFailed && state?.server?.online),
-      statsStale:Boolean(stats && (cloudStatusFailed || state.server.statsStale)),
-      statsUnavailable:!cloudStatusFailed && state?.server?.statsUnavailable, server:state?.settings?.server || localSettings?.server || '' };
-    return stats ? { ...location, capacityBytes:Number(stats.capacityBytes) || 0, freeBytes:Number(stats.freeBytes) || 0,
-      quotaBytes:Number(stats.quotaBytes) || 0, mochimonoBytes:Number(stats.storedMediaBytes ?? stats.bytes) || 0 } : location;
+      statsStale:Boolean(stats && (cloudStatusFailed || state.server.statsStale)), server:state?.settings?.server || localSettings?.server || '' };
+    return stats ? { ...location, capacityBytes:stats.capacityBytes, freeBytes:stats.freeBytes,
+      quotaBytes:stats.quotaBytes, mochimonoBytes:stats.storedMediaBytes ?? stats.bytes, estimated:stats.storedMediaBytes == null,
+      damagedOriginals:stats.damagedOriginals } : location;
   }
 
   function mergeLocations(raw, state) {
@@ -623,25 +642,46 @@ if (storagePane && sourceSection && backupSection) {
           if (health) {
             const previous = cloudState?.settings?.server === health.settings.server && health.settings.hasToken &&
               ![401,403].includes(health.server.status) ? cloudState.server : null;
-            cloudState = { ...health, server:{ ...previous, ...health.server,
-              statsStale:Boolean(previous?.stats && !health.server.online) } };
+            if (!previous?.online && health.server.online) usageAt = 0;
+            cloudState = { ...health, server:{ ...health.server, stats:previous?.stats,
+              statsError:previous?.statsError, statsStatus:previous?.statsStatus,
+              statsStale:Boolean(previous?.stats && (!health.server.online || previous.statsStale)) } };
           }
           renderLocations();
           if (!health?.server.online) return;
-          // Usage may wait for the server to inventory its disk. Don't make the
-          // connection indicator or local drives wait for that request.
           const checked = cloudState;
-          const state = await main('/api/state', { signal:AbortSignal.timeout(25_000) }).catch(() => null);
-          if (cloudState !== checked) return;
-          if (state) cloudState = state;
-          else if (checked.server.stats) checked.server.statsStale = true;
-          else checked.server.statsUnavailable = true;
-          renderLocations();
+          await Promise.all([
+            (async () => {
+              if (Date.now() - usageAt < 60_000) return;
+              const state = await main('/api/state?usage=1', {signal:AbortSignal.timeout(25_000)}).catch(error => ({server:{statsStatus:error.status,statsError:error.message}}));
+              if (cloudState !== checked) return;
+              usageFailedAt = state.server.statsError ? Date.now() : 0;
+              usageAt = usageFailedAt ? Infinity : Date.now();
+              if (usageFailedAt) Object.assign(checked.server, {statsStale:Boolean(checked.server.stats), ...state.server});
+              else cloudState = state;
+              renderLocations();
+            })(),
+            (async () => {
+              if (locationsRequested) return;
+              locationsRequested = true;
+              try {
+                const data = await main('/api/protection/locations', {signal:AbortSignal.timeout(25_000)});
+                if (health.settings.server !== cloudState?.settings.server) return;
+                remembered = data.locations || [];
+                window.dispatchEvent(new CustomEvent('mochimono:protection-locations', {detail:remembered}));
+                locationError = undefined;
+                cloudDetails.delete('locations');
+              } catch (error) {
+                locationError = error.message;
+                cloudDetails.set('locations',{status:error.status || (error.name === 'TimeoutError' ? 504 : 503),at:Date.now()});
+              }
+              renderLocations();
+            })()
+          ]);
         })(),
         update(main('/api/backups', options), data => { backups = data.backups || []; }),
         update(local('/local/storage-locations', options), data => { rawLocations = data.locations || []; }),
         update(local('/local/friend-backups', options), data => { friendBackups = data.backups || []; }),
-        update(main('/api/protection/locations', options), data => { remembered = data.locations || []; }),
         update(local('/local/friend-shares', options), data => {
           if (revision !== shareRevision) return;
           const next = data.shares || [];
@@ -712,11 +752,28 @@ if (storagePane && sourceSection && backupSection) {
     if (connectionChanged && (settings.server !== cloudState?.settings?.server || settings.hasToken !== cloudState?.settings?.hasToken)) {
       cloudState = null;
       cloudStatusFailed = false;
+      cloudDetails.clear();
+      remembered = [];
+      window.dispatchEvent(new CustomEvent('mochimono:protection-locations', {detail:remembered}));
+      locationError = undefined;
+      locationsRequested = false;
+      usageAt = 0;
       renderLocations();
       schedule(0);
     } else renderCloudTransfer();
   });
-  new MutationObserver(() => { if (!storagePane.hidden) schedule(0); }).observe(storagePane, { attributes:true, attributeFilter:['hidden'] });
+  window.addEventListener('mochimono:cloud-detail-status', ({detail:{source,status}}) => {
+    if (status) cloudDetails.set(source,{status,at:Date.now()});
+    else cloudDetails.delete(source);
+    if (!storagePane.hidden) renderLocations();
+  });
+  new MutationObserver(() => {
+    if (!storagePane.hidden) {
+      usageAt = 0;
+      locationsRequested = false;
+      schedule(0);
+    }
+  }).observe(storagePane, { attributes:true, attributeFilter:['hidden'] });
   window.addEventListener('mochimono:friend-storage-changed', () => { if (!storagePane.hidden) schedule(100); });
   window.addEventListener('mochimono:friend-share-added', event => {
     const { id, code } = event.detail;
@@ -725,7 +782,7 @@ if (storagePane && sourceSection && backupSection) {
     shareRevision++;
     if (!storagePane.hidden) schedule();
   });
-  window.addEventListener('mochimono:storage-changed', () => { if (!storagePane.hidden) schedule(0); });
+  window.addEventListener('mochimono:storage-changed', () => { locationsRequested = false; if (!storagePane.hidden) schedule(0); });
   window.addEventListener('mochimono:protection-changed', () => { if (!storagePane.hidden) schedule(0); });
   window.addEventListener('focus', () => { if (!storagePane.hidden) schedule(0); });
   document.addEventListener('visibilitychange', () => { if (!document.hidden && !storagePane.hidden) schedule(0); });

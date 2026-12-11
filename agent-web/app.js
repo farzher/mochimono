@@ -275,7 +275,8 @@ new MutationObserver(renderStorageFilesTotal).observe(foldersList, { childList:t
 
 function nativeFolderActivity(stats) {
   if (!stats || stats.available === false) return null;
-  if (stats.retryAt) return { label:`Retry in ${duration(Math.max(1, (stats.retryAt - Date.now()) / 1000))}`, detail:stats.lastError || stats.backupBlock, waiting:true };
+  if (!stats.backupBlock && stats.retryAt > Date.now()) return { label:`Retry in ${duration(Math.max(1, (stats.retryAt - Date.now()) / 1000))}`, detail:stats.lastError, waiting:true };
+  if (stats.backupBlock && !stats.progress) return null;
   if (stats.waitingForIdle) return { label:'Waiting for idle', detail:stats.backupBlock, waiting:true };
   const thumbnails = folderThumbnailProgress(stats);
   const p = stats.progress;
@@ -392,10 +393,6 @@ function renderFolderStatuses() {
       setFolderStatus(row, 'Backup incomplete', 'warning');
       detail.textContent = stats.lastError;
       detail.hidden = false;
-      continue;
-    }
-    if (stats?.backupBlock) {
-      setFolderStatus(row, stats.backupBlock, 'warning');
       continue;
     }
     const status = !stats?.lastSynced ? 'Not yet synced' : stats.files === 0 ? 'No selected files' : 'Cloud synced';

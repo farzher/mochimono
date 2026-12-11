@@ -8,7 +8,7 @@ const bytes = number => {
 export async function backupRequest(path, options = {}) {
   const response = await fetch(path, { cache:'no-store', ...options, headers:{'content-type':'application/json',...options.headers}, body:options.body ? JSON.stringify(options.body) : undefined });
   const data = await response.json().catch(() => ({}));
-  if (!response.ok) throw new Error(data.error || response.statusText);
+  if (!response.ok) throw Object.assign(new Error(data.error || response.statusText), {status:response.status});
   return data;
 }
 export function sourcesChanged() {

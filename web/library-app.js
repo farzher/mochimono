@@ -886,19 +886,21 @@ async function loadStats() {
   if (!header.textContent) header.innerHTML = '<span>Loading storage…</span>';
   try {
     const stats = await request('/api/stats', { signal:AbortSignal.timeout(35_000) });
+    const exact = stats.storedMediaBytes != null;
     const used = stats.storedMediaBytes ?? stats.bytes;
-    const percent = stats.capacityBytes ? Math.min(100, used / stats.capacityBytes * 100) : 0;
-    const capacity = formatBytes(stats.capacityBytes);
+    const percent = exact && stats.quotaBytes ? Math.min(100, used / stats.quotaBytes * 100) : null;
     const count = Number(stats.objects);
-    const usage = stats.capacityBytes ? `${formatBytes(used)} / ${capacity} used` : `${formatBytes(used)} used`;
-    header.title = `${formatBytes(stats.freeBytes)} available · ${capacity} ${stats.quotaBytes ? 'limit' : 'total disk capacity'}`;
+    const limit = stats.quotaBytes ? `${formatBytes(stats.quotaBytes)} limit` : '';
+    const usage = `${formatBytes(used)} ${exact ? 'used' : 'cataloged originals'}${limit ? ` · ${limit}` : ''}`;
+    const free = stats.freeBytes == null ? 'Available space unknown' : `${formatBytes(stats.freeBytes)} ${stats.quotaBytes ? 'available' : 'free on server disk'}`;
+    header.title = `${free}${limit ? ` · ${limit}` : ''}${exact ? '' : ' · Catalog estimate'}`;
     const breakdown = stats.originalBytes != null ? `<details class="storage-breakdown"><summary>${usage}</summary><dl>
       <dt>Stored originals</dt><dd>${formatBytes(stats.originalBytes)}</dd>
       <dt>Previews</dt><dd>${formatBytes(stats.previewBytes)}</dd>
       <dt>Optimized copies</dt><dd>${formatBytes(stats.renditionBytes)}</dd>
-      <dt>Available</dt><dd>${formatBytes(stats.freeBytes)}</dd>
+      <dt>Available</dt><dd>${stats.freeBytes == null ? 'Unavailable' : formatBytes(stats.freeBytes)}</dd>
     </dl></details>` : `<span>${usage}</span>`;
-    header.innerHTML = `<span>${count.toLocaleString()} ${count === 1 ? 'file' : 'files'}</span>${breakdown || `<span>${usage}</span>`}<i aria-hidden="true"><b style="width:${used ? `max(2px, ${percent}%)` : '0'}"></b></i>`;
+    header.innerHTML = `<span>${count.toLocaleString()} ${count === 1 ? 'file' : 'files'}</span>${breakdown}${percent == null ? '' : `<i aria-hidden="true"><b style="width:${percent}%"></b></i>`}`;
   } catch (error) {
     header.removeAttribute('title');
     header.innerHTML = '<span>Usage unavailable</span>';

@@ -27,7 +27,6 @@ const PORT = Number(process.env.MOCHIMONO_AGENT_PORT || 8646);
 const desiredHost = () => HOST_OVERRIDE || (settings.lanAccess ? '0.0.0.0' : '127.0.0.1');
 let activeHost = desiredHost();
 let deviceIdentityReconciled = false;
-let deviceIdentityWork = null;
 let providerThumbsPromise = null;
 let browseFoldersPromise = null;
 let clientImportPromise = null;
@@ -335,13 +334,11 @@ async function handleLocalApi(req, res, url) {
     return true;
   }
   if (req.method === 'GET' && url.pathname === '/api/state') {
-    if (url.searchParams.get('health') === '1') {
+    const usage = url.searchParams.get('usage') === '1';
+    if (usage || url.searchParams.get('health') === '1') {
       const connection = { server:settings.server, hasToken:Boolean(settings.token), device:settings.device };
-      json(res, 200, { settings:connection, server:await serverState() });
+      json(res, 200, { settings:connection, server:await serverState({stats:usage}) });
       return true;
-    }
-    if (!deviceIdentityWork && !deviceIdentityReconciled) {
-      deviceIdentityWork = reconcileDeviceIdentity().catch(error => console.warn('Device identity update:', error.message)).finally(() => { deviceIdentityWork = null; });
     }
     const remotePreviews = thumbnailAgentStatus();
     const localPreviews = (await providerThumbs()).providerThumbnailQueueStatus();
@@ -673,8 +670,8 @@ const server = http.createServer(async (req, res) => {
   try {
     const url = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
     if (url.pathname.startsWith('/api/')) {
-      if (await handleProtectionAgent(req, res, url)) return;
-      if (await handleLocalApi(req, res, url)) return;
+      if (await handleProtectionAgent(req, res, url) || res.headersSent) return;
+      if (await handleLocalApi(req, res, url) || res.headersSent) return;
       if (await handleLazyClientImport(req, res, url)) return;
       if (await handleLazyClientGateway(req, res, url)) return;
     } else {
@@ -738,7 +735,9 @@ function openBrowser(url) {
 
 prepareDriveReads();
 listenServer(activeHost).then(() => {
-  void serverState();
+  void serverState().then(state => {
+    if (state.online) return reconcileDeviceIdentity();
+  }).catch(error => console.warn('Device identity update:', error.message));
   const browserHost = activeHost === '0.0.0.0' ? '127.0.0.1' : activeHost;
   const url = `http://${browserHost}:${PORT}`;
   console.log(`Mochimono Agent: ${url}`);

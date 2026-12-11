@@ -7,7 +7,7 @@ import { pipeline } from 'node:stream/promises';
 import { DATA_DIR, db, json, now, readJson } from './lib/server-context.js';
 import { validHash } from './lib/store.js';
 import { catalogVisible, originalStored } from './lib/db.js';
-import { forgetMedia, reserveMedia } from './lib/server-quota.js';
+import { removeMedia, reserveMedia } from './lib/server-quota.js';
 
 export const THUMB_VERSION = 1;
 const MAX_THUMB_BYTES = 5 * 1024 * 1024;
@@ -345,9 +345,7 @@ export async function cleanupThumbnail(hash) {
     db.prepare('DELETE FROM thumbnails WHERE object_hash=?').run(hash);
     db.prepare('DELETE FROM thumbnail_requests WHERE object_hash=?').run(hash);
     db.prepare('DELETE FROM thumbnail_backfill_failures WHERE object_hash=?').run(hash);
-    const path = thumbPath(hash);
-    await rm(path, { force:true });
-    forgetMedia(path);
+    await removeMedia(thumbPath(hash));
   });
   uploadLocks.set(hash, pending);
   try { await pending; }
