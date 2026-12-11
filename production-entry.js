@@ -70,6 +70,10 @@ function proxy(req, res, url, worker, confirmedPurge, timing, privateRevalidatio
     }
     reply['content-security-policy'] = "sandbox; default-src 'none'; frame-ancestors 'none'";
     res.writeHead(response.statusCode, reply);
+    if (url.pathname === '/api/browse' && response.statusCode === 200) {
+      res.flushHeaders();
+      if (timing) response.once('data', () => { timing.firstBodyAt = Date.now(); });
+    }
     response.on('error', error => {
       if (!res.destroyed) logFailure(`worker response interrupted (${error.code || error.name})`);
       res.destroy();
@@ -175,7 +179,9 @@ const server = http.createServer({ headersTimeout:15_000, requestTimeout:30 * 60
         if (elapsed < 5000 && !timing.uploadId) return;
         const acquire = (timing.acquiredAt || finished) - timing.receivedAt;
         const upstream = timing.acquiredAt ? `, upstream headers ${timing.headersAt ? timing.headersAt - timing.acquiredAt + ' ms' : 'not received'}` : '';
-        console.warn(`Library ${req.method} ${timing.uploadId || timedPath}: ${res.writableFinished ? `HTTP ${res.statusCode}` : 'client disconnected'} after ${elapsed} ms (acquire ${acquire} ms${upstream})`);
+        const firstBody = path === '/api/browse' && timing.headersAt
+          ? `, first body ${timing.firstBodyAt ? timing.firstBodyAt - timing.headersAt + ' ms' : 'not received'}` : '';
+        console.warn(`Library ${req.method} ${timing.uploadId || timedPath}: ${res.writableFinished ? `HTTP ${res.statusCode}` : 'client disconnected'} after ${elapsed} ms (acquire ${acquire} ms${upstream}${firstBody})`);
       });
       const worker = await libraries.acquire(() => accounts.assertCurrent(account), { events, media });
       if (timing) timing.acquiredAt = Date.now();

@@ -148,17 +148,12 @@ function writePage(db, page, state) {
   return idbDone(tx);
 }
 
-async function readFiles(db, library) {
+async function readFiles(tx, library) {
+  const rows = await idbResult(tx.objectStore('files').getAll());
+  if (hostedLibrary() !== library) return null;
   const files = new Map();
-  let after;
-  while (hostedLibrary() === library) {
-    const batch = await idbResult(db.transaction('files').objectStore('files').getAll(after ? IDBKeyRange.lowerBound(after, true) : null, 1000));
-    for (const file of batch) files.set(file.hash, file);
-    if (batch.length < 1000) return files;
-    after = batch.at(-1).hash;
-    await idle();
-  }
-  return null;
+  for (const file of rows) files.set(file.hash, file);
+  return files;
 }
 
 // A previously completed mirror can open without waiting for a worker or
@@ -166,17 +161,16 @@ async function readFiles(db, library) {
 export async function restoreHostedMirror(library) {
   if (restoreBlocked) return false;
   const db = await hostedDb(library);
-  if (!db || !navigator.locks) return false;
-  return navigator.locks.request(`mochimono-mirror-${library}`, { ifAvailable:true }, async lock => {
-    if (!lock) return false;
-    const state = await idbResult(db.transaction('state').objectStore('state').get('mirror'));
-    if (!state?.ready) return false;
-    const files = await readFiles(db, library);
-    if (!files || hostedLibrary() !== library) return false;
-    publish(files, state.imports, stateKey(state), false);
-    lastConfirmed = Date.now();
-    return true;
-  });
+  if (!db) return false;
+  // Read the completion marker and file rows from the same committed snapshot.
+  const tx = db.transaction(['state','files']);
+  const state = await idbResult(tx.objectStore('state').get('mirror'));
+  if (!state?.ready || hostedLibrary() !== library) return false;
+  const files = await readFiles(tx, library);
+  if (!files) return false;
+  publish(files, state.imports, stateKey(state), false);
+  lastConfirmed = Date.now();
+  return true;
 }
 
 async function syncPage(library) {
@@ -227,7 +221,7 @@ async function syncPage(library) {
     stamp = stateKey(next);
     if (page.ready && changed) publish(records, next.imports, stamp);
   } else if (page.ready) {
-    const files = await readFiles(db, library);
+    const files = await readFiles(db.transaction('files'), library);
     if (files && hostedLibrary() === library) publish(files, next.imports, stateKey(next));
   }
   return page.ready ? 30_000 : response.headers.has('x-mochimono-backup-busy') ? 3000 : 850;

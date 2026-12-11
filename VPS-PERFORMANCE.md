@@ -34,6 +34,12 @@ This capture included 73 completed WebP thumbnail transfers (26–493 ms to head
 
 A later ~54-second capture showed 41 successful empty thumbnail status checks and one `503`. The 338 completed WebP downloads had 32 ms median and 308 ms maximum time to headers. The browser now batches missing-preview checks, remembers a miss for a minute even if the event stream reconnects, and backs off across all thumbnail status checks when a request fails. Preview-ready events still update the card immediately. Nearby prefetch waits for scrolling to settle. Mirror pages carrying files now use fast gzip, and the hosted viewer shares one on-demand request for tags, groups, and rendition metadata.
 
+### Newest cold-open follow-up
+
+The 00:43 capture showed a successful session check, then no response headers from `/api/browse?sort=date-desc`, `/api/work`, or `/api/compression/presets` before the five-second recording ended. No thumbnail requests started. This puts the observed stall before thumbnail loading; it does not distinguish worker acquisition, worker I/O, or the reverse proxy on its own.
+
+Cold Newest now streams a bounded sample of recently stored files before finishing the capture-date outline. Repeat visits can restore a complete browser mirror in one IndexedDB transaction. Hosted startup no longer asks for Work or Squish presets, and starts mirror sync after the foreground opening. A silent outline shows Retry instead of waiting two minutes. Gateway logs for slow browse requests now distinguish worker acquisition, response headers, and first body bytes.
+
 ### Earlier changes and next steps
 - **Protection summary:** One paged calculation per library runs in the background. The endpoint returns `202` while it is working so the Agent can poll without restarting the scan on a request timeout. When the catalog and protection records stay unchanged, polls reuse the result for up to five minutes. Obsolete viewer reads are canceled and hosted rendition polling stays off. No post-change VPS measurements were taken.
 - **Agent update + VPS redeploy for upload tracing:** `MOCHIMONO_TRACE_UPLOADS=1` correlates PUTs by ID. Compare queue drains, copy checks, source publication, and time waiting on source reads/HTTP with gateway acquisition and the worker's receive/hash/write, durable install, and catalog/reply timings. Keep disk checks, SHA-256 verification, durability, and private access intact.

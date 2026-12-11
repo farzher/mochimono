@@ -930,29 +930,30 @@ async function fetchHostedOutline(params, signal, library, showFirst) {
   const stalled = new AbortController();
   const options = { signal:AbortSignal.any([signal, stalled.signal]) };
   const sort = params.get('sort');
-  if (sort !== 'date-added' && sort !== 'size-desc') showFirst = null;
+  if (!['date-desc','date-added','size-desc'].includes(sort)) showFirst = null;
   const files = [];
   let pending = '', reader, timer;
-  const waitForBytes = () => {
+  const waitForBytes = timeout => {
     clearTimeout(timer);
-    timer = setTimeout(() => stalled.abort(new Error('Library response stalled')), 120_000);
+    timer = setTimeout(() => stalled.abort(Object.assign(new Error('Server isn’t responding.'), { code:'BROWSE_STALLED' })), timeout);
   };
   try {
-    waitForBytes();
+    // Bound the first response and later idle gaps, not the total stream time.
+    waitForBytes(20_000);
     const response = await (library ? hostedFetch(url, library, options) : fetch(url, options));
     if ([401, 403].includes(response.status)) void hostedSession(true);
     if (!response.ok) throw Object.assign(new Error(`Library outline unavailable (${response.status})`), { unauthorized:response.status === 401 });
     reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
     for (;;) {
-      waitForBytes();
       const { value, done } = await reader.read();
       if (done) break;
+      waitForBytes(30_000);
       const lines = (pending + value).split('\n');
       pending = lines.pop();
       for (const line of lines) {
         for (const row of JSON.parse(line)) files.push(unpackOutline(row));
         if (showFirst && files.length) {
-          await showFirst(files);
+          await showFirst(sortHostedFiles(files, sort));
           showFirst = null;
         }
       }
@@ -960,7 +961,7 @@ async function fetchHostedOutline(params, signal, library, showFirst) {
     if (pending) throw new Error('Incomplete library outline');
   } catch (error) {
     await reader?.cancel().catch(() => {});
-    throw error;
+    throw stalled.signal.aborted ? stalled.signal.reason : error;
   } finally {
     clearTimeout(timer);
     reader?.releaseLock();
@@ -1041,6 +1042,7 @@ function loadHostedView(preserve, restore, reorder) {
       browseTask = null;
       if (local && selected && !hostedMirrorFile(selected.hash)) closeViewer({ reveal:false });
       showFiles(files, index, preserve || showingFirst);
+      startHostedMirror();
       if (selected) refreshHostedViewer(catalogFile(selected.hash) || hostedMirrorFile(selected.hash));
       if ((local || remote) && library && hostedLibrary() === library) void saveHostedOutline(query, rows, local).catch(() => {});
       if (refreshSaved) setTimeout(() => {
@@ -1059,7 +1061,7 @@ function loadHostedView(preserve, restore, reorder) {
       }
       openHostedApp();
       browseStatus.hidden = false;
-      status.textContent = 'Couldn’t load the library.';
+      status.textContent = error.code === 'BROWSE_STALLED' ? error.message : 'Couldn’t load the library.';
       button.hidden = false;
       console.warn(error);
       return false;
@@ -1848,7 +1850,6 @@ async function boot() {
   if ((await hostedSession())?.library) openHostedApp();
   hostedStarted = true;
   await startBrowse(false, false, true);
-  startHostedMirror();
 }
 
 if (!CLIENT) {

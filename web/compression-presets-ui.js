@@ -321,5 +321,4 @@ if (viewer && viewerOpen && (imageControls || videoControls)) {
     const type = activeType();
     refreshSaveLabel(type, type === 'image' ? imageBar : videoBar).catch(() => {});
   });
-  loadPresets().catch(() => {});
 }

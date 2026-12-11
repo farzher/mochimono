@@ -1,3 +1,4 @@
+const CLIENT = document.documentElement.classList.contains('client-library');
 const selectionBar = document.querySelector('#selectionBar');
 const selectionSpacer = selectionBar?.querySelector('.selection-spacer');
 const fileCount = document.querySelector('#fileCount');
@@ -206,8 +207,10 @@ if (selectionBar && fileCount) {
   selectionCompress.addEventListener('click', () => openBulk().catch(error => alert(error.message)));
   workButton.addEventListener('click', () => openWork().catch(error => alert(error.message)));
   window.addEventListener('mochimono:work-changed', () => refreshBadge().catch(() => {}));
-  document.addEventListener('visibilitychange', () => { if (!document.hidden) refreshBadge().catch(() => {}); });
-  refreshBadge().catch(() => {});
+  if (CLIENT) {
+    document.addEventListener('visibilitychange', () => { if (!document.hidden) refreshBadge().catch(() => {}); });
+    refreshBadge().catch(() => {});
+  }
 
   window.mochimonoCompressionWork = { open:openWork, refresh:refreshBadge };
 }
