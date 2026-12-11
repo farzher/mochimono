@@ -67,16 +67,18 @@ async function outline(sort) {
   const start = performance.now();
   const response = await request(`/api/browse?sort=${sort}`);
   const headersMs = elapsed(start);
-  let firstBatchMs, pending = '', rows = 0;
+  let firstBatchMs, pending = '', rows = 0, complete = false;
   for await (const chunk of response.body.pipeThrough(new TextDecoderStream())) {
     const lines = (pending + chunk).split('\n');
     pending = lines.pop();
     for (const line of lines) {
-      firstBatchMs ??= elapsed(start);
-      rows += JSON.parse(line).length;
+      const frame = JSON.parse(line);
+      if (frame.rows.length) firstBatchMs ??= elapsed(start);
+      rows += frame.rows.length;
+      if (frame.done) complete = true;
     }
   }
-  if (pending || !rows) throw new Error('Incomplete or empty catalog outline');
+  if (!complete || pending || !rows) throw new Error('Incomplete or empty catalog outline');
   return { headersMs, firstBatchMs, totalMs:elapsed(start), rows };
 }
 

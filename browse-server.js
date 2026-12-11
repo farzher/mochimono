@@ -3,7 +3,7 @@ import { pipeline } from 'node:stream/promises';
 import { constants as zlib, createGzip, gzip } from 'node:zlib';
 import { promisify } from 'node:util';
 import { setImmediate as yieldToRequests } from 'node:timers/promises';
-import { db, json, yieldToBrowse } from './lib/server-context.js';
+import { db, json } from './lib/server-context.js';
 import { catalogVisible, originalStored as stored } from './lib/db.js';
 import { THUMB_VERSION } from './thumbnail-server.js';
 import { protectionCatalogStates } from './protection-server.js';
@@ -17,8 +17,9 @@ import { sourceTimeline } from './web/local-date.js';
 import { buildSearchText, fileKind, isVisualMedia, queryTerms } from './web/search-query.js';
 import { packOutline } from './web/hosted-outline.js';
 
-const OUTLINE_SLICE = 64;
-const OUTLINE_BATCH = 384;
+const OUTLINE_SAMPLE = 64;
+const OUTLINE_SLICE = 192;
+const OUTLINE_BATCH = 768;
 const gzipBuffer = promisify(gzip);
 const acceptsGzip = req => /(?:^|,)\s*gzip\s*(?:,|$)/i.test(req.headers['accept-encoding'] || '');
 
@@ -190,6 +191,8 @@ async function browse(req, res, params) {
     args.push(source, ...(relative ? [`${relative}/`, `${relative}0`] : []));
   }
   if (params.get('sensitive') !== 'show') scope.push("NOT EXISTS(SELECT 1 FROM tag_members tm JOIN tags t ON t.id=tm.tag_id WHERE tm.object_hash=o.hash AND t.name='sensitive')");
+  // Known non-media MIME families cannot match. Application files still need their filename checked.
+  if (type === 'media') scope.push("(o.mime GLOB 'image*' OR o.mime GLOB 'video*' OR o.mime GLOB 'application*' OR o.mime IS NULL OR o.mime GLOB '/*' OR o.mime='')");
   if (where === 'server') scope.push(stored);
   if (where === 'backup' || where === 'unbacked') scope.push(`${where === 'unbacked' ? 'NOT ' : ''}EXISTS(SELECT 1 FROM replicas WHERE object_hash=o.hash)`);
   // Seek by immutable hash in short slices. In particular, don't repeatedly
@@ -197,7 +200,16 @@ async function browse(req, res, params) {
   const candidates = db.prepare('SELECT hash FROM objects WHERE hash>? ORDER BY hash LIMIT ?');
   const sort = params.get('sort');
   const orderKey = sort === 'size-desc' ? 'size' : sort === 'date-added' ? 'created_at' : null;
-  const recentSample = sort === 'date-desc' && db.prepare(`SELECT hash FROM objects INDEXED BY objects_browse_recent
+  let startCursor;
+  if (params.has('cursor')) {
+    try { startCursor = JSON.parse(params.get('cursor')); }
+    catch { throw invalid('Invalid browse cursor'); }
+    if (!validHash(startCursor?.hash) || (orderKey === 'size' && !Number.isSafeInteger(startCursor.key)) ||
+        (orderKey === 'created_at' && (typeof startCursor.key !== 'string' || startCursor.key.length > 64))) {
+      throw invalid('Invalid browse cursor');
+    }
+  }
+  const recentSample = !startCursor && sort === 'date-desc' && db.prepare(`SELECT hash FROM objects INDEXED BY objects_browse_recent
     WHERE ${visible} ORDER BY created_at DESC, hash LIMIT ?`);
   const orderIndex = orderKey === 'size' ? 'objects_browse_size' : 'objects_browse_recent';
   const ordered = `SELECT hash, ${orderKey} AS key FROM objects INDEXED BY ${orderIndex} WHERE ${visible}`;
@@ -228,10 +240,9 @@ async function browse(req, res, params) {
     (SELECT group_concat(DISTINCT (SELECT MIN(id) FROM imports WHERE source_name=i.source_name))
       FROM sources s JOIN imports i ON i.id=s.import_id WHERE s.object_hash=o.hash) AS importIds
     FROM objects o ${metadataJoin} WHERE o.hash=?`) : null;
-  function outlineRows(rows, emitted) {
+  function outlineRows(rows) {
     const matches = [];
     for (const { source, ...row } of rows) {
-      if (emitted?.has(row.hash)) continue;
       const [name, originalPath, rootPath, mtime] = JSON.parse(source);
       const file = { ...row, filename:name || row.hash, originalPath:originalPath || '' };
       if (/(?:^|[\\/])\$recycle\.bin(?:[\\/]|$)/i.test(`${rootPath || ''}/${file.originalPath}`) || !matchesType(file, type)) continue;
@@ -253,41 +264,41 @@ async function browse(req, res, params) {
   }
 
   async function* batches() {
-    let after = '', cursor, firstPaint = true, batch = [], slices = 0;
-    const emitted = new Set();
+    let cursor = startCursor, firstPaint = !cursor, batch = [], sentAt = Date.now();
     // Capture dates require source metadata. Show a bounded recent sample while
     // the hash scan assembles the complete, correctly sorted view.
     if (recentSample && !res.destroyed) {
-      const hashes = recentSample.all(OUTLINE_SLICE).map(row => row.hash);
+      const hashes = recentSample.all(OUTLINE_SAMPLE).map(row => row.hash);
       const rows = outlineRows(outline.all(JSON.stringify(hashes), ...args));
       if (rows.length) {
-        for (const row of rows) emitted.add(row[0]);
-        yield JSON.stringify(rows) + '\n';
+        yield JSON.stringify({rows}) + '\n';
         firstPaint = false;
+        sentAt = Date.now();
       }
-      await yieldToBrowse(res);
+      await yieldToRequests();
     }
     while (!res.destroyed) {
-      const limit = OUTLINE_SLICE;
-      const keys = orderKey ? (cursor ? tied.all(cursor.key, cursor.hash, limit) : first.all(limit)) : candidates.all(after, limit);
-      if (cursor && keys.length < limit) keys.push(...older.all(cursor.key, limit - keys.length));
+      const after = cursor?.hash || '';
+      const limit = !cursor && firstPaint ? OUTLINE_SAMPLE : OUTLINE_SLICE;
+      const keys = orderKey ? (cursor ? tied.all(cursor.key, after, limit) : first.all(limit)) : candidates.all(after, limit);
+      if (orderKey && cursor && keys.length < limit) keys.push(...older.all(cursor.key, limit - keys.length));
       if (!keys.length) break;
-      const last = keys.at(-1);
-      if (orderKey) cursor = last;
-      const rows = orderKey ? outline.all(JSON.stringify(keys.map(row => row.hash)), ...args) : hashOutline.all(after, last.hash, ...args);
-      after = last.hash;
-      batch.push(...outlineRows(rows, emitted));
-      slices++;
-      if (batch.length && (firstPaint || batch.length >= OUTLINE_BATCH || slices >= 6)) {
-        yield JSON.stringify(batch) + '\n';
-        firstPaint = false;
-        batch = [];
-        slices = 0;
-      }
+      cursor = keys.at(-1);
+      const rows = orderKey ? outline.all(JSON.stringify(keys.map(row => row.hash)), ...args) : hashOutline.all(after, cursor.hash, ...args);
+      batch.push(...outlineRows(rows));
       if (keys.length < limit) break;
-      await yieldToBrowse(res);
+      // Report scan progress even when a selective filter matches nothing.
+      if ((firstPaint && batch.length) || batch.length >= OUTLINE_BATCH || Date.now() - sentAt >= 1000) {
+        yield JSON.stringify({rows:batch, cursor}) + '\n';
+        if (batch.length) firstPaint = false;
+        batch = [];
+        sentAt = Date.now();
+      }
+      // This is a foreground request too. Yield between slices, without waiting
+      // for thumbnail transfers or long-running original downloads to finish.
+      await yieldToRequests();
     }
-    if (batch.length && !res.destroyed) yield JSON.stringify(batch) + '\n';
+    if (!res.destroyed) yield JSON.stringify({rows:batch, done:true}) + '\n';
   }
   const compressed = acceptsGzip(req);
   res.writeHead(200, {

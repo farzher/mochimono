@@ -942,42 +942,49 @@ function openHostedApp() {
   finishBoot();
 }
 
-async function fetchHostedOutline(params, signal, library, showProgress) {
-  const url = `/api/browse?${params}`;
+async function fetchHostedOutline(params, signal, stream, showProgress) {
+  const {library, files} = stream;
+  const search = new URLSearchParams(params);
+  if (stream.cursor) search.set('cursor', JSON.stringify(stream.cursor));
+  const url = `/api/browse?${search}`;
   const stalled = new AbortController();
   const options = { signal:AbortSignal.any([signal, stalled.signal]) };
   const sort = params.get('sort');
   if (!['date-desc','date-added','size-desc'].includes(sort)) showProgress = null;
-  const files = [];
-  let pending = '', reader, timer, shown = 0, nextPaint = 0;
+  let pending = '', reader, timer, complete = false, shown = files.size, nextPaint = 0;
   const waitForBytes = timeout => {
-    clearTimeout(timer);
-    timer = setTimeout(() => stalled.abort(Object.assign(new Error('Server isn’t responding.'), { code:'BROWSE_STALLED' })), timeout);
+    timer = setTimeout(() => stalled.abort(Object.assign(new Error('Library request timed out.'), { code:'BROWSE_STALLED' })), timeout);
   };
   try {
-    // Bound the first response and later idle gaps, not the total stream time.
     waitForBytes(20_000);
     const response = await (library ? hostedFetch(url, library, options) : fetch(url, options));
+    clearTimeout(timer);
     if ([401, 403].includes(response.status)) void hostedSession(true);
     if (!response.ok) throw Object.assign(new Error(`Library outline unavailable (${response.status})`), { unauthorized:response.status === 401 });
     reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
     for (;;) {
-      const { value, done } = await reader.read();
-      if (done) break;
       waitForBytes(30_000);
+      const { value, done } = await reader.read();
+      clearTimeout(timer);
+      if (done) break;
       const lines = (pending + value).split('\n');
       pending = lines.pop();
-      for (const line of lines) for (const row of JSON.parse(line)) files.push(unpackOutline(row));
-      // Paint the first batch immediately, then expand in increasingly large steps.
-      const grow = files.length - shown >= Math.max(128, shown * .3);
-      if (showProgress && files.length && (!shown || (grow && performance.now() >= nextPaint && $('#viewer').hidden &&
+      for (const line of lines) {
+        const frame = JSON.parse(line);
+        for (const row of frame.rows) files.set(row[0], unpackOutline(row));
+        if (frame.cursor) stream.cursor = frame.cursor;
+        if (frame.done) complete = true;
+      }
+      // Keep work between network reads bounded; the final paint uses the full outline.
+      const grow = files.size - shown >= Math.max(192, shown * .3);
+      if (showProgress && !complete && files.size && (!shown || (grow && performance.now() >= nextPaint && $('#viewer').hidden &&
           !window.mochimonoGridInteraction?.rapid?.()))) {
-        await showProgress(sortHostedFiles(files, sort));
-        shown = files.length;
+        await showProgress(sortHostedFiles([...files.values()], sort));
+        shown = files.size;
         nextPaint = performance.now() + 1000;
       }
     }
-    if (pending) throw new Error('Incomplete library outline');
+    if (!complete || pending) throw new Error('Incomplete library outline');
   } catch (error) {
     await reader?.cancel().catch(() => {});
     throw stalled.signal.aborted ? stalled.signal.reason : error;
@@ -985,10 +992,10 @@ async function fetchHostedOutline(params, signal, library, showProgress) {
     clearTimeout(timer);
     reader?.releaseLock();
   }
-  return sortHostedFiles(files, sort);
+  return sortHostedFiles([...files.values()], sort);
 }
 
-function loadHostedView(preserve, restore, reorder) {
+function loadHostedView(preserve, restore, reorder, resume) {
   const controller = browseController;
   const query = browseParams;
   const params = new URLSearchParams(query);
@@ -997,6 +1004,7 @@ function loadHostedView(preserve, restore, reorder) {
   browseStatus.hidden = preserve;
   status.textContent = 'Loading library…';
   button.hidden = true;
+  button.onclick = null;
   function showFiles(files, index, keepPosition) {
     catalog = filtered = browseFiles = files;
     catalogIndex = filteredIndex = index;
@@ -1007,7 +1015,7 @@ function loadHostedView(preserve, restore, reorder) {
     renderFiles(keepPosition);
     dispatchEvent(new CustomEvent('mochimono:browse-results'));
   }
-  let showingFirst = false;
+  let stream, showingFirst = Boolean(resume?.progressive && preserve && catalog.length);
   browseTask = (async () => {
     try {
       let saved = null, refreshSaved = false;
@@ -1027,8 +1035,9 @@ function loadHostedView(preserve, restore, reorder) {
       const local = !reorder && !saved && canBrowseLocally(params);
       const remote = !local && !saved && !reorder;
       const library = hostedLibrary();
+      if (remote) stream = resume && resume.library === library ? resume : {library, files:new Map(), progressive:!preserve};
       const rows = reorder ? await Promise.resolve(sortHostedFiles(reorder.files, params.get('sort'))) : saved ||
-        (local ? await localHostedFiles(params, controller.signal) : await fetchHostedOutline(params, controller.signal, library, preserve ? null : async partial => {
+        (local ? await localHostedFiles(params, controller.signal) : await fetchHostedOutline(params, controller.signal, stream, !stream.progressive ? null : async partial => {
           controller.signal.throwIfAborted();
           const files = [], index = new Map();
           if (!showingFirst) fileDates.clear();
@@ -1083,7 +1092,12 @@ function loadHostedView(preserve, restore, reorder) {
       }
       openHostedApp();
       browseStatus.hidden = false;
-      status.textContent = error.code === 'BROWSE_STALLED' ? error.message : 'Couldn’t load the library.';
+      status.textContent = showingFirst ? 'Couldn’t load the rest of the library.'
+        : error.code === 'BROWSE_STALLED' ? error.message : 'Couldn’t load the library.';
+      button.onclick = () => {
+        if (hostedQuery() === query) void startBrowse(true, preserve || showingFirst, false, stream);
+        else void startBrowse();
+      };
       button.hidden = false;
       console.warn(error);
       return false;
@@ -1097,7 +1111,7 @@ function loadHostedView(preserve, restore, reorder) {
   return browseTask;
 }
 
-function startBrowse(force = false, preserve = false, restore = false) {
+function startBrowse(force = false, preserve = false, restore = false, resume) {
   const params = hostedQuery();
   if (!force && browseParams === params && !browseController?.signal.aborted) return browseTask;
   let reorder;
@@ -1122,7 +1136,7 @@ function startBrowse(force = false, preserve = false, restore = false) {
     updateViewerNav();
     if ($('#viewer').hidden) window.scrollTo({ top:0, behavior:'instant' });
   }
-  const task = loadHostedView(preserve, restore, reorder);
+  const task = loadHostedView(preserve, restore, reorder, resume);
   if (!preserve) renderFiles();
   return task;
 }
@@ -2042,7 +2056,6 @@ if (!CLIENT) {
       void startBrowse(true, params === browseParams && Boolean(local));
     }
   });
-  browseStatus.querySelector('button').onclick = () => { void startBrowse(true); };
   const protection = $('#drives').closest('details');
   protection.addEventListener('toggle', () => {
     if (!protection.open) return;
