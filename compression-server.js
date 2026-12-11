@@ -1,11 +1,10 @@
 import { createReadStream } from 'node:fs';
-import { mkdir, rm, stat } from 'node:fs/promises';
+import { stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import { DATA_DIR, db, json, now, readJson } from './lib/server-context.js';
 import { objectPath, readObject, removeObject, validHash, writeVerifiedObject } from './lib/store.js';
 
 const RENDITION_ROOT = join(DATA_DIR, 'renditions');
-await mkdir(RENDITION_ROOT, { recursive:true });
 
 db.exec(`
   CREATE TABLE IF NOT EXISTS compression_presets (

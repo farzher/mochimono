@@ -48,9 +48,10 @@ export function renderFolderCards(entries = [], text = '', retry) {
   retryButton.onclick = retry || null;
   const html = entries.map(({ key, name, hashes, preview, title = name }) => {
     const image = preview ? `<img src="${escapeHtml(previewUrl(preview))}" data-preview="${escapeHtml(preview)}" alt="" loading="lazy" decoding="async" fetchpriority="low">` : '';
-    const count = hashes.size;
-    const number = count.toLocaleString();
-    return `<button type="button" class="browse-folder-card" data-folder-card="${escapeHtml(key)}" title="${escapeHtml(title)}" aria-label="${escapeHtml(name)}, ${number} ${count === 1 ? 'file' : 'files'}"><span class="browse-folder-preview" aria-hidden="true">${image}</span><span class="browse-folder-copy"><strong>${escapeHtml(name)}</strong><small>${number}</small></span></button>`;
+    const count = hashes?.size;
+    const number = count?.toLocaleString();
+    const label = count == null ? name : `${name}, ${number} ${count === 1 ? 'file' : 'files'}`;
+    return `<button type="button" class="browse-folder-card" data-folder-card="${escapeHtml(key)}" title="${escapeHtml(title)}" aria-label="${escapeHtml(label)}"><span class="browse-folder-preview" aria-hidden="true">${image}</span><span class="browse-folder-copy"><strong>${escapeHtml(name)}</strong>${count == null ? '' : `<small>${number}</small>`}</span></button>`;
   }).join('');
   if (html !== cardsHtml) {
     const focused = cards.contains(document.activeElement) ? document.activeElement.dataset.folderCard : null;

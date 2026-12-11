@@ -100,15 +100,18 @@ body .files-pane, body.client-library-active .files-pane, body.client-library-ac
 /* Library: search and view controls are available, never competing with media. */
 body .shell { width: var(--chrome-width); padding: 24px 0 64px; }
 body .topbar { min-height: 48px; margin-bottom: 24px; padding-bottom: 0; border: 0; }
-body .storage-head { color: var(--text); }
-body .storage-head span { font-size: 12px; font-weight: 500; }
-body .storage-head i { height: 2px; background: var(--surface3); }
-body .storage-head b { background: var(--accent); }
-.storage-breakdown { position: relative; font-size: 12px; }
-.storage-breakdown summary { cursor: pointer; white-space: nowrap; }
-.storage-breakdown dl { position: absolute; z-index: 30; right: 0; display: grid; grid-template-columns: 1fr auto; gap: 8px 16px; min-width: max-content; margin: 8px 0 0; padding: 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); text-align: left; }
-.storage-breakdown dt { color: var(--muted); }
-.storage-breakdown dd { margin: 0; text-align: right; font-variant-numeric: tabular-nums; }
+.account-summary { min-width: 0; display: grid; gap: 3px; text-align: right; }
+.storage-head { color: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; }
+.storage-meter { display: block; height: 3px; margin-top: 4px; overflow: hidden; border-radius: 999px; background: var(--surface3); }
+.storage-meter > span { display: block; height: 100%; border-radius: inherit; background: var(--accent); }
+.storage-breakdown { position: relative; }
+.storage-breakdown summary { display: flex; align-items: center; justify-content: flex-end; gap: 6px; list-style: none; cursor: pointer; }
+.storage-breakdown summary::-webkit-details-marker { display: none; }
+.storage-breakdown summary::after { content: ''; flex: none; width: 5px; height: 5px; border: solid currentColor; border-width: 0 1px 1px 0; transform: translateY(-1px) rotate(45deg); }
+.storage-breakdown[open] summary::after { transform: translateY(1px) rotate(225deg); }
+.storage-breakdown summary:hover { color: var(--text); }
+.storage-breakdown dl { position: absolute; z-index: 40; inset-inline-end: 0; display: grid; grid-template-columns: 1fr auto; gap: 8px 16px; width: max-content; margin: 8px 0 0; padding: 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); box-shadow: var(--shadow); text-align: left; font-size: 12px; }
+.storage-breakdown dd { margin: 0; color: var(--text); text-align: right; }
 body :is(.commandbar, .library-meta, .browse-folders, #files.list) { width: 100%; margin-inline: auto; }
 body .commandbar {
   position: sticky; top: 6px; gap: 4px;

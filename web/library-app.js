@@ -6,6 +6,7 @@ import { previewUrl } from './preview-url.js';
 import { hostedFetch, hostedLibrary, hostedPreview, hostedSession } from './hosted-cache.js';
 import { canBrowseLocally, hostedMirrorFile, hostedMirrorSources, localHostedFiles, nudgeHostedMirror, readHostedOutline, restoreHostedMirror, saveHostedOutline, startHostedMirror } from './hosted-mirror.js';
 import { hostedFileDate, sortHostedFiles, unpackOutline } from './hosted-outline.js';
+import { openHostedTimeline } from './hosted-timeline.js';
 
 const $ = selector => document.querySelector(selector);
 const $$ = selector => [...document.querySelectorAll(selector)];
@@ -885,37 +886,35 @@ function scrubFromPointer(event, final = false) {
 
 let statsLoading = false, statsTimer;
 async function loadStats(retries = 3) {
-  if (CLIENT || statsLoading) return;
+  if (CLIENT || app.hidden || statsLoading) return;
   clearTimeout(statsTimer);
   statsLoading = true;
   const header = $('#stats');
   header.hidden = false;
-  if (!header.textContent) header.innerHTML = '<span>Loading storage…</span>';
+  if (!header.textContent) header.textContent = 'Checking storage…';
   try {
     const stats = await request('/api/stats', { signal:AbortSignal.timeout(35_000) });
     const exact = stats.storedMediaBytes != null;
     const used = stats.storedMediaBytes ?? stats.bytes;
-    const percent = exact && stats.quotaBytes ? Math.min(100, used / stats.quotaBytes * 100) : null;
-    const count = stats.objects;
-    const limit = stats.quotaBytes ? `${formatBytes(stats.quotaBytes)} limit` : '';
-    const usage = `${used == null ? (stats.catalogPending ? 'Checking usage…' : 'Usage unavailable')
-      : `${formatBytes(used)} ${exact ? 'used' : 'cataloged originals'}${stats.usageStale ? ' · last known' : ''}`}${limit ? ` · ${limit}` : ''}`;
-    const free = stats.freeBytes == null ? (stats.diskPending ? 'Checking disk space…' : 'Available space unknown')
-      : `${formatBytes(stats.freeBytes)} ${stats.quotaBytes ? 'available' : 'free on server disk'}`;
-    header.title = `${free}${limit ? ` · ${limit}` : ''}${used != null && !exact ? ' · Catalog estimate' : ''}`;
-    const breakdown = stats.originalBytes != null ? `<details class="storage-breakdown"><summary>${usage}</summary><dl>
-      <dt>Stored originals</dt><dd>${formatBytes(stats.originalBytes)}</dd>
-      <dt>Previews</dt><dd>${formatBytes(stats.previewBytes)}</dd>
-      <dt>Optimized copies</dt><dd>${formatBytes(stats.renditionBytes)}</dd>
-      <dt>Available</dt><dd>${stats.freeBytes == null ? 'Unavailable' : formatBytes(stats.freeBytes)}</dd>
-    </dl></details>` : `<span>${usage}</span>`;
-    header.innerHTML = `${count == null ? '' : `<span>${count.toLocaleString()} ${count === 1 ? 'file' : 'files'}</span>`}${breakdown}${percent == null ? '' : `<i aria-hidden="true"><b style="width:${percent}%"></b></i>`}${stats.damagedOriginals ? '<span>Originals need repair</span>' : ''}`;
-    if (stats.usagePending && retries > 0) statsTimer = setTimeout(() => {
-      if (!document.hidden && $('#drives').closest('details').open) void loadStats(retries - 1);
-    }, 5000);
+    const limit = stats.quotaBytes ? formatBytes(stats.quotaBytes) : '';
+    const percent = exact && limit ? Math.min(100, used / stats.quotaBytes * 100) : null;
+    const usage = used == null ? (stats.catalogPending ? 'Checking storage…' : 'Usage unavailable')
+      : exact && limit ? `${formatBytes(used)} of ${limit} used`
+      : `${formatBytes(used)} ${exact ? 'used' : 'cataloged originals'}${stats.usageStale ? ' · last known' : ''}`;
+    const meter = percent == null ? '' : `<span class="storage-meter" aria-hidden="true"><span style="width:${percent}%"></span></span>`;
+    const open = header.querySelector('details')?.open;
+    header.innerHTML = exact ? `<details class="storage-breakdown"${open ? ' open' : ''}>
+      <summary><span>${usage}</span></summary>${meter}
+      <dl>
+        <dt>Stored originals</dt><dd>${formatBytes(stats.originalBytes)}</dd>
+        <dt>Previews</dt><dd>${formatBytes(stats.previewBytes)}</dd>
+        <dt>Optimized copies</dt><dd>${formatBytes(stats.renditionBytes)}</dd>
+        <dt>${limit ? 'Available' : 'Free on server'}</dt><dd>${stats.freeBytes == null ? (stats.diskPending ? 'Checking…' : 'Unavailable') : formatBytes(stats.freeBytes)}</dd>
+        ${stats.damagedOriginals ? `<dt>Originals need repair</dt><dd>${stats.damagedOriginals.toLocaleString()}</dd>` : ''}
+      </dl></details>` : `<span>${usage}${limit ? ` · ${limit} limit` : ''}</span>`;
+    if (stats.usagePending && retries > 0) statsTimer = setTimeout(() => void loadStats(retries - 1), 5000);
   } catch (error) {
-    header.removeAttribute('title');
-    header.innerHTML = '<span>Usage unavailable</span>';
+    header.textContent = 'Usage unavailable';
     console.warn('Could not load server usage.', error);
   } finally { statsLoading = false; }
 }
@@ -936,10 +935,16 @@ function hostedQuery() {
 }
 
 function openHostedApp() {
+  const opening = app.hidden;
   login.hidden = true;
   app.hidden = false;
   logout.hidden = false;
   finishBoot();
+  if (opening) setTimeout(() => {
+    if (app.hidden) return;
+    void loadStats();
+    dispatchEvent(new Event('mochimono:hosted-open'));
+  }, 0);
 }
 
 async function fetchHostedOutline(params, signal, stream, showProgress) {
@@ -1015,7 +1020,7 @@ function loadHostedView(preserve, restore, reorder, resume) {
     renderFiles(keepPosition);
     dispatchEvent(new CustomEvent('mochimono:browse-results'));
   }
-  let stream, showingFirst = Boolean(resume?.progressive && preserve && catalog.length);
+  let stream, openingTimeline, showingFirst = Boolean(resume?.progressive && preserve && catalog.length);
   browseTask = (async () => {
     try {
       let saved = null, refreshSaved = false;
@@ -1035,9 +1040,26 @@ function loadHostedView(preserve, restore, reorder, resume) {
       const local = !reorder && !saved && canBrowseLocally(params);
       const remote = !local && !saved && !reorder;
       const library = hostedLibrary();
-      if (remote) stream = resume && resume.library === library ? resume : {library, files:new Map(), progressive:!preserve};
+      if (remote) {
+        stream = resume && resume.library === library ? resume : {library, files:new Map(), progressive:!preserve};
+        if (!resume && !preserve) {
+          openingTimeline = await openHostedTimeline(library, params, controller.signal, rows => {
+            if (!$('#viewer').hidden) return;
+            fileDates.clear();
+            const files = rows.map(normalizeFile);
+            const index = new Map(files.map((file, i) => [file.hash, i]));
+            renderOffset = renderEnd = 0;
+            window.scrollTo({ top:0, behavior:'instant' });
+            browseStatus.hidden = true;
+            showFiles(files, index, false);
+            showingFirst = true;
+          });
+          if (openingTimeline) await openingTimeline.first;
+          controller.signal.throwIfAborted();
+        }
+      }
       const rows = reorder ? await Promise.resolve(sortHostedFiles(reorder.files, params.get('sort'))) : saved ||
-        (local ? await localHostedFiles(params, controller.signal) : await fetchHostedOutline(params, controller.signal, stream, !stream.progressive ? null : async partial => {
+        (local ? await localHostedFiles(params, controller.signal) : await fetchHostedOutline(params, controller.signal, stream, openingTimeline || !stream.progressive ? null : async partial => {
           controller.signal.throwIfAborted();
           const files = [], index = new Map();
           if (!showingFirst) fileDates.clear();
@@ -1066,11 +1088,23 @@ function loadHostedView(preserve, restore, reorder, resume) {
         index.set(row.hash, files.length);
         files.push(reorder ? row : previous || normalizeFile(row));
       }
+      if (openingTimeline) {
+        await openingTimeline.settle();
+        controller.signal.throwIfAborted();
+      }
       renderedBrowseParams = query;
       browseSaved = Boolean(saved || reorder?.saved);
       browseLocal = local;
       browseStatus.hidden = true;
       browseTask = null;
+      if (openingTimeline && view === 'list' && showingFirst) {
+        const anchor = currentAnchor()?.hash || filtered[renderOffset]?.hash;
+        if (index.has(anchor)) {
+          renderOffset = index.get(anchor);
+          renderEnd = renderOffset + PAGE;
+        }
+      }
+      openingTimeline?.close();
       if (local && selected && !hostedMirrorFile(selected.hash)) closeViewer({ reveal:false });
       showFiles(files, index, preserve || showingFirst);
       startHostedMirror();
@@ -1102,6 +1136,7 @@ function loadHostedView(preserve, restore, reorder, resume) {
       console.warn(error);
       return false;
     } finally {
+      openingTimeline?.close();
       if (!controller.signal.aborted) {
         browseTask = null;
         updateViewerNav();
@@ -1759,16 +1794,6 @@ async function removeSelected(ignore) {
   window.mochimonoCatalogCache?.save?.(catalog, { version: catalogVersion, imports }).catch(() => {});
 }
 
-async function loadDrives() {
-  if (CLIENT) return;
-  const data = await request('/api/drives');
-  $('#drives').innerHTML = data.drives.map(drive => {
-    const ratio = drive.desiredBytes ? Math.min(100, drive.protectedBytes / drive.desiredBytes * 100) : 100;
-    const missing = Math.max(0, drive.desiredBytes - drive.protectedBytes);
-    return `<article class="drive"><div class="drive-head"><strong>${escapeHtml(drive.name)}</strong><span>${ratio.toFixed(0)}%</span></div><div class="meter"><i style="width:${ratio}%"></i></div><p>${formatBytes(drive.protectedBytes)} / ${formatBytes(drive.desiredBytes)}${missing ? ` · ${formatBytes(missing)} missing` : ''}</p></article>`;
-  }).join('') || '<div class="empty">No backups.</div>';
-}
-
 function paintCatalogUpdates() {
   catalogPaintTimer = 0;
   if (catalogUpdateDepth || !catalogNeedsPaint) return;
@@ -2055,12 +2080,6 @@ if (!CLIENT) {
     if (browseLocal || browseSaved || (!browseTask && canBrowseLocally(new URLSearchParams(params)))) {
       void startBrowse(true, params === browseParams && Boolean(local));
     }
-  });
-  const protection = $('#drives').closest('details');
-  protection.addEventListener('toggle', () => {
-    if (!protection.open) return;
-    void loadStats();
-    if (!$('#drives').textContent) loadDrives().catch(() => {});
   });
   const filters = $('.library-filter-menu');
   filters.addEventListener('toggle', () => { if (filters.open) readHostedSources().catch(console.warn); });

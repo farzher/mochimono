@@ -39,7 +39,7 @@ async function serveLibrary(res, pathname) {
       .replace('src="/hosted-ui.js"', 'src="/browser-ui.js"')
       .replace(/(href|src)="\/(?!api\/)/g, '$1="/files/')
       .replace('</head>', `<script>document.documentElement.classList.add('client-library')</script><script type="module" src="/files/catalog-cache.js"></script><link rel="stylesheet" href="/files/agent-library.css"><style>
-        html.client-library .topbar,html.client-library .protection,html.client-library #login{display:none!important}
+        html.client-library .topbar,html.client-library #login{display:none!important}
         html.client-library body{min-height:100vh}
       </style></head>`)
       .replace('</body>', '<script type="module" src="/files/client-drop.js"></script></body>');

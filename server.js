@@ -17,7 +17,7 @@ import { handleMetadata } from './metadata-server.js';
 import { sourceTimeline } from './web/local-date.js';
 import { handleIntegrity } from './integrity-server.js';
 import { handleCompressionServer } from './compression-server.js';
-import { handleBrowse } from './browse-server.js';
+import { handleBrowse, warmHostedTimeline } from './browse-server.js';
 import { handleRepresentationPolicyServer } from './representation-policy-server.js';
 import { handleSourceScopeServer } from './source-scope-server.js';
 import { startServerThumbnailWorker } from './lib/server-thumbnail-worker.js';
@@ -25,11 +25,11 @@ import { warmStorageIdentity } from './lib/storage-identity.js';
 
 const socketPath = process.env.MOCHIMONO_LIBRARY_SOCKET;
 const handleFriendSignaling = socketPath ? null : (await import('./friend-signaling-server.js')).handleFriendSignaling;
-const ensureQuota = () => initializeQuota(DATA_DIR);
 const PORT = Number(process.env.PORT || 8642);
 const HOST = process.env.HOST || '127.0.0.1';
 const featureRoutes = [handleThumbnails, handleCollections, handleBackupPolicy, handleSourceScopeServer, handleCompressionServer, handleRepresentationPolicyServer, handleBrowse, handleMetadata, handleIntegrity];
-let exportingCatalog = false;
+let exportingCatalog;
+const catalogChanges = db.prepare('SELECT total_changes() AS version');
 let activeUploads = 0;
 let lastUploadAt = 0;
 let lastBackupRequestAt = 0;
@@ -420,20 +420,31 @@ async function handleCoreApi(req, res, url) {
 
   if (req.method === 'GET' && url.pathname === '/api/catalog/export') {
     const tempDir = join(DATA_DIR, 'exports');
-    if (exportingCatalog) return json(res, 429, { error:'A catalog export is already running' });
-    exportingCatalog = true;
+    const version = catalogChanges.get().version;
     const temp = join(tempDir, 'catalog.sqlite');
+    if (exportingCatalog && (exportingCatalog.closing || exportingCatalog.version !== version)) {
+      return json(res, 429, { error:'A catalog export is already running' }, { 'retry-after':'5' });
+    }
+    const snapshot = exportingCatalog ||= {
+      version, readers:0, ready:(async () => {
+        await mkdir(tempDir, { recursive:true });
+        await rm(temp, { force:true });
+        await backupCatalog(db, temp);
+        return stat(temp);
+      })()
+    };
+    snapshot.readers++;
     try {
-      await mkdir(tempDir, { recursive:true });
-      await rm(temp, { force:true });
-      await backupCatalog(db, temp);
+      const info = await snapshot.ready;
       if (res.destroyed) return;
-      const info = await stat(temp);
       res.writeHead(200, { 'content-type':'application/vnd.sqlite3', 'content-length':info.size, 'content-disposition':'attachment; filename="catalog.sqlite"' });
       await pipeline(createReadStream(temp), res);
     } finally {
-      await rm(temp, { force:true }).catch(error => console.error(error));
-      exportingCatalog = false;
+      if (--snapshot.readers === 0) {
+        snapshot.closing = true;
+        await rm(temp, { force:true }).catch(error => console.error(error));
+        exportingCatalog = undefined;
+      }
     }
     return;
   }
@@ -455,7 +466,7 @@ const server = http.createServer({ requestTimeout:30 * 60_000 }, async (req, res
         prioritizeBrowseRead(res);
       }
       // Wait before acquiring a media upload lock; existing previews remain readable.
-      if (req.method === 'PUT' && /^\/api\/(?:objects|thumbs|integrity\/repair|renditions\/[a-f0-9]{64}\/upload)\/[a-f0-9]{64}$/.test(url.pathname)) await ensureQuota();
+      if (req.method === 'PUT' && /^\/api\/(?:objects|thumbs|integrity\/repair|renditions\/[a-f0-9]{64}\/upload)\/[a-f0-9]{64}$/.test(url.pathname)) await initializeQuota();
       if (res.destroyed) return;
       if (req.method === 'POST' && ['/api/objects/check', '/api/sources', '/api/sources/publish'].includes(url.pathname)) lastBackupRequestAt = Date.now();
       if (req.method === 'GET' && url.pathname === '/api/browse/mirror' &&
@@ -489,7 +500,8 @@ function listening() {
   if (socketPath) process.send('ready');
   else console.log(`Mochimono listening on http://${HOST}:${PORT}`);
   void warmStorageIdentity();
-  startServerThumbnailWorker(() => activeUploads > 0 || Date.now() - Math.max(lastUploadAt, lastBackupRequestAt) < 2000, ensureQuota);
+  setImmediate(warmHostedTimeline);
+  startServerThumbnailWorker(() => activeUploads > 0 || Date.now() - Math.max(lastUploadAt, lastBackupRequestAt) < 2000, initializeQuota);
 }
 if (socketPath) {
   process.on('disconnect', () => {

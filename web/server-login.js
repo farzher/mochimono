@@ -11,7 +11,11 @@ if (!document.documentElement.classList.contains('client-library')) {
   addEventListener('pageshow', event => { if (event.persisted) location.reload(); });
 
   void hostedSession().then(account => {
-    if (account?.username) document.querySelector('#account-name').textContent = `Logged in as ${account.username}`;
+    if (account?.username) {
+      const name = document.querySelector('#account-name');
+      name.textContent = account.username;
+      name.title = `Logged in as ${account.username}`;
+    }
   });
 
   form.addEventListener('submit', async event => {

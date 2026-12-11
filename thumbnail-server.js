@@ -1,11 +1,12 @@
 import { createWriteStream } from 'node:fs';
 import { randomUUID } from 'node:crypto';
-import { mkdir, open, rename, rm } from 'node:fs/promises';
+import { open, rm } from 'node:fs/promises';
+import { installFile } from './lib/durable-file.js';
 import { dirname, join } from 'node:path';
 import { Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { DATA_DIR, db, json, now, readJson } from './lib/server-context.js';
-import { validHash } from './lib/store.js';
+import { ensureStorageDirectory, validHash } from './lib/store.js';
 import { catalogVisible, originalStored } from './lib/db.js';
 import { removeMedia, reserveMedia } from './lib/server-quota.js';
 
@@ -35,9 +36,9 @@ function durationHeader(req) {
 }
 
 async function writeThumbnail(input, destination) {
-  await mkdir(dirname(destination), { recursive:true });
-  const temp = `${destination}.tmp-${randomUUID()}`;
-  const reservation = reserveMedia(input);
+  const temp = join(DATA_DIR, 'tmp', `thumb-${randomUUID()}`);
+  await Promise.all([ensureStorageDirectory(dirname(destination)), ensureStorageDirectory(dirname(temp))]);
+  const reservation = reserveMedia(input, destination);
   let size = 0;
   const limiter = new Transform({
     transform(chunk, encoding, callback) {
@@ -50,8 +51,7 @@ async function writeThumbnail(input, destination) {
   try {
     const source = input.headers ? input.iterator({ destroyOnReturn:false }) : input;
     await pipeline(source, limiter, createWriteStream(temp, { flags:'wx' }));
-    await rename(temp, destination);
-    reservation.install(destination);
+    await reservation.install(() => installFile(temp, destination));
     return size;
   } catch (error) {
     await rm(temp, { force:true }).catch(() => {});

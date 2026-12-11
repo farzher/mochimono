@@ -96,8 +96,11 @@ if (viewer && stage) {
   }, true);
 }
 
-import('./compression-work-ui.js').catch(error => console.error('Could not load compression work UI', error));
-import('./compression-locations-ui.js').catch(error => console.error('Could not load compression storage UI', error));
+if (document.documentElement.classList.contains('client-library')) {
+  import('./compression-work-ui.js')
+    .then(() => import('./compression-locations-ui.js'))
+    .catch(error => console.error('Could not load compression controls', error));
+}
 import('./compact-rendition-badges.js').catch(error => console.error('Could not load compact rendition badges', error));
 import('./viewer-renditions.js').catch(error => console.error('Could not load rendition viewer', error));
 

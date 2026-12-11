@@ -1,4 +1,8 @@
 #dateRail.fast-keyboard-rail[hidden]{display:block!important}
+#openingDateRail + #dateRail{display:none!important}
+#openingDateRail>.rail-track,#openingDateRail>.rail-tick{opacity:1!important}
+#openingDateRail>.rail-tick.major span{opacity:.8}
+#openingDateRail>.rail-thumb span{display:block!important}
 .date-rail::before{content:"";position:absolute;left:0;right:0;bottom:100%;height:100vh;pointer-events:auto}
 .date-rail>.rail-track,.date-rail>.rail-tick{opacity:1!important}
 .date-rail>.rail-thumb span{display:block!important}

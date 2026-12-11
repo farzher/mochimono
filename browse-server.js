@@ -9,6 +9,7 @@ import { THUMB_VERSION } from './thumbnail-server.js';
 import { protectionCatalogStates } from './protection-server.js';
 import { validHash } from './lib/store.js';
 import { openHostedChanges } from './lib/hosted-changes.js';
+import { openHostedTimeline } from './lib/hosted-timeline.js';
 import './compression-server.js';
 import { fileCollections } from './collections-server.js';
 import { fileTags } from './tags-server.js';
@@ -51,13 +52,19 @@ const fileFields = `o.hash, o.size, o.mime, o.created_at AS createdAt, o.created
   mm.captured_at AS capturedAt, mm.source AS embeddedSource`;
 const metadataJoin = 'LEFT JOIN media_metadata mm ON mm.object_hash=o.hash';
 const replicas = '(SELECT COUNT(*) FROM replicas WHERE object_hash=o.hash)';
+const sensitiveField = "EXISTS(SELECT 1 FROM tag_members tm JOIN tags t ON t.id=tm.tag_id WHERE tm.object_hash=o.hash AND t.name='sensitive')";
+const dateRows = db.prepare(`SELECT o.hash, o.mime, ${sourceFields} AS source,
+  mm.captured_at AS capturedAt, mm.source AS embeddedSource, ${sensitiveField} AS sensitive
+  FROM json_each(?) j CROSS JOIN objects o ON o.hash=j.value ${metadataJoin}
+  WHERE ${catalogVisible('o')} AND (o.state='active' OR EXISTS(SELECT 1 FROM sources WHERE object_hash=o.hash))`);
+const recycleBin = /(?:^|[\\/])\$recycle\.bin(?:[\\/]|$)/i;
 const cards = db.prepare(`SELECT o.hash, o.size, o.mime, o.created_at AS createdAt, o.created_at AS addedAt,
   ${sourceFields} AS source, mm.captured_at AS capturedAt, mm.source AS embeddedSource,
   COALESCE(NULLIF(mm.width,0), th.width, 0) AS width, COALESCE(NULLIF(mm.height,0), th.height, 0) AS height,
   th.created_at AS previewRevision, th.duration, rd.rendition_hash AS compactHash,
   ${stored} AS serverStored, ${replicas} AS backupCount,
   EXISTS(SELECT 1 FROM reviewed_hashes WHERE hash=o.hash) AS reviewed,
-  EXISTS(SELECT 1 FROM tag_members tm JOIN tags t ON t.id=tm.tag_id WHERE tm.object_hash=o.hash AND t.name='sensitive') AS sensitive
+  ${sensitiveField} AS sensitive
   FROM json_each(?) j CROSS JOIN objects o ON o.hash=j.value ${metadataJoin}
   LEFT JOIN thumbnails th ON th.object_hash=o.hash AND th.version=${THUMB_VERSION}
   LEFT JOIN renditions rd ON rd.original_hash=o.hash
@@ -125,6 +132,27 @@ function hostedJournal() {
     floor:db.prepare('SELECT seq FROM hosted_changes ORDER BY seq LIMIT 1'),
     changes:db.prepare(`SELECT seq, hash FROM hosted_changes WHERE seq>? ORDER BY seq LIMIT ${mirrorPage + 1}`)
   };
+}
+
+let timeline;
+function hostedTimeline() {
+  return timeline ||= openHostedTimeline(hostedJournal(), hashes => {
+    if (!hashes.length) return [];
+    const files = [];
+    for (const {source, ...row} of dateRows.all(JSON.stringify(hashes))) {
+      const [name, originalPath, rootPath, mtime] = JSON.parse(source);
+      if (recycleBin.test(`${rootPath || ''}/${originalPath || ''}`)) continue;
+      const file = { ...row, filename:name || row.hash, originalPath, rootPath, mtime };
+      files.push({ ...file, ...date(file) });
+    }
+    return files;
+  }, hashes => cardRows(hashes, true).filter(file => !recycleBin.test(`${file.rootPath || ''}/${file.originalPath}`))));
+}
+
+export function warmHostedTimeline() {
+  if (!hostedEnabled) return;
+  try { hostedTimeline().warm(); }
+  catch (error) { console.warn('Hosted timeline unavailable:', error); }
 }
 
 function mirrorCards(hashes) {
@@ -245,7 +273,7 @@ async function browse(req, res, params) {
     for (const { source, ...row } of rows) {
       const [name, originalPath, rootPath, mtime] = JSON.parse(source);
       const file = { ...row, filename:name || row.hash, originalPath:originalPath || '' };
-      if (/(?:^|[\\/])\$recycle\.bin(?:[\\/]|$)/i.test(`${rootPath || ''}/${file.originalPath}`) || !matchesType(file, type)) continue;
+      if (recycleBin.test(`${rootPath || ''}/${file.originalPath}`) || !matchesType(file, type)) continue;
       file.fileDate = date({ ...file, rootPath, mtime }).fileDate;
       if (searchFields) {
         const fields = searchFields.get(file.hash);
@@ -319,6 +347,7 @@ export async function handleBrowse(req, res, url) {
   const { pathname, searchParams } = url;
   if (pathname === '/api/browse') await browse(req, res, searchParams);
   else if (pathname === '/api/browse/mirror' && hostedEnabled) await mirror(req, res, searchParams);
+  else if (pathname === '/api/browse/timeline' && hostedEnabled) hostedTimeline().serve(res, searchParams);
   else if (pathname === '/api/browse/sources') json(res, 200, { imports:sources.all() });
   else if (pathname === '/api/browse/folders') {
     const folder = searchParams.get('folder') || '';
