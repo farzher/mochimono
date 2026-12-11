@@ -146,7 +146,7 @@ function hostedTimeline() {
       files.push({ ...file, ...date(file) });
     }
     return files;
-  }, hashes => cardRows(hashes, true).filter(file => !recycleBin.test(`${file.rootPath || ''}/${file.originalPath}`))));
+  }, hashes => cardRows(hashes, true).filter(file => !recycleBin.test(`${file.rootPath || ''}/${file.originalPath}`)));
 }
 
 export function warmHostedTimeline() {
