@@ -1,4 +1,5 @@
 import { nameRailEntries, nameRailLabel } from './rail-hover.js';
+import { renderBackupBadge } from './backup-badge.js';
 
 const CLIENT = document.documentElement.classList.contains('client-library');
 const files = document.querySelector('#files');
@@ -243,18 +244,7 @@ function formatBytes(bytes) {
 }
 
 function backupBadge(item) {
-  const state=String(item?.[7]||'');
-  if(!state)return '';
-  const value={
-    protected:['','Backed up'],
-    'cloud-stored':['','Cloud copy confirmed · protection status unavailable'],
-    'one-copy':['1','One copy · no redundancy'],
-    'not-backed-up':['—','Not backed up'],
-    'needs-backup':['','Needs backup'],
-    'remote-only':['☁','Stored without a source'],
-    unlinked:['?','Needs review']
-  }[state];
-  return value?`<span class="file-backup-badge ${state}" role="img" title="${value[1]}" aria-label="${value[1]}">${value[0]}</span>`:'';
+  return CLIENT ? renderBackupBadge(item?.[7]) : '';
 }
 
 function dayKey(date) {

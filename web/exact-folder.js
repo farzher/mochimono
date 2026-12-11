@@ -157,11 +157,11 @@ async function fetchFolderContents(folder, recursive, signal) {
   if (CLIENT) {
     const tree = await requestFolderTree(query, true, signal);
     if (folder.kind === 'local' || tree.configured !== false) {
-      const files = tree.files.map(([hash, index, originalPath, size, mime, dateMs, dateSource]) => {
-        const [rootPath, treeRoot, protectedCopy] = tree.roots[index];
+      const files = tree.files.map(([hash, index, originalPath, size, mime, dateMs, dateSource, cloudConfirmedAt]) => {
+        const [rootPath, treeRoot, backupIntent] = tree.roots[index];
         const dates = timelineFields(dateMs, dateSource);
         return { hash, size, mime, filename:originalPath.slice(originalPath.lastIndexOf('/') + 1),
-          originalPath, virtualPath:`${treeRoot}/${originalPath}`, rootPath, local:true, protected:protectedCopy,
+          originalPath, virtualPath:`${treeRoot}/${originalPath}`, rootPath, local:true, backupIntent, cloudConfirmedAt,
           sourceName:tree.device, deviceName:tree.device, ...dates, createdAt:dates.fileDate };
       });
       return { path:tree.path, configured:tree.configured, ignored:tree.ignored, unavailable:tree.unavailable,

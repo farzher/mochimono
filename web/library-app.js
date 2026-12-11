@@ -1,5 +1,6 @@
 import { buildSearchText, defaultFileType, fileKind, isVisualMedia, matchesDetails, matchesSmart, normalizeText, queryTerms } from './search-query.js';
 import { sortRandom } from './random-sort.js';
+import { renderBackupBadge } from './backup-badge.js';
 import { installRailHover, nameRailEntries, nameRailLabel } from './rail-hover.js';
 import { preferDate } from './local-date.js';
 import { previewUrl } from './preview-url.js';
@@ -87,7 +88,6 @@ let catalogUpdateDepth = 0;
 let catalogNeedsPaint = false;
 const pendingCatalogRemovals = new Set();
 let catalogVersion = '';
-let backupCatalogReady = !CLIENT;
 let browseFiles = [];
 let filtered = [];
 let filteredIndex = new Map();
@@ -451,33 +451,21 @@ function mediaRatio(file) {
 }
 
 function backupBadgeState(file) {
-  const lifecycle=String(file.lifecycle||'');
-  const state=String(file.protectionState||'');
-  if(lifecycle==='unlinked')return 'unlinked';
-  if(lifecycle==='remote-only')return file.protected===false?'needs-backup':file.protectionLevel==='disposable'?'one-copy':'remote-only';
-  if(state==='protected'||file.protected===true)return file.protectionLevel==='disposable'?'one-copy':'protected';
-  if(state==='needs-backup')return 'needs-backup';
-  if (file.serverStored === true || (file.serverStored !== false && file.cloudConfirmedAt)) return 'cloud-stored';
-  return !file.backupIntent && file.serverStored===false && !file.backupCount ? 'not-backed-up' : '';
+  if (!CLIENT || !file) return '';
+  const { lifecycle, protectionState, protectionLevel, serverStored, backupCount } = file;
+  if (protectionState === 'excluded') return 'excluded';
+  if (lifecycle === 'unlinked') return 'unlinked';
+  if (lifecycle === 'remote-only') return file.protected === false ? 'needs-backup' : protectionLevel === 'disposable' ? 'one-copy' : 'remote-only';
+  if (protectionState === 'protected' || file.protected === true) return protectionLevel === 'disposable' ? 'one-copy' : 'protected';
+  if (serverStored === false && !backupCount) return 'not-backed-up';
+  if (protectionState === 'needs-backup') return 'needs-backup';
+  if (serverStored === true || file.cloudConfirmedAt) return 'cloud-stored';
+  if (backupCount) return 'copy-recorded';
+  return 'unconfirmed';
 }
 
 function backupBadgeMarkup(file, viewer = false) {
-  const state=backupBadgeState(file);
-  if(!state)return '';
-  const value={
-    protected:['','Backed up'],
-    'cloud-stored':['','Cloud copy confirmed · protection status unavailable'],
-    'one-copy':['1','One copy · no redundancy'],
-    'not-backed-up':['—','Not backed up'],
-    'needs-backup':['','Needs backup'],
-    'remote-only':['☁','Stored without a source'],
-    unlinked:['?','Needs review']
-  }[state];
-  if (viewer && !value[0]) {
-    return `<button type="button" class="file-backup-badge ${state} viewer-backup-link" aria-controls="viewerInfo" aria-label="${value[1]}: View backup locations" title="${value[1]} · View backup locations"></button>`;
-  }
-  const label = viewer ? `<span class="backup-badge-label">${value[1]}</span>` : '';
-  return `<span class="file-backup-badge ${state}" role="img" title="${value[1]}" aria-label="${value[1]}">${value[0]}${label}</span>`;
+  return renderBackupBadge(backupBadgeState(file), viewer);
 }
 
 function gridCard(file) {
@@ -1164,7 +1152,6 @@ async function refreshCatalog(force) {
   const remote = await catalogRequest('/api/catalog/version', 10_000);
   await window.mochimonoCatalogRestored;
   if (!force && catalogVersion && catalogVersion === String(remote.version || '')) {
-    backupCatalogReady = true;
     if (selected) updateViewerNav();
     return false;
   }
@@ -1179,7 +1166,6 @@ async function refreshCatalog(force) {
       await new Promise(resolve => setTimeout(resolve, 0));
     }
     catalogVersion = fresh.version;
-    backupCatalogReady = true;
   } finally { window.mochimonoLibrary.endUpdates(); }
   if (selected) updateViewerNav();
   if (fresh.version && !window.mochimonoLocalCatalogLoading) window.mochimonoCatalogCache?.save?.(catalog.slice(), { version:fresh.version, imports:fresh.imports }).catch(error => console.warn('Could not save local catalog.', error));
@@ -1265,8 +1251,7 @@ function updateViewerNav() {
   $('#viewer-prev').disabled = index <= 0;
   $('#viewer-next').disabled = index < 0 || index >= items.length - 1;
   const backup = $('#viewer-backup');
-  const state = selected && backupBadgeState(selected);
-  const badge = state && (backupCatalogReady || state !== 'not-backed-up') ? backupBadgeMarkup(selected, true) : '';
+  const badge = backupBadgeMarkup(selected, true);
   if (backup.innerHTML !== badge) backup.innerHTML = badge;
 }
 
@@ -1809,6 +1794,14 @@ window.mochimonoLibrary = {
     const anchor = currentAnchor();
     applyFilters(false, true, anchor?.hash || '');
   },
+  setBackupStatus(hash, status) {
+    if (!CLIENT) return;
+    if (catalogIndex.has(hash)) this.upsert({ hash, ...status });
+    else if (exactFolderFiles?.has(hash)) {
+      exactFolderFiles.set(hash, { ...exactFolderFiles.get(hash), ...status });
+      applyFilters(false, true, hash);
+    }
+  },
   upsert(file) { this.upsertMany(file ? [file] : []); },
   upsertMany(items, { normalized = false } = {}) {
     if (!items?.length) return;
@@ -1852,7 +1845,7 @@ window.mochimonoLibrary = {
           incoming.width = current.width;
           incoming.height = current.height;
         }
-        if (current.hash === hash && current.cloudBacked && incoming.backupIntent === true && !incoming.cloudBacked) {
+        if (current.hash === hash && (current.cloudBacked || typeof current.protected === 'boolean') && incoming.backupIntent === true && !incoming.cloudBacked) {
           incoming.lifecycle = current.lifecycle;
           incoming.protectionState = current.protectionState;
           incoming.protectionLevel = current.protectionLevel;

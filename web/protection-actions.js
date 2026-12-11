@@ -156,6 +156,13 @@ function sectionHtml(state, hash) {
   </section>`;
 }
 
+function publishBackupStatus(hash, state) {
+  window.mochimonoLibrary?.setBackupStatus(hash, {
+    lifecycle:state.lifecycle, protectionState:state.protectionState, protectionLevel:state.level,
+    protected:state.meets, serverStored:state.copies.some(copy => copy.kind === 'primary')
+  });
+}
+
 async function decorateDetails() {
   if (!panel || panel.hidden) return;
   const hash = currentHash();
@@ -168,6 +175,7 @@ async function decorateDetails() {
     state = await jsonRequest(`/api/protection/objects/${hash}`, { signal:AbortSignal.timeout(6000) });
     if (!state || !Array.isArray(state.copies)) throw new Error('Invalid backup status');
     if (!isCurrent(copySection)) return;
+    publishBackupStatus(hash, state);
     copySection.outerHTML = sectionHtml(state, hash);
   } catch {
     if (!isCurrent(copySection)) return;
@@ -194,6 +202,7 @@ async function updateLevel(select) {
     const state = await enrichManagedCopies(await jsonRequest(`/api/protection/objects/${hash}/level`, {
       method:'POST', body:JSON.stringify({ level:select.value })
     }), hash);
+    publishBackupStatus(hash, state);
     section.outerHTML = sectionHtml(state, hash);
     window.dispatchEvent(new CustomEvent('mochimono:protection-changed', { detail:{ hash,state } }));
   } catch (error) {
