@@ -129,6 +129,9 @@ let viewerScrollY = 0;
 let viewerDirty = false;
 let viewerImageLoad = null;
 let viewerRequests;
+const warmViewerPreviews = new Map();
+let viewerWarmTimer = 0, viewerWarmLoad, viewerWarmIndex = -1, viewerDirection = 1;
+let viewerFramePainted = false;
 export const viewerSignal = () => viewerRequests?.signal;
 let viewerDetails;
 export function invalidateHostedViewerDetails() { viewerDetails = undefined; }
@@ -925,14 +928,14 @@ function openHostedApp() {
   finishBoot();
 }
 
-async function fetchHostedOutline(params, signal, library, showFirst) {
+async function fetchHostedOutline(params, signal, library, showProgress) {
   const url = `/api/browse?${params}`;
   const stalled = new AbortController();
   const options = { signal:AbortSignal.any([signal, stalled.signal]) };
   const sort = params.get('sort');
-  if (!['date-desc','date-added','size-desc'].includes(sort)) showFirst = null;
+  if (!['date-desc','date-added','size-desc'].includes(sort)) showProgress = null;
   const files = [];
-  let pending = '', reader, timer;
+  let pending = '', reader, timer, shown = 0, nextPaint = 0;
   const waitForBytes = timeout => {
     clearTimeout(timer);
     timer = setTimeout(() => stalled.abort(Object.assign(new Error('Server isn’t responding.'), { code:'BROWSE_STALLED' })), timeout);
@@ -950,12 +953,14 @@ async function fetchHostedOutline(params, signal, library, showFirst) {
       waitForBytes(30_000);
       const lines = (pending + value).split('\n');
       pending = lines.pop();
-      for (const line of lines) {
-        for (const row of JSON.parse(line)) files.push(unpackOutline(row));
-        if (showFirst && files.length) {
-          await showFirst(sortHostedFiles(files, sort));
-          showFirst = null;
-        }
+      for (const line of lines) for (const row of JSON.parse(line)) files.push(unpackOutline(row));
+      // Paint the first batch immediately, then expand in increasingly large steps.
+      const grow = files.length - shown >= Math.max(128, shown * .3);
+      if (showProgress && files.length && (!shown || (grow && performance.now() >= nextPaint && $('#viewer').hidden &&
+          !window.mochimonoGridInteraction?.rapid?.()))) {
+        await showProgress(sortHostedFiles(files, sort));
+        shown = files.length;
+        nextPaint = performance.now() + 1000;
       }
     }
     if (pending) throw new Error('Incomplete library outline');
@@ -1009,17 +1014,24 @@ function loadHostedView(preserve, restore, reorder) {
       const remote = !local && !saved && !reorder;
       const library = hostedLibrary();
       const rows = reorder ? await Promise.resolve(sortHostedFiles(reorder.files, params.get('sort'))) : saved ||
-        (local ? await localHostedFiles(params, controller.signal) : await fetchHostedOutline(params, controller.signal, library, preserve ? null : async first => {
+        (local ? await localHostedFiles(params, controller.signal) : await fetchHostedOutline(params, controller.signal, library, preserve ? null : async partial => {
           controller.signal.throwIfAborted();
-          const files = first.map(normalizeFile);
-          showingFirst = true;
+          const files = [], index = new Map();
+          if (!showingFirst) fileDates.clear();
+          for (const row of partial) {
+            if (index.has(row.hash)) continue;
+            const previous = showingFirst && catalog[catalogIndex.get(row.hash)];
+            index.set(row.hash, files.length);
+            files.push(previous || normalizeFile(row));
+          }
           browseStatus.hidden = true;
-          showFiles(files, new Map(files.map((file, index) => [file.hash, index])), false);
+          showFiles(files, index, showingFirst);
+          showingFirst = true;
           await new Promise(resolve => setTimeout(resolve, 0));
         }));
       controller.signal.throwIfAborted();
       const files = [], index = new Map();
-      if (!reorder) fileDates.clear();
+      if (!reorder && !showingFirst) fileDates.clear();
       for (let i = 0; i < rows.length; i++) {
         if (i && i % 4000 === 0) {
           await new Promise(resolve => setTimeout(resolve, 0));
@@ -1027,13 +1039,9 @@ function loadHostedView(preserve, restore, reorder) {
         }
         const row = rows[i];
         if (index.has(row.hash)) continue;
-        const first = showingFirst && catalogFile(row.hash);
-        if (first?.previewRevision > (row.previewRevision || '')) {
-          row.previewRevision = first.previewRevision;
-          row.previewReady = true;
-        }
+        const previous = showingFirst && catalog[catalogIndex.get(row.hash)];
         index.set(row.hash, files.length);
-        files.push(reorder ? row : normalizeFile(row));
+        files.push(reorder ? row : previous || normalizeFile(row));
       }
       renderedBrowseParams = query;
       browseSaved = Boolean(saved || reorder?.saved);
@@ -1262,6 +1270,96 @@ function updateViewerNav() {
   if (backup.innerHTML !== badge) backup.innerHTML = badge;
 }
 
+function viewerNeighbors() {
+  const index = viewerIndex();
+  if (index < 0) return [];
+  return [filtered[index + viewerDirection], filtered[index - viewerDirection]].filter(file =>
+    file && kind(file) === 'image' && (file.previewReady || file.localPreviewReady));
+}
+
+function viewerPreviewRequest(file) {
+  if (!CLIENT) return previewUrl(file.hash, file.previewRevision || '');
+  return previewUrl(file.hash, file.previewRevision || '', Boolean(file.localPreviewReady || !file.previewRevision));
+}
+
+function disposeViewerPreview(entry) {
+  entry.controller.abort();
+  entry.image.removeAttribute('src');
+  if (entry.url?.startsWith('blob:')) URL.revokeObjectURL(entry.url);
+}
+
+function pruneViewerPreviews(neighbors = []) {
+  for (const [hash, entry] of warmViewerPreviews) {
+    if (neighbors.some(file => file.hash === hash && viewerPreviewRequest(file) === entry.request)) continue;
+    warmViewerPreviews.delete(hash);
+    disposeViewerPreview(entry);
+  }
+}
+
+function scheduleViewerWarm() {
+  if (!viewerFramePainted || viewerWarmTimer || viewerWarmLoad || document.hidden || $('#viewer').hidden) return;
+  viewerWarmTimer = setTimeout(async () => {
+    viewerWarmTimer = 0;
+    if (!viewerFramePainted || !selected || kind(selected) !== 'image' || document.hidden || $('#viewer').hidden ||
+        window.mochimonoViewerPerformance?.rapid?.()) return;
+    const file = viewerNeighbors().find(item => !warmViewerPreviews.has(item.hash));
+    if (!file) return;
+    const image = new Image(), controller = new AbortController();
+    const request = viewerPreviewRequest(file);
+    const entry = { image, controller, request };
+    image.fetchPriority = 'low';
+    warmViewerPreviews.set(file.hash, entry);
+    viewerWarmLoad = entry;
+    const timeout = setTimeout(() => disposeViewerPreview(entry), 8000);
+    try {
+      entry.url = CLIENT ? request : await hostedPreview(file.hash, file.previewRevision, request, controller.signal, 'low');
+      controller.signal.throwIfAborted();
+      image.src = entry.url;
+      await image.decode();
+      entry.ready = !controller.signal.aborted;
+    } catch {
+      disposeViewerPreview(entry);
+    } finally {
+      clearTimeout(timeout);
+      viewerWarmLoad = null;
+      scheduleViewerWarm();
+    }
+  }, 150);
+}
+
+function takeViewerPreview(file, signal) {
+  const entry = warmViewerPreviews.get(file.hash);
+  if (!entry?.ready || entry.request !== viewerPreviewRequest(file)) return null;
+  warmViewerPreviews.delete(file.hash);
+  signal.addEventListener('abort', () => disposeViewerPreview(entry), { once:true });
+  return entry;
+}
+
+function holdViewerFrame(stage) {
+  if (document.documentElement.classList.contains('mochimono-sensitive-blur')) return null;
+  const existing = stage.querySelector('.viewer-frame-hold');
+  const previous = stage.querySelector('.viewer-image-placeholder img:not([hidden])') || stage.querySelector(':scope > img:not([data-original-error])');
+  if (!previous?.complete || !previous.naturalWidth) return existing;
+  const canvas = document.createElement('canvas');
+  const scale = Math.min(1, 1280 / Math.max(previous.naturalWidth, previous.naturalHeight));
+  canvas.width = Math.max(1, Math.round(previous.naturalWidth * scale));
+  canvas.height = Math.max(1, Math.round(previous.naturalHeight * scale));
+  canvas.className = 'viewer-frame-hold';
+  canvas.setAttribute('aria-hidden', 'true');
+  const context = canvas.getContext('2d');
+  if (!context) return existing;
+  context.drawImage(previous, 0, 0, canvas.width, canvas.height);
+  setTimeout(() => canvas.remove(), 350);
+  return canvas;
+}
+
+function viewerFrameReady(stage, media) {
+  if (!media.isConnected) return;
+  stage.querySelector('.viewer-frame-hold')?.remove();
+  viewerFramePainted = true;
+  scheduleViewerWarm();
+}
+
 function viewerMeta(file) {
   const resolution = file.width && file.height ? `${file.width.toLocaleString()}×${file.height.toLocaleString()}` : '';
   return [formatBytes(file.size), resolution, shortDate(file)].filter(Boolean).join(' · ');
@@ -1299,7 +1397,7 @@ function loadFullViewerImage(file, preferredUrl) {
   image.src = fullUrl;
 }
 
-function prepareClientViewerPreview(file, media) {
+function prepareClientViewerPreview(file, media, warmed) {
   const { hash } = file;
   const image = media.matches('img');
   const local = previewUrl(hash, '', true);
@@ -1307,7 +1405,8 @@ function prepareClientViewerPreview(file, media) {
   const displayed = window.mochimonoThumbnails?.displayedUrl?.(hash);
   const placeholder = document.createElement('span');
   placeholder.className = 'viewer-image-placeholder';
-  const preview = new Image();
+  const preview = warmed?.image || new Image();
+  const stage = media.parentElement;
   preview.alt = '';
   preview.fetchPriority = 'high';
   preview.hidden = true;
@@ -1320,11 +1419,14 @@ function prepareClientViewerPreview(file, media) {
   const showThumbnail = () => {
     if (image && preview.naturalWidth && media.src !== preview.src) media.src = preview.src;
   };
-  preview.onload = () => {
+  const showPreview = () => {
+    if (!placeholder.isConnected) return;
     preview.hidden = false;
     status.hidden = true;
     if (originalFailed) showThumbnail();
+    viewerFrameReady(stage, media);
   };
+  preview.onload = () => { void preview.decode().then(showPreview, () => {}); };
   preview.onerror = () => {
     if (remote && preview.getAttribute('src') !== remote) preview.src = remote;
   };
@@ -1334,6 +1436,7 @@ function prepareClientViewerPreview(file, media) {
     if (!media.isConnected || media.src !== src) return;
     delete media.dataset.originalError;
     placeholder.remove();
+    viewerFrameReady(stage, media);
   });
   media.addEventListener('error', () => {
     if (!media.isConnected) return;
@@ -1344,7 +1447,8 @@ function prepareClientViewerPreview(file, media) {
     showThumbnail();
   });
   // Cache bytes can already exist even when the catalog hasn't reported them.
-  preview.src = displayed || (file.localManaged || file.localPreviewReady || file.browserSourceId ? local : remote || local);
+  if (warmed) showPreview();
+  else preview.src = displayed || (file.localManaged || file.localPreviewReady || file.browserSourceId ? local : remote || local);
   window.addEventListener('mochimono:local-viewer-preview', event => {
     if (event.detail === hash && placeholder.isConnected && preview.complete && !preview.naturalWidth) preview.src = local;
   }, { signal:viewerSignal() });
@@ -1436,9 +1540,19 @@ function renderViewerState() {
   if (!selected) return;
   $('#viewer-copy-status').textContent = '';
   const rapid = Boolean(window.mochimonoViewerPerformance?.rapid?.());
+  const stage = $('#viewer-media');
+  const index = viewerIndex();
+  if (index >= 0 && viewerWarmIndex >= 0 && index !== viewerWarmIndex) viewerDirection = Math.sign(index - viewerWarmIndex);
+  viewerWarmIndex = index;
+  clearTimeout(viewerWarmTimer);
+  viewerWarmTimer = 0;
+  viewerFramePainted = false;
+  const previousFrame = kind(selected) === 'image' ? holdViewerFrame(stage) : null;
   cancelViewerRead();
   viewerRequests = new AbortController();
-  const stage = $('#viewer-media');
+  const signal = viewerSignal();
+  const warmed = takeViewerPreview(selected, signal);
+  pruneViewerPreviews(viewerNeighbors());
   stopClientViewerMedia(stage);
   $('#viewer-name').textContent = selected.filename;
   $('#viewer-meta').textContent = viewerMeta(selected);
@@ -1448,11 +1562,21 @@ function renderViewerState() {
   if (open.hidden) open.removeAttribute('href');
   else open.href = objectUrl(selected);
   stage.innerHTML = viewerMedia(selected);
-  if (CLIENT && stage.firstElementChild?.matches('img,video')) prepareClientViewerPreview(selected, stage.firstElementChild);
-  if (!CLIENT && selected.previewReady && ['image', 'video'].includes(kind(selected))) {
+  const media = stage.firstElementChild;
+  if (previousFrame && media?.matches('img') && !warmed) stage.append(previousFrame);
+  if (CLIENT && media?.matches('img,video')) prepareClientViewerPreview(selected, media, warmed);
+  if (!CLIENT && media?.matches('img')) {
+    media.addEventListener('load', async () => {
+      const src = media.src;
+      await media.decode().catch(() => {});
+      if (!signal.aborted && media.src === src) viewerFrameReady(stage, media);
+    }, { signal });
+  }
+  if (!CLIENT && warmed && media?.matches('img')) {
+    media.dataset.previewRevision = selected.previewRevision || '';
+    media.src = warmed.url;
+  } else if (!CLIENT && selected.previewReady && ['image', 'video'].includes(kind(selected))) {
     const { hash, previewRevision } = selected;
-    const signal = viewerSignal();
-    const media = $('#viewer-media').firstElementChild;
     media.dataset.previewRevision = previewRevision || '';
     void hostedPreview(hash, previewRevision, previewUrl(hash, previewRevision), signal, 'high').then(url => {
       if (url.startsWith('blob:')) {
@@ -1533,6 +1657,12 @@ function closeViewer({ reveal = true } = {}) {
   stopClientViewerMedia(stage);
   stage.innerHTML = '';
   cancelViewerRead();
+  clearTimeout(viewerWarmTimer);
+  viewerWarmTimer = 0;
+  viewerFramePainted = false;
+  viewerWarmIndex = -1;
+  viewerDirection = 1;
+  pruneViewerPreviews();
   selected = null;
   if (viewerDirty) {
     viewerDirty = false;

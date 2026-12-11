@@ -17,7 +17,7 @@ import { handleMetadata } from './metadata-server.js';
 import { sourceTimeline } from './web/local-date.js';
 import { handleIntegrity } from './integrity-server.js';
 import { handleCompressionServer } from './compression-server.js';
-import { handleBrowse } from './browse-server.js';
+import { handleBrowse, prioritizeBrowseRead } from './browse-server.js';
 import { handleRepresentationPolicyServer } from './representation-policy-server.js';
 import { handleSourceScopeServer } from './source-scope-server.js';
 import { startServerThumbnailWorker } from './lib/server-thumbnail-worker.js';
@@ -491,6 +491,9 @@ const server = http.createServer({ requestTimeout:30 * 60_000 }, async (req, res
       // Catalog metadata can be read or published without taking inventory.
       // Operations that change media files still wait for quota accounting.
       const read = req.method === 'GET' || req.method === 'HEAD';
+      if (read && /^\/api\/(?:thumbs|objects|browse\/file|representations)\/[a-f0-9]{64}(?:\/|$)/.test(url.pathname)) {
+        prioritizeBrowseRead(res);
+      }
       const catalogOnly = req.method === 'POST' && /^\/api\/(?:thumbs\/check|objects\/check|sources(?:\/publish)?|imports(?:\/\d+)?|import-roots|import-scope|file-dates|media-metadata\/[a-f0-9]{64}|protection\/(?:plan|rules\/import\/\d+|(?:intents|source-replicas|source-coverage)\/[^/]+))$/.test(url.pathname);
       const needsInventory = read ? ['/api/stats', '/api/catalog/export'].includes(url.pathname) : !catalogOnly;
       if (needsInventory) await ensureQuota();

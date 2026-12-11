@@ -2,7 +2,7 @@ import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { constants as zlib, createGzip, gzip } from 'node:zlib';
 import { promisify } from 'node:util';
-import { setImmediate as yieldToRequests } from 'node:timers/promises';
+import { setImmediate as yieldToRequests, setTimeout as delay } from 'node:timers/promises';
 import { db, json } from './lib/server-context.js';
 import { catalogVisible, originalStored as stored } from './lib/db.js';
 import { THUMB_VERSION } from './thumbnail-server.js';
@@ -17,8 +17,22 @@ import { sourceTimeline } from './web/local-date.js';
 import { buildSearchText, fileKind, isVisualMedia, queryTerms } from './web/search-query.js';
 import { packOutline } from './web/hosted-outline.js';
 
-const OUTLINE_BATCH = 480;
-const FIRST_OUTLINE_BATCH = 96;
+const OUTLINE_SLICE = 64;
+const OUTLINE_BATCH = 384;
+let interactiveReads = 0;
+
+export function prioritizeBrowseRead(res) {
+  interactiveReads++;
+  res.once('close', () => { interactiveReads--; });
+}
+
+async function yieldBrowse(res) {
+  await yieldToRequests();
+  // Give already queued media reads a head start on the same disk, but keep
+  // making catalog progress if someone is continuously browsing.
+  const until = Date.now() + 200;
+  while (interactiveReads && !res.destroyed && Date.now() < until) await delay(25);
+}
 const gzipBuffer = promisify(gzip);
 const acceptsGzip = req => /(?:^|,)\s*gzip\s*(?:,|$)/i.test(req.headers['accept-encoding'] || '');
 
@@ -194,7 +208,7 @@ async function browse(req, res, params) {
   if (where === 'backup' || where === 'unbacked') scope.push(`${where === 'unbacked' ? 'NOT ' : ''}EXISTS(SELECT 1 FROM replicas WHERE object_hash=o.hash)`);
   // Seek by immutable hash in short slices. In particular, don't repeatedly
   // scan and sort the library for Name or Capture date.
-  const candidates = db.prepare(`SELECT hash FROM objects WHERE ${visible} AND hash>? ORDER BY hash LIMIT ?`);
+  const candidates = db.prepare('SELECT hash FROM objects WHERE hash>? ORDER BY hash LIMIT ?');
   const sort = params.get('sort');
   const orderKey = sort === 'size-desc' ? 'size' : sort === 'date-added' ? 'created_at' : null;
   const recentSample = sort === 'date-desc' && db.prepare(`SELECT hash FROM objects INDEXED BY objects_browse_recent
@@ -204,16 +218,21 @@ async function browse(req, res, params) {
   const first = orderKey && db.prepare(`${ordered} ORDER BY ${orderKey} DESC, hash LIMIT ?`);
   const tied = orderKey && db.prepare(`${ordered} AND ${orderKey}=? AND hash>? ORDER BY hash LIMIT ?`);
   const older = orderKey && db.prepare(`${ordered} AND ${orderKey}<? ORDER BY ${orderKey} DESC, hash LIMIT ?`);
-  const outline = db.prepare(`SELECT o.hash, o.mime, o.size, o.created_at AS createdAt,
+  const outlineFields = `o.hash, o.mime, o.size, o.created_at AS createdAt,
     ${sourceFields} AS source,
     COALESCE(NULLIF(mm.width,0), th.width, 0) AS width, COALESCE(NULLIF(mm.height,0), th.height, 0) AS height,
     th.created_at AS previewRevision, rd.rendition_hash AS compactHash,
     ${stored} AS serverStored, ${replicas} AS backupCount,
-    mm.captured_at AS capturedAt, mm.source AS embeddedSource
-    FROM json_each(?) j CROSS JOIN objects o ON o.hash=j.value ${metadataJoin}
+    mm.captured_at AS capturedAt, mm.source AS embeddedSource`;
+  const outlineJoins = `${metadataJoin}
     LEFT JOIN thumbnails th ON th.object_hash=o.hash AND th.version=${THUMB_VERSION}
-    LEFT JOIN renditions rd ON rd.original_hash=o.hash
-    WHERE ${catalogVisible('o')} ${scope.map(sql => `AND ${sql}`).join(' ')}`);
+    LEFT JOIN renditions rd ON rd.original_hash=o.hash`;
+  const outlineScope = `${catalogVisible('o')} AND (o.state='active' OR EXISTS(SELECT 1 FROM sources WHERE object_hash=o.hash))
+    ${scope.map(sql => `AND ${sql}`).join(' ')}`;
+  const outline = orderKey || recentSample ? db.prepare(`SELECT ${outlineFields}
+    FROM json_each(?) j CROSS JOIN objects o ON o.hash=j.value ${outlineJoins} WHERE ${outlineScope}`) : null;
+  const hashOutline = !orderKey && db.prepare(`SELECT ${outlineFields} FROM objects o ${outlineJoins}
+    WHERE o.hash>? AND o.hash<=? AND ${outlineScope} ORDER BY o.hash`);
   const names = query ? sources.all() : [];
   const terms = queryTerms(query, names.map(row => ({ value:row.id, textContent:row.sourceName })));
   const sourceNames = new Map(names.map(row => [row.id, row.sourceName]));
@@ -223,9 +242,10 @@ async function browse(req, res, params) {
     (SELECT group_concat(DISTINCT (SELECT MIN(id) FROM imports WHERE source_name=i.source_name))
       FROM sources s JOIN imports i ON i.id=s.import_id WHERE s.object_hash=o.hash) AS importIds
     FROM objects o ${metadataJoin} WHERE o.hash=?`) : null;
-  function outlineRows(hashes) {
+  function outlineRows(rows, emitted) {
     const matches = [];
-    for (const { source, ...row } of outline.all(JSON.stringify(hashes), ...args)) {
+    for (const { source, ...row } of rows) {
+      if (emitted?.has(row.hash)) continue;
       const [name, originalPath, rootPath, mtime] = JSON.parse(source);
       const file = { ...row, filename:name || row.hash, originalPath:originalPath || '' };
       if (/(?:^|[\\/])\$recycle\.bin(?:[\\/]|$)/i.test(`${rootPath || ''}/${file.originalPath}`) || !matchesType(file, type)) continue;
@@ -238,49 +258,50 @@ async function browse(req, res, params) {
       matches.push(file);
     }
     const states = protection ? new Map(protectionCatalogStates(matches.map(file => file.hash)).map(state => [state.hash, state])) : null;
-    const rows = [];
+    const packed = [];
     for (const file of matches) {
       const state = states?.get(file.hash);
-      if (!protection || matchesProtection(file, state, protection)) rows.push(packOutline(state ? { ...file, ...state } : file));
+      if (!protection || matchesProtection(file, state, protection)) packed.push(packOutline(state ? { ...file, ...state } : file));
     }
-    return rows;
+    return packed;
   }
 
   async function* batches() {
-    let after = '', cursor, firstPaint = true;
+    let after = '', cursor, firstPaint = true, batch = [], slices = 0;
     const emitted = new Set();
     // Capture dates require source metadata. Show a bounded recent sample while
     // the hash scan assembles the complete, correctly sorted view.
     if (recentSample && !res.destroyed) {
-      const rows = outlineRows(recentSample.all(FIRST_OUTLINE_BATCH).map(row => row.hash));
+      const hashes = recentSample.all(OUTLINE_SLICE).map(row => row.hash);
+      const rows = outlineRows(outline.all(JSON.stringify(hashes), ...args));
       if (rows.length) {
         for (const row of rows) emitted.add(row[0]);
         yield JSON.stringify(rows) + '\n';
         firstPaint = false;
       }
-      await yieldToRequests();
+      await yieldBrowse(res);
     }
     while (!res.destroyed) {
-      const limit = firstPaint && !after ? FIRST_OUTLINE_BATCH : OUTLINE_BATCH;
-      const candidatesInOrder = orderKey ? (cursor ? tied.all(cursor.key, cursor.hash, limit) : first.all(limit)) : candidates.all(after, limit);
-      if (cursor && candidatesInOrder.length < limit) candidatesInOrder.push(...older.all(cursor.key, limit - candidatesInOrder.length));
-      if (!candidatesInOrder.length) break;
-      if (orderKey) cursor = candidatesInOrder.at(-1);
-      const hashes = candidatesInOrder.map(row => row.hash);
-      after = hashes.at(-1);
-      const remaining = emitted.size ? hashes.filter(hash => !emitted.has(hash)) : hashes;
-      const rows = remaining.length ? outlineRows(remaining) : [];
-      if (rows.length) {
-        if (firstPaint && orderKey) {
-          const positions = new Map(hashes.map((hash, index) => [hash, index]));
-          rows.sort((a, b) => positions.get(a[0]) - positions.get(b[0]));
-        }
-        yield JSON.stringify(rows) + '\n';
+      const limit = OUTLINE_SLICE;
+      const keys = orderKey ? (cursor ? tied.all(cursor.key, cursor.hash, limit) : first.all(limit)) : candidates.all(after, limit);
+      if (cursor && keys.length < limit) keys.push(...older.all(cursor.key, limit - keys.length));
+      if (!keys.length) break;
+      const last = keys.at(-1);
+      if (orderKey) cursor = last;
+      const rows = orderKey ? outline.all(JSON.stringify(keys.map(row => row.hash)), ...args) : hashOutline.all(after, last.hash, ...args);
+      after = last.hash;
+      batch.push(...outlineRows(rows, emitted));
+      slices++;
+      if (batch.length && (firstPaint || batch.length >= OUTLINE_BATCH || slices >= 6)) {
+        yield JSON.stringify(batch) + '\n';
         firstPaint = false;
+        batch = [];
+        slices = 0;
       }
-      if (hashes.length < limit) break;
-      await yieldToRequests();
+      if (keys.length < limit) break;
+      await yieldBrowse(res);
     }
+    if (batch.length && !res.destroyed) yield JSON.stringify(batch) + '\n';
   }
   const compressed = acceptsGzip(req);
   res.writeHead(200, {
