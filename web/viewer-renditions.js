@@ -1,5 +1,5 @@
 import { previewUrl } from './preview-url.js';
-import { hostedViewerDetails, invalidateHostedViewerDetails, viewerSignal } from './library-app.js';
+import { clientMetadata, hostedViewerDetails, invalidateHostedViewerDetails, viewerSignal } from './library-app.js';
 
 const CLIENT = document.documentElement.classList.contains('client-library');
 const viewer = document.querySelector('#viewer');
@@ -67,7 +67,7 @@ if (viewer && viewerOpen && viewerMedia && viewerMeta && actions) {
     if (!CLIENT) return (await hostedViewerDetails(originalHash, signal)).rendition;
     const local = await readJson(`/api/renditions/${encodeURIComponent(originalHash)}`, signal);
     if (local?.rendition) return { ...local.rendition, remote:false };
-    const remote = await readJson(`/api/representations/${encodeURIComponent(originalHash)}/rendition`, signal);
+    const remote = await clientMetadata(signal => readJson(`/api/representations/${encodeURIComponent(originalHash)}/rendition`, signal), { signal });
     return remote?.rendition ? { ...remote.rendition, remote:true } : null;
   }
 

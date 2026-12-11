@@ -6,7 +6,7 @@ const viewerMeta = document.querySelector('#viewer-meta');
 
 const style = document.createElement('style');
 style.textContent = `
-.media-thumb{position:relative;isolation:isolate;background:#100f11}
+.media-thumb{position:relative;isolation:isolate}
 .media-thumb>.cached-thumb{position:relative;z-index:2}
 .media-thumb>.video-thumb-pending{position:absolute;z-index:1;inset:0;display:block;background:transparent;pointer-events:none}
 .media-thumb>.play-badge{z-index:3}

@@ -52,26 +52,24 @@ async function loadLocalLibrary() {
   const token = ++generation;
   const seen = activeSeen = new Set();
   updateLibraryLoad();
-  // This first request does not wait for settings, Cloud, IndexedDB, or a scan.
   const requested = new URL(location.href).searchParams.get('folder') || '';
-  const first = page({ path:requested }, '', FIRST_PAGE);
+  // The fast version read runs in parallel with the cached catalog restore.
   const versionRequest = json('/api/client/local-catalog/version').then(data => {
     if (token === generation) setSources(data.sources);
     return data;
   }).catch(() => ({ version:'', sources:[] }));
-  const initial = await first;
+  const [restoredCount, { version, sources:configuredSources }] = await Promise.all([window.mochimonoCatalogRestored, versionRequest]);
   if (token !== generation) return;
-  publish(initial.files);
-  const restoredCount = await window.mochimonoCatalogRestored;
-  const { version, sources:configuredSources } = await versionRequest;
-  if (token !== generation) return;
-  const sources = configuredSources.length ? [...configuredSources] : [{ path:'', importId:0 }];
-  sources.sort((a, b) => Number(pathKey(b.path) === pathKey(requested)) - Number(pathKey(a.path) === pathKey(requested)));
   if (restoredCount && version && window.mochimonoCatalogCache?.state?.().localVersion === version) {
     window.mochimonoLibrary.finishLoading();
     updateLibraryLoad({ complete:true });
     return;
   }
+  const sources = configuredSources.length ? [...configuredSources] : [{ path:'', importId:0 }];
+  sources.sort((a, b) => Number(pathKey(b.path) === pathKey(requested)) - Number(pathKey(a.path) === pathKey(requested)));
+  const initial = await page({ path:requested }, '', FIRST_PAGE);
+  if (token !== generation) return;
+  if (!restoredCount) publish(initial.files);
   const cachedLocalHashes = window.mochimonoLibrary.allHashes().filter(hash => {
     const file = window.mochimonoLibrary.file(hash);
     return file?.localManaged && !file.cloudBacked;
@@ -86,7 +84,7 @@ async function loadLocalLibrary() {
       const sameFirstPage = requested ? pathKey(source.path) === pathKey(requested) : sources.length === 1;
       const data = sameFirstPage ? initial : await page(source, '', FIRST_PAGE);
       if (token !== generation) return;
-      if (!sameFirstPage || source.importId) publish(data.files, source);
+      if (restoredCount || !sameFirstPage || source.importId) publish(data.files, source);
       if (data.nextCursor) remaining.push({ source, cursor:data.nextCursor });
       await turn(0);
     }

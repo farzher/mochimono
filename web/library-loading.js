@@ -54,7 +54,6 @@ window.mochimonoLibraryLoading = { skeleton, update:updateLibraryLoad };
 if (CLIENT) {
   if (app) app.hidden = false;
   document.querySelector('#login')?.setAttribute('hidden', '');
-  document.documentElement.classList.remove('mochimono-quick-grid-pending');
   if (files && !files.querySelector('.file-card')) files.innerHTML = skeleton();
   ensureBanner();
   const ready = () => {

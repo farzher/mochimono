@@ -310,9 +310,11 @@ pickerCreate.addEventListener('click', async () => {
 
 async function viewerFileTags(hash, signal) {
   if (!hash) return [];
-  try { return (await (CLIENT ? json(`/api/files/${hash}/details`, { signal }) : hostedViewerDetails(hash, signal))).tags || [];
-  }
-  catch { return []; }
+  try {
+    return (await (CLIENT
+      ? clientMetadata(signal => json(`/api/tags/file/${hash}`, { signal }), { signal })
+      : hostedViewerDetails(hash, signal))).tags || [];
+  } catch { return []; }
 }
 
 async function renderViewerTags() {
@@ -324,16 +326,26 @@ async function renderViewerTags() {
   const memberships = await viewerFileTags(hash, signal);
   if (signal?.aborted || generation !== viewerGeneration || hash !== currentViewerHash() || viewer.hidden) return;
   viewerTags.innerHTML = memberships.map(item => {
+    const name = escapeHtml(item.name);
+    const role = item.examplePolarity === 1 ? 'Positive' : item.examplePolarity === -1 ? 'Negative' : '';
+    if (!item.source) return role === 'Negative'
+      ? `<span class="viewer-tag-chip viewer-tag-training-only negative"><button type="button" data-open-training-tag="${item.id}" title="Negative training example for this tag">${name}<small class="viewer-tag-role negative">Negative example</small></button></span>`
+      : '';
     const ai = item.source !== 'manual';
-    const confidence = item.confidence == null ? '' : ` · ${Math.round(Number(item.confidence) * 100)}%`;
-    const title = `${ai ? item.source === 'system' ? 'Automatic' : 'AI' : 'Manual'}${confidence}`;
-    return `<span class="viewer-tag-chip ${ai ? 'ai' : ''} ${String(item.name).toLowerCase() === 'sensitive' ? 'sensitive' : ''}" title="${escapeHtml(title)}"><button type="button" data-filter-viewer-tag="${item.id}">${ai ? '✦ ' : ''}${escapeHtml(item.name)}</button><button type="button" data-remove-viewer-tag="${item.id}" aria-label="Remove ${escapeHtml(item.name)}">×</button></span>`;
+    const confidence = item.confidence == null ? '' : ` ${Math.round(Number(item.confidence) * 100)}%`;
+    const title = item.source === 'system' ? 'Automatic' : ai ? `AI${confidence}` : 'Manual';
+    const label = CLIENT
+      ? `${name}<small class="viewer-tag-origin ${escapeHtml(item.source)}">${title}</small>${role ? `<small class="viewer-tag-role ${role.toLowerCase()}">${role}</small>` : ''}`
+      : `${ai ? '✦ ' : ''}${name}`;
+    return `<span class="viewer-tag-chip ${ai ? 'ai' : ''} ${String(item.name).toLowerCase() === 'sensitive' ? 'sensitive' : ''}" title="${title}"><button type="button" data-filter-viewer-tag="${item.id}">${label}</button><button type="button" data-remove-viewer-tag="${item.id}" aria-label="Remove ${name}">×</button></span>`;
   }).join('') + '<button type="button" class="viewer-tag-add" data-add-viewer-tag>+ Tag</button>';
-  const sensitive = memberships.some(item => String(item.name).toLowerCase() === 'sensitive');
+  const sensitive = memberships.some(item => item.source && String(item.name).toLowerCase() === 'sensitive');
   viewer.classList.toggle('sensitive-current', sensitive && sensitiveMode === 'blur');
 }
 
 viewerTags.addEventListener('click', async event => {
+  const training = event.target.closest('[data-open-training-tag]');
+  if (training) return openManager(training.dataset.openTrainingTag).catch(console.warn);
   const add = event.target.closest('[data-add-viewer-tag]');
   if (add) { const hash = currentViewerHash(); if (hash) openPicker([hash]); return; }
   const filter = event.target.closest('[data-filter-viewer-tag]');

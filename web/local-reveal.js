@@ -5,7 +5,6 @@ const button = document.querySelector('#viewer-reveal-local');
 
 if (CLIENT && viewer && viewerOpen && button) {
   let stateTimer = 0;
-  let syncGeneration = 0;
   let hasLocalCopy = false;
   const hash = () => viewerOpen.getAttribute('href')?.match(/\/api\/objects\/([a-f0-9]{64})/)?.[1] || '';
 
@@ -24,21 +23,13 @@ if (CLIENT && viewer && viewerOpen && button) {
     stateTimer = setTimeout(resetState, state === 'ok' ? 1400 : 3200);
   }
 
-  async function sync() {
-    const generation = ++syncGeneration;
+  function sync() {
     const current = hash();
+    const file = current && window.mochimonoLibrary?.file(current);
     resetState();
-    hasLocalCopy = Boolean(current && window.mochimonoLocations?.forHash?.(current)?.length);
+    hasLocalCopy = Boolean((file?.localManaged && file.localAvailable !== false) ||
+      (current && window.mochimonoLocations?.forHash?.(current)?.length));
     button.hidden = viewer.hidden || !hasLocalCopy;
-    if (viewer.hidden || !current || hasLocalCopy) return;
-
-    try {
-      const response = await fetch(`/api/client/locations?hash=${encodeURIComponent(current)}`, { cache: 'no-store' });
-      const data = response.ok ? await response.json() : null;
-      if (generation !== syncGeneration || viewer.hidden || hash() !== current) return;
-      hasLocalCopy = Boolean(data?.files?.some(item => item?.[0] === current));
-      button.hidden = !hasLocalCopy;
-    } catch {}
   }
 
   viewer.addEventListener('mousedown', event => {
@@ -72,6 +63,9 @@ if (CLIENT && viewer && viewerOpen && button) {
   viewerObserver.observe(viewer, { attributes: true, attributeFilter: ['hidden'] });
   viewerObserver.observe(viewerOpen, { attributes: true, attributeFilter: ['href'] });
   window.addEventListener('mochimono:locations-updated', sync);
+  window.addEventListener('mochimono:local-catalog-event', event => {
+    if (!viewer.hidden && event.detail.files?.some(file => file.hash === hash())) sync();
+  });
   addEventListener('beforeunload', () => clearTimeout(stateTimer), { once: true });
   sync();
 }

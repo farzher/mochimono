@@ -3,10 +3,8 @@ if (!api) throw new Error('Tags UI loaded before tag support');
 
 const commandbar = document.querySelector('.commandbar');
 const filterMenu = document.querySelector('.library-filter-menu');
-const viewer = document.querySelector('#viewer');
 const viewerOpen = document.querySelector('#viewer-open');
 const viewerMenu = document.querySelector('#viewer-menu');
-const viewerTags = document.querySelector('#viewerTags');
 const manager = document.querySelector('.tag-manager');
 const managerEditor = manager?.querySelector('.tag-editor');
 const managerList = manager?.querySelector('.tag-list');
@@ -55,14 +53,6 @@ function currentHash() {
   return viewerOpen?.getAttribute('href')?.match(/\/api\/objects\/([a-f0-9]{64})/)?.[1] || '';
 }
 
-async function fileTagState(hash) {
-  if (!hash) return [];
-  try {
-    const data = await requestJson(`/api/tags/file/${encodeURIComponent(hash)}`);
-    return Array.isArray(data.tags) ? data.tags : [];
-  } catch { return []; }
-}
-
 const viewerTagButton = document.createElement('button');
 viewerTagButton.type = 'button';
 viewerTagButton.className = 'viewer-menu-action';
@@ -74,66 +64,6 @@ viewerTagButton.addEventListener('click', () => {
   api.picker([hash]);
 });
 viewerMenu?.querySelector('#delete')?.before(viewerTagButton);
-
-// Make membership provenance and AI-training role visible directly on a file.
-let viewerRoleGeneration = 0;
-let viewerRoleTimer = 0;
-function sourceLabel(row) {
-  if (row.source === 'manual') return 'Manual';
-  if (row.source === 'system') return 'Automatic';
-  if (row.source === 'ai') {
-    const confidence = row.confidence == null ? '' : ` ${Math.round(Number(row.confidence) * 100)}%`;
-    return `AI${confidence}`;
-  }
-  return '';
-}
-async function syncViewerRoles() {
-  if (!viewerTags || viewer?.hidden) return;
-  const hash = currentHash();
-  if (!hash) return;
-  const unenriched = viewerTags.querySelector('[data-filter-viewer-tag]:not([data-tag-ux-enriched])');
-  if (!unenriched && viewerTags.dataset.trainingHash === hash) return;
-  const generation = ++viewerRoleGeneration;
-  const rows = await fileTagState(hash);
-  if (generation !== viewerRoleGeneration || hash !== currentHash()) return;
-
-  viewerTags.querySelectorAll('.viewer-tag-training-only').forEach(node => node.remove());
-  for (const row of rows) {
-    const id = String(row.id);
-    const button = viewerTags.querySelector(`[data-filter-viewer-tag="${id}"]`);
-    const role = Number(row.examplePolarity) === 1 ? 'Positive' : Number(row.examplePolarity) === -1 ? 'Negative' : '';
-    if (button && row.source) {
-      button.dataset.tagUxEnriched = '1';
-      button.innerHTML = `${escapeHtml(row.name)}<small class="viewer-tag-origin ${row.source}">${escapeHtml(sourceLabel(row))}</small>${role ? `<small class="viewer-tag-role ${role.toLowerCase()}">${role}</small>` : ''}`;
-      button.closest('.viewer-tag-chip')?.classList.toggle('ai', row.source !== 'manual');
-      continue;
-    }
-    if (!row.source && role === 'Negative') {
-      const chip = document.createElement('span');
-      chip.className = 'viewer-tag-chip viewer-tag-training-only negative';
-      chip.innerHTML = `<button type="button" data-open-training-tag="${id}" title="Negative training example for this tag">${escapeHtml(row.name)}<small class="viewer-tag-role negative">Negative example</small></button>`;
-      viewerTags.querySelector('.viewer-tag-add')?.before(chip);
-    }
-  }
-  viewerTags.dataset.trainingHash = hash;
-}
-const CLIENT = document.documentElement.classList.contains('client-library');
-function scheduleViewerRoles() {
-  if (!CLIENT) return;
-  clearTimeout(viewerRoleTimer);
-  viewerRoleTimer = setTimeout(() => syncViewerRoles().catch(console.warn), 25);
-}
-if (viewerTags) {
-  new MutationObserver(scheduleViewerRoles).observe(viewerTags, { childList:true, subtree:true });
-  viewerTags.addEventListener('click', event => {
-    const button = event.target.closest('[data-open-training-tag]');
-    if (!button) return;
-    event.preventDefault();
-    api.open(button.dataset.openTrainingTag).catch?.(console.error);
-  });
-}
-new MutationObserver(scheduleViewerRoles).observe(viewerOpen, { attributes:true, attributeFilter:['href'] });
-void scheduleViewerRoles();
 
 // The grid already has a right-click menu. Add the action there too so manual
 // tagging does not require entering selection mode or opening the viewer first.

@@ -22,8 +22,9 @@ function drainMetadata() {
 export function clientMetadata(read, { signal, timeout = 10_000 } = {}) {
   if (!CLIENT) return read(signal);
   return new Promise((resolve, reject) => {
-    pendingMetadata.push(async () => {
-      if (signal?.aborted) return reject(signal.reason);
+    if (signal?.aborted) return reject(signal.reason);
+    const run = async () => {
+      signal?.removeEventListener('abort', discard);
       activeMetadata++;
       try {
         const deadline = AbortSignal.timeout(timeout);
@@ -34,7 +35,14 @@ export function clientMetadata(read, { signal, timeout = 10_000 } = {}) {
         activeMetadata--;
         drainMetadata();
       }
-    });
+    };
+    const discard = () => {
+      const index = pendingMetadata.indexOf(run);
+      if (index >= 0) pendingMetadata.splice(index, 1);
+      reject(signal.reason);
+    };
+    pendingMetadata.push(run);
+    signal?.addEventListener('abort', discard, { once:true });
     drainMetadata();
   });
 }
@@ -1530,7 +1538,7 @@ function closeViewer({ reveal = true } = {}) {
     else renderFiles(true);
   }
   if (reveal) revealViewerHash(returnHash);
-
+  window.mochimonoThumbnails?.resume?.();
 }
 window.mochimonoCloseViewer = closeViewer;
 
@@ -1800,40 +1808,26 @@ async function boot() {
     app.hidden = false;
     logout.hidden = false;
     window.mochimonoCatalogRestored = (async () => {
-      const cache = window.mochimonoCatalogCache;
-      const quick = await cache?.loadQuick?.();
-      if (generation !== bootGeneration) return;
-      const missing = quick?.files?.filter(file => !catalogIndex.has(file.hash));
-      if (missing?.length) {
-        window.mochimonoLibrary.upsertMany(missing, { normalized:true });
-        await new Promise(resolve => setTimeout(resolve, 0));
-      }
-      const snapshot = await cache?.load?.();
+      const snapshot = await window.mochimonoCatalogCache?.load?.();
       if (generation !== bootGeneration || !snapshot?.files?.length) return;
       imports = snapshot.imports;
       sourceNames = new Map(imports.map(item => [Number(item.id), String(item.sourceName || '')]));
       renderImports();
       window.mochimonoLibrary.beginUpdates();
-      let paintedAt = performance.now();
+      const chunk = 4000;
       let restoredCloud = true;
       try {
-        for (let offset = 0; offset < snapshot.files.length; offset += 1500) {
+        for (let offset = 0; offset < snapshot.files.length; offset += chunk) {
           if (generation !== bootGeneration) return;
-          const missing = snapshot.files.slice(offset, offset + 1500).filter(file => {
+          const missing = snapshot.files.slice(offset, offset + chunk).filter(file => {
             const current = catalog[catalogIndex.get(file.hash)];
             if (!current) return true;
-            // The fast local page can install a row before its cached Cloud fields.
+            // Live local updates can install a row before its cached Cloud fields.
             if (file.cloudBacked && !current.cloudBacked) restoredCloud = false;
             return false;
           });
           window.mochimonoLibrary.upsertMany(missing, { normalized:true });
-          if (performance.now() - paintedAt >= 2000) {
-            window.mochimonoLibrary.endUpdates();
-            await new Promise(resolve => setTimeout(resolve, 0));
-            window.mochimonoLibrary.beginUpdates();
-            paintedAt = performance.now();
-          }
-          await new Promise(resolve => setTimeout(resolve, 0));
+          if (offset + chunk < snapshot.files.length) await new Promise(resolve => setTimeout(resolve, 0));
         }
         if (restoredCloud) catalogVersion = snapshot.version;
       } finally { window.mochimonoLibrary.endUpdates(); }

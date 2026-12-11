@@ -287,7 +287,7 @@ function press(key) {
 }
 function release() {
   holding = false;
-  window.mochimonoThumbnails?.clearPriority?.();
+  if (!window.mochimonoStableGrid?.owns?.()) window.mochimonoThumbnails?.clearPriority?.();
   window.mochimonoGridInteraction?.release?.();
 }
 

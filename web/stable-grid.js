@@ -8,12 +8,12 @@ const rail = document.querySelector('#dateRail');
 const mediaSize = document.querySelector('#mediaSize');
 
 const ROW_GAP = 4;
-const MOUNT_AHEAD = 3;
+const MOUNT_AHEAD = CLIENT ? 4 : 3;
 const MOUNT_BEHIND = 1.5;
 const KEEP_AHEAD = 5;
 const KEEP_BEHIND = 4;
-const THUMB_AHEAD_SCREENS = 2.65;
-const THUMB_BEHIND_SCREENS = .75;
+const THUMB_AHEAD_SCREENS = CLIENT ? 3.25 : 2.65;
+const THUMB_BEHIND_SCREENS = CLIENT ? 1.15 : .75;
 const THUMB_PRIORITY_STEP = .18;
 const RAPID_AHEAD = .65;
 const RAPID_BEHIND = .30;
@@ -164,6 +164,10 @@ function rowsForScroll(targetLayout, scrollTop, aheadScreens, behindScreens, dir
   return { range, rows:rowRange(targetLayout, range.start, range.end) };
 }
 
+function localPaging(mode = rapidMode()) {
+  return CLIENT && mode === 'page';
+}
+
 function thumbnailPriorityRange() {
   const top = scrollY + viewportTop - filesDocumentTop;
   const ahead = viewportHeight * THUMB_AHEAD_SCREENS;
@@ -190,7 +194,8 @@ function syncThumbnailPriority(refresh) {
   if (!rowLayer?.isConnected) return;
   const range = thumbnailPriorityRange();
 
-  const visible = [], ahead = [], behind = [];
+  const visible = [], ahead = [], behind = [], near = [];
+  const reversePenalty = viewportHeight * (localPaging() ? .875 : .15);
   const priorityRows = rowRange(layout, range.start, range.end);
   if (scrollDirection < 0) priorityRows.reverse();
   for (const rowId of priorityRows) {
@@ -200,11 +205,19 @@ function syncThumbnailPriority(refresh) {
     const bottom = top + Number(layout.rowHeights[rowId]);
     const onScreen = bottom > range.top && top < range.top + viewportHeight;
     const inDirection = scrollDirection < 0 ? bottom <= range.top : top >= range.top + viewportHeight;
+    if (CLIENT && !onScreen) {
+      const distance = Math.max(range.top - bottom, top - range.top - viewportHeight);
+      near.push({ row, distance:distance + (inDirection ? 0 : reversePenalty) });
+      continue;
+    }
     const cards = onScreen ? visible : inDirection ? ahead : behind;
     for (const card of row.children) if (card.classList.contains('media-card')) cards.push(card);
   }
-
-  window.mochimonoThumbnails?.prioritize?.(visible.concat(ahead, behind), { visibleCount:visible.length, refresh });
+  const cards = visible.concat(ahead, behind);
+  for (const { row } of near.sort((a, b) => a.distance - b.distance)) {
+    for (const card of row.children) if (card.classList.contains('media-card')) cards.push(card);
+  }
+  window.mochimonoThumbnails?.prioritize?.(cards, { visibleCount:visible.length, refresh });
   lastThumbPriorityY = range.top;
   lastThumbDirection = scrollDirection;
   metrics.thumbPriorityUpdates++;
@@ -213,7 +226,8 @@ function syncThumbnailPriority(refresh) {
 function scheduleThumbnailPriority(force = false) {
   if (!owned || !layout?.count) return;
   priorityDirty ||= force;
-  if (!rapidMode() && !renderFrame && (priorityDirty || thumbnailPriorityMoved())) renderFrame = requestAnimationFrame(renderCurrent);
+  const rapid = rapidMode();
+  if ((!rapid || localPaging(rapid)) && !renderFrame && (priorityDirty || thumbnailPriorityMoved())) renderFrame = requestAnimationFrame(renderCurrent);
 }
 
 function iconFor(type) {
@@ -523,15 +537,17 @@ function renderCurrent() {
   if (rapid) metrics.rapidScrollFrames++;
   if (rapid === 'arrow') metrics.rapidArrowFrames++;
 
+  const paging = localPaging(rapid);
   const needsRows = rowsDirty || rowWindowMoved(rapid);
   if (needsRows) {
-    const windowRows = rowsForScroll(layout, scrollY, rapid ? RAPID_AHEAD : MOUNT_AHEAD, rapid ? RAPID_BEHIND : MOUNT_BEHIND);
+    const compact = rapid && !paging;
+    const windowRows = rowsForScroll(layout, scrollY, compact ? RAPID_AHEAD : MOUNT_AHEAD, compact ? RAPID_BEHIND : MOUNT_BEHIND);
     materializeRows(windowRows.rows, true);
     mountedStart = windowRows.range.start;
     mountedEnd = windowRows.range.end;
     trimRows();
   }
-  if (!rapid && (needsRows || priorityDirty || thumbnailPriorityMoved())) {
+  if ((!rapid || paging) && (needsRows || priorityDirty || thumbnailPriorityMoved())) {
     syncThumbnailPriority(priorityDirty);
     priorityDirty = false;
   }
@@ -541,8 +557,9 @@ function renderCurrent() {
 
 function rowWindowMoved(rapid = rapidMode()) {
   const top = scrollY + viewportTop - filesDocumentTop;
-  const ahead = viewportHeight * (rapid ? .5 : THUMB_AHEAD_SCREENS);
-  const behind = viewportHeight * (rapid ? .2 : THUMB_BEHIND_SCREENS);
+  const compact = rapid && !localPaging(rapid);
+  const ahead = viewportHeight * (compact ? .5 : THUMB_AHEAD_SCREENS);
+  const behind = viewportHeight * (compact ? .2 : THUMB_BEHIND_SCREENS);
   const start = Math.max(0, top - (scrollDirection < 0 ? ahead : behind));
   const end = Math.min(layout.totalHeight, top + viewportHeight + (scrollDirection < 0 ? behind : ahead));
   return start < mountedStart || end > mountedEnd;
@@ -1026,6 +1043,11 @@ window.addEventListener('mochimono:media-size', () => {
   if (!model) return;
   clearTimeout(resizeTimer);
   resizeTimer = setTimeout(build, 40);
+});
+
+window.addEventListener('mochimono-viewer-return', () => {
+  priorityDirty = true;
+  scheduleRows(true);
 });
 
 window.addEventListener('mochimono:grid-fast-scroll-end', () => {

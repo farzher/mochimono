@@ -14,7 +14,7 @@ const CARD_PRELOAD_MARGIN = Math.max(900, Math.round(innerHeight * 2.25));
 const IMAGE_POOL_MAX = 512;
 const IMAGE_POOL_BYTES = 128 * 1024 * 1024;
 const MAX_IMAGE_LOADS = CLIENT ? 16 : 6;
-const NEAR_LOAD_LIMIT = CLIENT ? 3 : 2;
+const NEAR_LOAD_LIMIT = CLIENT ? 6 : 2;
 const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
 
 const states = new Map();
@@ -37,6 +37,7 @@ let poolBytes = 0;
 let activeImageLoads = 0;
 let loadTimer = 0;
 const motion = () => window.mochimonoStableGrid?.scrubbing?.() || window.mochimonoGridInteraction?.rapid?.();
+const paging = () => CLIENT && window.mochimonoGridInteraction?.rapidSource?.() === 'page' && !window.mochimonoStableGrid?.scrubbing?.();
 let checkTimer = 0;
 let checkAt = 0;
 let previewEvents = null;
@@ -274,9 +275,10 @@ function adoptPooledImage(card, hash, box) {
   return true;
 }
 
-async function revealLoadedImage(hash, card, image) {
+async function revealLoadedImage(hash, card, image, tier) {
   if (!image.isConnected || image.dataset.thumbHash !== hash || image.dataset.thumbDecoded === '1' || decodingImages.has(image)) return;
-  if (image.dataset.thumbLocal !== '1') {
+  // Loading the bytes offscreen doesn't guarantee the pixels are ready to paint.
+  if (tier === 1 || image.dataset.thumbLocal !== '1') {
     decodingImages.add(image);
     try { await image.decode(); }
     catch {
@@ -333,14 +335,23 @@ function canProbeLocal(file, state) {
   return CLIENT && !state.probedLocal && (!file || file.localManaged || file.browserSourceId || file.localAvailable === true);
 }
 
+function canLoadNearby() {
+  return (!motion() || paging()) && activeImageLoads < NEAR_LOAD_LIMIT && performance.now() >= prefetchAt;
+}
+
 function nextQueuedCard() {
+  const localOnly = paging();
   for (let tier = 0; tier < loadWork.length; tier++) {
-    if (tier === 1 && (motion() || activeImageLoads >= NEAR_LOAD_LIMIT || performance.now() < prefetchAt)) break;
+    if (tier === 1 && !canLoadNearby()) break;
     const queue = loadWork[tier];
     for (const card of queue) {
       if (!card.isConnected || (!prioritized.has(card) && !nearby.has(card) && !observedVisible.has(card))) {
         queue.delete(card);
         continue;
+      }
+      if (tier === 1 && localOnly) {
+        const hash = card.dataset.hash;
+        if (!states.get(hash)?.local && !window.mochimonoLibrary?.file?.(hash)?.localPreviewReady) continue;
       }
       queue.delete(card);
       return { card, tier };
@@ -388,11 +399,11 @@ function startImage(card, tier) {
   if (probe) image.dataset.thumbProbe = '1';
   const revision = local ? '' : card.dataset.previewRevision || state.revision || '';
   image.dataset.thumbRevision = revision;
-  try { image.fetchPriority = tier === 0 ? 'high' : 'low'; } catch {}
+  try { image.fetchPriority = tier === 0 ? 'high' : local ? 'auto' : 'low'; } catch {}
   state.loading = image;
   activeImageLoads++;
   image.onload = async () => {
-    try { await revealLoadedImage(image.dataset.thumbHash, card, image); }
+    try { await revealLoadedImage(image.dataset.thumbHash, card, image, tier); }
     finally { finishNetwork(image); }
   };
   image.onerror = () => failImage(card, image);
@@ -468,7 +479,7 @@ function failImage(card, image) {
 
 function scheduleImageLoads() {
   if (loadTimer || activeImageLoads >= imageLoadLimit()) return;
-  if (!loadWork[0].size && (!loadWork[1].size || motion() || activeImageLoads >= NEAR_LOAD_LIMIT || performance.now() < prefetchAt)) return;
+  if (!loadWork[0].size && (!loadWork[1].size || !canLoadNearby())) return;
   loadTimer = setTimeout(pumpImageLoads, 0);
 }
 

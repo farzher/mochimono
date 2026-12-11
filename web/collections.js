@@ -267,10 +267,12 @@ search.addEventListener('input', () => {
 });
 
 async function fileCollections(hash, signal) {
-  const manual = (await (CLIENT ? json(`/api/collections/file/${hash}`, { signal }) : hostedViewerDetails(hash, signal))).collections || [];
+  const manual = (await (CLIENT
+    ? clientMetadata(signal => json(`/api/collections/file/${hash}`, { signal }), { signal })
+    : hostedViewerDetails(hash, signal))).collections || [];
   if (!smartCollections.length || !window.mochimonoSearch?.matchesSmart) return { manual, smart: [] };
   let details;
-  try { details = await json(`/api/files/${hash}/details`, { signal }); }
+  try { details = await clientMetadata(signal => json(`/api/files/${hash}/details`, { signal }), { signal }); }
   catch { return { manual, smart: [] }; }
   const smart = smartCollections.filter(item => window.mochimonoSearch.matchesSmart(details, item.spec || {}));
   return { manual, smart };

@@ -22,6 +22,7 @@ let rapidSource = '';
 let rapidTimer = 0;
 let keyWatchdog = 0;
 let velocityUntil = 0;
+let pagingUntil = 0;
 let lastScrollY = scrollY;
 let lastScrollAt = performance.now();
 let pagesPerSecond = 0;
@@ -87,7 +88,7 @@ function layoutBlockingInteraction() {
 }
 
 function wantedRapidMode(now = performance.now()) {
-  if (pageRepeated) return 'page';
+  if (pageRepeated || now < pagingUntil) return 'page';
   if (heldArrowKeys.size && arrowRepeated) return 'arrow';
   if (now < velocityUntil) return 'scroll';
   return '';
@@ -95,7 +96,7 @@ function wantedRapidMode(now = performance.now()) {
 
 function scheduleRapidCheck() {
   if (rapidTimer || pageRepeated || arrowRepeated) return;
-  const wait = velocityUntil - performance.now();
+  const wait = Math.max(velocityUntil, pagingUntil) - performance.now();
   if (wait > 0) rapidTimer = setTimeout(() => {
     rapidTimer = 0;
     syncRapid();
@@ -148,7 +149,7 @@ function release() {
     schedule();
   }
   clearHeldNavigation();
-  velocityUntil = 0;
+  velocityUntil = pagingUntil = 0;
   clearTimeout(rapidTimer);
   rapidTimer = 0;
   syncRapid();
@@ -157,6 +158,7 @@ function release() {
 function holdPageKey(event) {
   heldPageKeys.add(event.key);
   if (event.repeat) pageRepeated = true;
+  if (CLIENT && (event.key === 'PageUp' || event.key === 'PageDown')) pagingUntil = performance.now() + RAPID_SCROLL_SETTLE_MS;
   armKeyWatchdog();
   pulse(180);
   syncRapid();
