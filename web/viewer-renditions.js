@@ -1,5 +1,5 @@
 import { previewUrl } from './preview-url.js';
-import { clientMetadata, hostedViewerDetails, invalidateHostedViewerDetails, viewerSignal } from './library-app.js';
+import { clientMetadata, hostedViewerDetails, invalidateHostedViewerDetails, viewerSignal, watchViewerImage } from './library-app.js';
 
 const CLIENT = document.documentElement.classList.contains('client-library');
 const viewer = document.querySelector('#viewer');
@@ -136,13 +136,14 @@ if (viewer && viewerOpen && viewerMedia && viewerMeta && actions) {
 
   function replaceImage(image, src) {
     const next = image.cloneNode(false);
+    next.removeAttribute('src');
     next.removeAttribute('data-full-src');
-    next.removeAttribute('data-original-error');
-    next.addEventListener('load', () => {
-      if (next.isConnected) viewerMedia.querySelector('.viewer-image-placeholder')?.remove();
-    }, { once:true });
-    next.src = src;
+    next.removeAttribute('data-viewer-full-failed');
+    next.removeAttribute('data-viewer-preview-pending');
+    viewerMedia.querySelector('.viewer-image-placeholder')?.remove();
     image.replaceWith(next);
+    watchViewerImage(next);
+    next.src = src;
     return next;
   }
 

@@ -1,7 +1,8 @@
 import { createHash } from 'node:crypto';
 import { createReadStream } from 'node:fs';
 import { stat } from 'node:fs/promises';
-import { DATA_DIR, db, json, now } from './lib/server-context.js';
+import { DATA_DIR, db, json, now, yieldToBrowse } from './lib/server-context.js';
+import { setImmediate as yieldToRequests } from 'node:timers/promises';
 import { objectPath, validHash, writeVerifiedObject } from './lib/store.js';
 import { handleCompressionServer } from './compression-server.js';
 import { handleRemoteRenditionServer } from './rendition-remote-server.js';
@@ -72,26 +73,34 @@ function catalogCheck() {
   }
 }
 
-async function scrub() {
+async function scrub(automatic = false) {
   if (run?.running) return;
-  const rows = db.prepare("SELECT hash, size FROM objects WHERE state = 'active' ORDER BY hash").all();
+  const total = db.prepare("SELECT COUNT(*) AS count FROM objects WHERE state='active'").get().count;
+  const page = db.prepare("SELECT hash,size FROM objects WHERE state='active' AND hash>? ORDER BY hash LIMIT 256");
   const startedAt = now();
-  run = { running: true, startedAt, checked: 0, total: rows.length, healthy: 0, bad: 0, current: '', error: '' };
+  run = { running: true, startedAt, checked: 0, total, healthy: 0, bad: 0, current: '', error: '' };
   setMeta('last_scrub_started_at', startedAt);
   db.prepare("DELETE FROM object_integrity WHERE hash NOT IN (SELECT hash FROM objects WHERE state = 'active')").run();
 
   try {
-    for (let index = 0; index < rows.length; index++) {
-      const row = rows[index];
-      run.current = row.hash;
-      const result = await checkObject(row);
-      recordResult(row.hash, result.status, result.error);
-      run.checked = index + 1;
-      if (result.status === 'healthy') run.healthy++;
-      else run.bad++;
-      await new Promise(resolve => setImmediate(resolve));
+    const yieldDisk = automatic ? yieldToBrowse : yieldToRequests;
+    let after = '';
+    for (;;) {
+      await yieldDisk();
+      const rows = page.all(after);
+      for (const row of rows) {
+        await yieldDisk();
+        run.current = after = row.hash;
+        const result = await checkObject(row);
+        recordResult(row.hash, result.status, result.error);
+        run.checked++;
+        if (result.status === 'healthy') run.healthy++;
+        else run.bad++;
+      }
+      if (rows.length < 256) break;
     }
 
+    await yieldDisk();
     const catalog = catalogCheck();
     const finishedAt = now();
     setMeta('last_scrub_at', finishedAt);
@@ -152,7 +161,7 @@ function maybeAutoScrub() {
   if (!AUTO_SCRUB_MS || run?.running) return;
   const previous = meta('last_scrub_at');
   const time = previous ? new Date(previous).getTime() : 0;
-  if (!time || Date.now() - time >= AUTO_SCRUB_MS) scrub().catch(error => console.error('Automatic integrity scrub failed', error));
+  if (!time || Date.now() - time >= AUTO_SCRUB_MS) scrub(true).catch(error => console.error('Automatic integrity scrub failed', error));
 }
 
 if (AUTO_SCRUB_MS) {

@@ -16,6 +16,8 @@ section.innerHTML = `
         <div class="backup-file-counts" data-backup-counts hidden></div>
       </div>
       <div class="backup-health-actions">
+        <button type="button" class="backup-toggle" data-coverage-toggle aria-expanded="false" hidden>Protection details</button>
+        <button type="button" class="backup-toggle" data-audit hidden>Check protection</button>
         <button type="button" class="backup-toggle" data-backup-toggle aria-expanded="false" aria-controls="backupDetails" hidden>Review</button>
         <button type="button" class="backup-toggle" data-map-toggle aria-expanded="false" aria-controls="storageMap" hidden>Storage map</button>
         <button type="button" class="secondary" data-backup-now hidden disabled>Back up now</button>
@@ -36,6 +38,8 @@ const counts = find('[data-backup-counts]');
 const attention = find('[data-backup-attention]');
 const more = find('#backupDetails');
 const toggle = find('[data-backup-toggle]');
+const coverageToggle = find('[data-coverage-toggle]');
+const audit = find('[data-audit]');
 const run = find('[data-backup-now]');
 const placeNames = document.querySelector('#backupPlaceNames');
 const runError = find('[data-backup-error]');
@@ -43,7 +47,7 @@ const control = (path, options) => backupRequest(`/api/client/protection/${path}
 const esc = value => String(value ?? '').replace(/[&<>"']/g, char => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[char]));
 const number = value => (Number(value) || 0).toLocaleString();
 const pathKey = path => String(path || '').replace(/[\\/]+$/, '').toLowerCase();
-let model, busy = false, timer, runningManual = false;
+let model, busy = false, timer, runningManual = false, showCoverage = false;
 
 function viewFiles(mode) {
   const library = document.querySelector('#filesFrame')?.contentWindow;
@@ -74,12 +78,11 @@ function render(localState, stats) {
     runError.textContent = '';
     setDetailsOpen(false);
     setMapOpen(false);
-    window.dispatchEvent(new CustomEvent('mochimono:protection-summary', {detail:{ summary:null }}));
     window.dispatchEvent(new CustomEvent('mochimono:backup-state', {detail:model}));
     return;
   }
 
-  const summary = model.summary;
+  const summary = showCoverage ? model.summary : null;
   const selected = (localState.settings.folders || []).filter(folder => folder.protected !== false);
   const browserRoots = [...pane.querySelectorAll('#folders [data-browser-folder][data-source-cloud="1"]')];
   const otherDeviceFolders = summary?.sources?.some(source => source.deviceName &&
@@ -91,14 +94,18 @@ function render(localState, stats) {
   const statsByPath = new Map(stats.map(stat => [pathKey(stat.path), stat]));
   const unchecked = selected.filter(folder => {
     const stat = statsByPath.get(pathKey(folder.path));
-    const source = summary?.sources?.find(item => item.deviceName === localState.settings.device && pathKey(item.rootPath) === pathKey(folder.path));
-    return !stat?.available || !stat.lastSynced || stat.lastError || stat.pending || source?.publishing ||
-      (stat.files > 0 && (!source || summary.sourceRevision == null || summary.sourceRevision !== stat.sourceRevision));
+    return !stat?.available || !stat.lastSynced || stat.lastError || stat.pending;
+  });
+  const coveragePending = summary && selected.some(folder => {
+    const stat = statsByPath.get(pathKey(folder.path));
+    if (!stat?.lastSynced || !stat.files) return false;
+    const source = summary.sources?.find(item => item.deviceName === localState.settings.device && pathKey(item.rootPath) === pathKey(folder.path));
+    return !source || source.publishing || summary.sourceRevision == null || summary.sourceRevision !== stat.sourceRevision;
   });
   for (const row of browserRoots) {
     const source = summary?.sources?.find(item => item.importId && item.importId === Number(row.dataset.folderImportId));
     if (row.dataset.sourceChecked !== '1' || row.dataset.sourceHealth !== 'ok' || row.matches('.source-busy,.source-queued') || source?.publishing ||
-        (Number(row.dataset.sourceFiles) > 0 && (!source || source.publishedAt < row.dataset.sourceSynced))) {
+        (summary && Number(row.dataset.sourceFiles) > 0 && (!source || source.publishedAt < row.dataset.sourceSynced))) {
       unchecked.push({path:row.dataset.browserPath, browserId:row.dataset.browserFolder});
     }
   }
@@ -109,8 +116,8 @@ function render(localState, stats) {
   update(placeNames, [...places.values()].sort().map(place => `<option value="${esc(place)}"></option>`).join(''));
   const active = localState.job?.status === 'running' ? localState.job : null;
   const job = active && (['protection', 'backup'].includes(active.type) || selected.some(folder => pathKey(folder.path) === pathKey(active.progress?.path))) ? active : null;
-  const working = runningManual || Boolean(job || model.coverageProgress);
-  const progress = job?.progress || model.coverageProgress;
+  const working = runningManual || Boolean(job);
+  const progress = job?.progress;
   const workingTitle = cloudFolderActivity(progress)?.label || progress?.phase || 'Backing up…';
   const retryAt = !working && model.coverageRetryAt;
   const coverageDetail = retryAt ? [
@@ -122,9 +129,21 @@ function render(localState, stats) {
     cloudBatchDetail(progress)
   ].filter(Boolean).join(' · ') : '';
   const hasWork = Boolean(working || summary?.files || selected.length || browserRoots.length);
+  coverageToggle.hidden = false;
+  audit.hidden = !showCoverage || !hasBackupFolders;
+  audit.disabled = Boolean(active);
   run.hidden = !hasWork;
   run.disabled = runningManual || Boolean(job) || !hasWork;
   run.textContent = run.disabled && working ? 'Working…' : 'Back up now';
+  if (!showCoverage) {
+    section.hidden = false;
+    counts.hidden = toggle.hidden = true;
+    setDetailsOpen(false);
+    health.hidden = !working;
+    update(health, working ? `<div class="backup-status-strip working"><strong>${esc(workingTitle)}</strong></div>` : '');
+    window.dispatchEvent(new CustomEvent('mochimono:backup-state', {detail:model}));
+    return;
+  }
   if (!summary) {
     const reconnect = model.summaryStatus === 401 || model.summaryStatus === 403;
     const slow = model.summaryStatus === 504;
@@ -149,14 +168,16 @@ function render(localState, stats) {
     : retryAt ? 'Coverage retry scheduled'
     : stats.some(stat => stat.retryAt) ? 'Backup retry scheduled'
     : unchecked.length ? 'Folder checks incomplete'
+    : coveragePending ? 'Protection check needed'
     : needsAttention ? 'Backup needs attention'
     : paused && hasWork ? 'Automatic backup paused'
     : !total ? ''
     : oneCopy ? 'Backup goals met' : 'Backups up to date';
-  const tone = working ? 'working' : retryAt || needsAttention || unchecked.length || paused || oneCopy ? 'needs' : total ? 'good' : '';
+  const tone = working ? 'working' : retryAt || unchecked.length || coveragePending ? 'needs'
+    : needsAttention || paused || oneCopy ? 'needs' : total ? 'good' : '';
   health.hidden = !title;
   update(health, title ? `<div class="backup-status-strip ${tone}"><strong>${esc(title)}</strong>${coverageDetail ? `<p>${esc(coverageDetail)}</p>` : ''}</div>` : '');
-  counts.hidden = !total || Boolean(unchecked.length);
+  counts.hidden = !total || Boolean(unchecked.length) || coveragePending;
   update(counts, [
     backupTotal
       ? (backedUp ? fileCount(backedUp, 'backed up', 'managed', { total:backupTotal }) : '')
@@ -178,28 +199,27 @@ function render(localState, stats) {
   update(attention, rows.join(''));
   toggle.hidden = !rows.length;
   if (toggle.hidden) setDetailsOpen(false);
-  section.hidden = mapToggle.hidden && health.hidden && counts.hidden && toggle.hidden && run.hidden && !runError.textContent;
-  window.dispatchEvent(new CustomEvent('mochimono:protection-summary', {detail:{ summary }}));
+  section.hidden = false;
   window.dispatchEvent(new CustomEvent('mochimono:backup-state', {detail:model}));
 }
 
 function unavailable(message = '', phase = '', reconnect = false, pending = false, slow = false, detail = '', retrying = false) {
   section.hidden = mapToggle.hidden && run.hidden && !phase;
   health.hidden = false;
-  const status = reconnect ? 'Reconnect to Cloud' : retrying ? 'Coverage retry scheduled' : pending ? 'Checking backup records…' : slow ? 'Cloud is slow to respond. Retrying…' : 'Cloud backup totals unavailable';
-  const note = [detail, message || (phase ? status : '')].filter(Boolean).join(' · ');
+  const status = reconnect ? 'Reconnect to Cloud' : retrying ? 'Coverage retry scheduled' : pending ? 'Loading protection details…' : slow ? 'Cloud is slow to respond' : 'Protection details unavailable';
+  const note = [detail, message || (phase && (reconnect || slow) ? status : '')].filter(Boolean).join(' · ');
   update(health, `<div class="backup-status-strip ${phase || (pending && !retrying) ? 'working' : 'needs'}"><strong>${esc(phase || status)}</strong>${note ? `<p>${esc(note)}</p>` : ''}</div>`);
   counts.hidden = toggle.hidden = true;
   setDetailsOpen(false);
-  window.dispatchEvent(new CustomEvent('mochimono:protection-summary', {detail:{ summary:null, pending }}));
 }
 
 async function refresh() {
   clearTimeout(timer);
   if (busy || document.hidden || pane.hidden) return;
   busy = true;
+  const requestedCoverage = showCoverage;
   try {
-    const [state, localState, stats] = await Promise.all([control('state'), backupRequest('/api/state?local=1'), backupRequest('/api/folder-stats')]);
+    const [state, localState, stats] = await Promise.all([control(requestedCoverage ? 'state?summary=1' : 'state'), backupRequest('/api/state?local=1'), backupRequest('/api/folder-stats')]);
     model = state;
     render(localState, stats.folders || []);
   } catch (failure) {
@@ -207,7 +227,10 @@ async function refresh() {
     window.dispatchEvent(new CustomEvent('mochimono:backup-state', {detail:null}));
   } finally {
     busy = false;
-    if (!document.hidden && !pane.hidden) timer = setTimeout(refresh, model?.summaryPending || model?.coverageProgress ? 5000 : model?.summaryStatus === 504 ? 15_000 : 60_000);
+    if (!document.hidden && !pane.hidden) {
+      if (requestedCoverage !== showCoverage) void refresh();
+      else if (showCoverage && model?.summaryPending && !model.coverageProgress) timer = setTimeout(refresh, 5000);
+    }
   }
 }
 
@@ -216,6 +239,19 @@ function setDetailsOpen(open) {
   toggle.setAttribute('aria-expanded', String(open));
 }
 toggle.onclick = () => setDetailsOpen(more.hidden);
+coverageToggle.onclick = () => {
+  showCoverage = !showCoverage;
+  coverageToggle.setAttribute('aria-expanded', String(showCoverage));
+  void refresh();
+};
+audit.onclick = async () => {
+  runError.textContent = '';
+  try {
+    await window.mochimonoBrowserFolders?.checkProtection?.();
+    await control('audit', { method:'POST', body:{} });
+    sourcesChanged();
+  } catch (error) { runError.textContent = error.message; }
+};
 
 function setMapOpen(open, source) {
   open = open && !mapToggle.hidden;
@@ -258,6 +294,11 @@ run.onclick = async () => {
   }
 };
 document.querySelector('#clientProtection')?.remove();
+window.addEventListener('mochimono:activity-model', ({ detail }) => {
+  if (!document.hidden && !pane.hidden && model && detail?.state?.settings) {
+    render(detail.state, detail.folders || []);
+  }
+});
 window.addEventListener('mochimono:protection-changed', refresh);
 window.addEventListener('mochimono:sources-changed', refresh);
 window.addEventListener('mochimono:storage-changed', refresh);

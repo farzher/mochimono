@@ -248,7 +248,7 @@ async function lightweightDrives() {
   }
   const backups = await backupLocations();
   return {
-    drives:backups.map(item => item.remote || {
+    drives:backups.map(item => ({
       id:item.meta?.id || item.path,
       name:item.meta?.name || item.path,
       lastSeen:item.meta?.lastBackupAt || null,
@@ -257,7 +257,7 @@ async function lightweightDrives() {
       verifiedCount:0,
       oldestVerifiedAt:item.local?.oldestVerification || null,
       lastVerifiedAt:item.meta?.lastVerifiedAt || null
-    })
+    }))
   };
 }
 
@@ -611,7 +611,7 @@ async function handleLocalApi(req, res, url) {
   if (req.method === 'GET' && url.pathname === '/api/backup/status') {
     const path = url.searchParams.get('path');
     if (!path) json(res, 400, { error:'Backup folder required' });
-    else json(res, 200, await backupStatus(path, false));
+    else json(res, 200, await backupStatus(path));
     return true;
   }
 

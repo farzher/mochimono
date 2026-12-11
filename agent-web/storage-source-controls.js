@@ -82,26 +82,13 @@ function decorate(onlyRow) {
     if (row.matches('.source-busy,.source-queued')) continue;
     const enabled = row.dataset.sourceCloud === '1';
     const detail = row.querySelector('[data-folder-coverage]');
-    const coverage = model?.summary?.sources?.find(item => item.importId && Number(item.importId) === Number(row.dataset.folderImportId));
     const issue = {warn:'Folder access needed',bad:enabled ? 'Backup incomplete' : 'Scan incomplete'}[row.dataset.sourceHealth];
     const checked = row.dataset.sourceChecked === '1' && row.dataset.sourceHealth === 'ok';
-    const stale = coverage?.publishing || (coverage && coverage.publishedAt < row.dataset.sourceSynced);
-    const files = Number(coverage?.files) || 0;
-    const protectedFiles = Number(coverage?.protectedFiles) || 0;
-    const showCoverage = enabled && checked && !stale && files > 0;
-    const backedUp = showCoverage && protectedFiles === files;
     const label = issue || (!enabled ? 'No backup'
-      : !model?.summary ? model?.summaryPending ? 'Checking backup records…' : 'Backup status unavailable'
-      : checked && !files && row.dataset.sourceFiles === '0' ? 'No selected files'
-      : showCoverage ? backedUp ? 'Backed up' : 'Needs backup'
-      : model.config.background === 'paused' ? 'Backup paused'
-      : stale ? 'Updating backup records…'
-      : 'No backup recorded');
-    const tone = backedUp ? 'good' : !issue && enabled && (stale || model?.summaryPending) ? 'working'
-      : issue || (enabled && label !== 'No selected files') ? 'warning' : '';
-    setFolderStatus(row, label, tone, showCoverage && !backedUp);
-    detail.textContent = issue && row.dataset.sourceHealth === 'bad' ? row.dataset.sourceError
-      : row.dataset.previewError || (showCoverage && !backedUp ? `${protectedFiles.toLocaleString()} of ${files.toLocaleString()} meet goal` : '');
+      : checked ? row.dataset.sourceFiles === '0' ? 'No selected files' : 'Cloud synced'
+      : model?.config.background === 'paused' ? 'Backup paused' : 'Not yet synced');
+    setFolderStatus(row, label, issue ? 'warning' : '');
+    detail.textContent = issue && row.dataset.sourceHealth === 'bad' ? row.dataset.sourceError : row.dataset.previewError || '';
     detail.hidden = !detail.textContent;
   }
 }
@@ -134,7 +121,7 @@ function openSettings(row) {
   const enabled = browserId ? sourceCloud === '1' : folderProtected === '1';
   const importId = Number(folderImportId);
   const rule = model?.rules?.find(rule => Number(rule.scopeId) === importId);
-  let goal = !enabled ? 'browse' : rule?.level || protectionLevel || (importId && !model?.summary ? 'checking' : 'normal');
+  let goal = !enabled ? 'browse' : rule?.level || protectionLevel || (importId && !model ? 'checking' : 'normal');
   current = {row,path,browserId,importId,enabled,goal,scope:sourceScope === 'all' ? 'all' : 'media',needsAccess:sourceHealth === 'warn',
     backupSchedule:row.dataset.backupSchedule === 'daily' ? 'daily' : 'on-change'};
   const title = document.createElement(browserId ? 'span' : 'button');

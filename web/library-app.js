@@ -1335,27 +1335,8 @@ function takeViewerPreview(file, signal) {
   return entry;
 }
 
-function holdViewerFrame(stage) {
-  if (document.documentElement.classList.contains('mochimono-sensitive-blur')) return null;
-  const existing = stage.querySelector('.viewer-frame-hold');
-  const previous = stage.querySelector('.viewer-image-placeholder img:not([hidden])') || stage.querySelector(':scope > img:not([data-original-error])');
-  if (!previous?.complete || !previous.naturalWidth) return existing;
-  const canvas = document.createElement('canvas');
-  const scale = Math.min(1, 1280 / Math.max(previous.naturalWidth, previous.naturalHeight));
-  canvas.width = Math.max(1, Math.round(previous.naturalWidth * scale));
-  canvas.height = Math.max(1, Math.round(previous.naturalHeight * scale));
-  canvas.className = 'viewer-frame-hold';
-  canvas.setAttribute('aria-hidden', 'true');
-  const context = canvas.getContext('2d');
-  if (!context) return existing;
-  context.drawImage(previous, 0, 0, canvas.width, canvas.height);
-  setTimeout(() => canvas.remove(), 350);
-  return canvas;
-}
-
-function viewerFrameReady(stage, media) {
+function viewerFrameReady(media) {
   if (!media.isConnected) return;
-  stage.querySelector('.viewer-frame-hold')?.remove();
   viewerFramePainted = true;
   scheduleViewerWarm();
 }
@@ -1363,6 +1344,48 @@ function viewerFrameReady(stage, media) {
 function viewerMeta(file) {
   const resolution = file.width && file.height ? `${file.width.toLocaleString()}×${file.height.toLocaleString()}` : '';
   return [formatBytes(file.size), resolution, shortDate(file)].filter(Boolean).join(' · ');
+}
+
+function viewerPlaceholder(media) {
+  const placeholder = document.createElement('span');
+  placeholder.className = 'viewer-image-placeholder';
+  const status = document.createElement('span');
+  status.className = 'viewer-media-status';
+  status.setAttribute('role', 'status');
+  status.dataset.loading = '';
+  const label = document.createElement('span');
+  label.textContent = 'Loading…';
+  status.append(label);
+  placeholder.append(status);
+  media.after(placeholder);
+  return { placeholder, status };
+}
+
+function viewerImageUnavailable(image) {
+  if (!image.isConnected) return;
+  image.dataset.viewerPending = '';
+  const status = image.nextElementSibling?.querySelector('.viewer-media-status') || viewerPlaceholder(image).status;
+  delete status.dataset.loading;
+  status.textContent = 'Image unavailable';
+}
+
+export function watchViewerImage(image) {
+  image.dataset.viewerPending = '';
+  viewerPlaceholder(image);
+  image.addEventListener('load', async () => {
+    if (!image.isConnected || !image.naturalWidth) return;
+    delete image.dataset.viewerPending;
+    if (image.nextElementSibling?.matches('.viewer-image-placeholder')) image.nextElementSibling.remove();
+    const src = image.src;
+    await image.decode().catch(() => {});
+    if (image.src === src) viewerFrameReady(image);
+  });
+  image.addEventListener('error', () => {
+    if (!image.isConnected) return;
+    image.dataset.viewerPending = '';
+    if (!image.dataset.fullSrc || image.hasAttribute('data-viewer-full-failed')) viewerImageUnavailable(image);
+    else if (!image.nextElementSibling?.matches('.viewer-image-placeholder')) viewerPlaceholder(image);
+  });
 }
 
 function loadFullViewerImage(file, preferredUrl) {
@@ -1377,7 +1400,6 @@ function loadFullViewerImage(file, preferredUrl) {
     if (selected?.hash !== hash || viewerImageLoad !== image || !shown.isConnected) return;
     shown.src = fullUrl;
     shown.removeAttribute('data-full-src');
-    shown.onerror = null;
     viewerImageLoad = null;
   };
   image.onload = async () => {
@@ -1392,7 +1414,12 @@ function loadFullViewerImage(file, preferredUrl) {
   image.onerror = () => {
     if (viewerImageLoad !== image) return;
     viewerImageLoad = null;
-    if (preferredUrl && selected?.hash === hash && shown.isConnected) loadFullViewerImage(file);
+    if (selected?.hash !== hash || !shown.isConnected || !shown.dataset.fullSrc) return;
+    if (preferredUrl) loadFullViewerImage(file);
+    else {
+      shown.dataset.viewerFullFailed = '';
+      if (shown.complete && !shown.naturalWidth && !shown.hasAttribute('data-viewer-preview-pending')) viewerImageUnavailable(shown);
+    }
   };
   image.src = fullUrl;
 }
@@ -1403,17 +1430,13 @@ function prepareClientViewerPreview(file, media, warmed) {
   const local = previewUrl(hash, '', true);
   const remote = file.previewReady && !file.localPreviewReady ? previewUrl(hash, file.previewRevision || '') : '';
   const displayed = window.mochimonoThumbnails?.displayedUrl?.(hash);
-  const placeholder = document.createElement('span');
-  placeholder.className = 'viewer-image-placeholder';
+  const { placeholder, status } = viewerPlaceholder(media);
+  media.dataset.viewerPending = '';
   const preview = warmed?.image || new Image();
-  const stage = media.parentElement;
   preview.alt = '';
   preview.fetchPriority = 'high';
   preview.hidden = true;
-  const status = document.createElement('span');
-  status.textContent = 'Loading original…';
-  placeholder.append(preview, status);
-  media.after(placeholder);
+  placeholder.prepend(preview);
 
   let originalFailed = false;
   const showThumbnail = () => {
@@ -1424,7 +1447,7 @@ function prepareClientViewerPreview(file, media, warmed) {
     preview.hidden = false;
     status.hidden = true;
     if (originalFailed) showThumbnail();
-    viewerFrameReady(stage, media);
+    viewerFrameReady(media);
   };
   preview.onload = () => { void preview.decode().then(showPreview, () => {}); };
   preview.onerror = () => {
@@ -1434,14 +1457,15 @@ function prepareClientViewerPreview(file, media, warmed) {
     const src = media.src;
     if (image) await media.decode().catch(() => {});
     if (!media.isConnected || media.src !== src) return;
-    delete media.dataset.originalError;
+    delete media.dataset.viewerPending;
     placeholder.remove();
-    viewerFrameReady(stage, media);
+    viewerFrameReady(media);
   });
   media.addEventListener('error', () => {
     if (!media.isConnected) return;
     originalFailed = true;
-    media.dataset.originalError = '';
+    media.dataset.viewerPending = '';
+    delete status.dataset.loading;
     status.textContent = 'Original unavailable';
     status.hidden = Boolean(preview.naturalWidth);
     showThumbnail();
@@ -1547,7 +1571,6 @@ function renderViewerState() {
   clearTimeout(viewerWarmTimer);
   viewerWarmTimer = 0;
   viewerFramePainted = false;
-  const previousFrame = kind(selected) === 'image' ? holdViewerFrame(stage) : null;
   cancelViewerRead();
   viewerRequests = new AbortController();
   const signal = viewerSignal();
@@ -1563,30 +1586,29 @@ function renderViewerState() {
   else open.href = objectUrl(selected);
   stage.innerHTML = viewerMedia(selected);
   const media = stage.firstElementChild;
-  if (previousFrame && media?.matches('img') && !warmed) stage.append(previousFrame);
   if (CLIENT && media?.matches('img,video')) prepareClientViewerPreview(selected, media, warmed);
-  if (!CLIENT && media?.matches('img')) {
-    media.addEventListener('load', async () => {
-      const src = media.src;
-      await media.decode().catch(() => {});
-      if (!signal.aborted && media.src === src) viewerFrameReady(stage, media);
-    }, { signal });
-  }
+  if (!CLIENT && media?.matches('img')) watchViewerImage(media);
   if (!CLIENT && warmed && media?.matches('img')) {
     media.dataset.previewRevision = selected.previewRevision || '';
     media.src = warmed.url;
   } else if (!CLIENT && selected.previewReady && ['image', 'video'].includes(kind(selected))) {
     const { hash, previewRevision } = selected;
     media.dataset.previewRevision = previewRevision || '';
+    if (media.matches('img')) media.dataset.viewerPreviewPending = '';
     void hostedPreview(hash, previewRevision, previewUrl(hash, previewRevision), signal, 'high').then(url => {
       if (url.startsWith('blob:')) {
         if (signal.aborted) { URL.revokeObjectURL(url); return; }
         signal.addEventListener('abort', () => URL.revokeObjectURL(url), { once:true });
       }
       if (signal.aborted || !media.isConnected) return;
+      delete media.dataset.viewerPreviewPending;
       if (media.matches('video')) media.poster = url;
       else if (media.dataset.fullSrc || open.hidden) media.src = url;
-    }).catch(() => {});
+    }).catch(() => {
+      delete media.dataset.viewerPreviewPending;
+      if (!signal.aborted && media.matches('img:not([src])') &&
+          (!media.dataset.fullSrc || media.hasAttribute('data-viewer-full-failed'))) viewerImageUnavailable(media);
+    });
   } else if (open.hidden && ['image', 'video'].includes(kind(selected))) {
     const { hash } = selected;
     const signal = viewerSignal();

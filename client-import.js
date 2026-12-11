@@ -46,12 +46,13 @@ async function importIdentity(body) {
 async function startImport(req, res) {
   const body = await readJson(req, 128 * 1024);
   const localOnly = body.browser === true && body.cloud !== true;
-  const importId = localOnly ? 0 : await importIdentity(body);
+  const registered = body.browser === true && Number.isSafeInteger(body.importId) && body.importId > 0;
+  const importId = localOnly ? 0 : registered ? body.importId : await importIdentity(body);
   const label = String(body.label || 'Drop').slice(0, 200);
   const rootPath = String(body.rootPath || label).slice(0, 2000);
   const scope = String(body.scope || '').toLowerCase() === 'all' ? 'all' : 'media';
   const id = randomUUID();
-  if (!localOnly) {
+  if (!localOnly && !registered) {
     await api('/api/import-roots', {
       method: 'POST',
       body: { roots: [{ importId, deviceName: settings.device, rootPath }] }
@@ -61,7 +62,7 @@ async function startImport(req, res) {
     }
   }
 
-  sessions.set(id, { importId, localOnly, oneTime:body.oneTime === true, createdAt:Date.now(), label, rootPath, seen:new Set() });
+  sessions.set(id, { importId, localOnly, oneTime:body.oneTime === true, createdAt:Date.now(), label, rootPath });
   return json(res, 200, { session:id, importId, scope, localOnly });
 }
 
@@ -82,7 +83,6 @@ async function importFile(req, res, url) {
       size += chunk.length;
     }
     const hash = digest.digest('hex');
-    session.seen.add(relative);
     return json(res, 200, {
       hash, name, path:relative, size, mime, mtime,
       existing:false, ignored:false, previous:[], localOnly:true
@@ -102,16 +102,14 @@ async function importFile(req, res, url) {
   try {
     await pipeline(req, meter, createWriteStream(temp, { flags: 'wx' }));
     const hash = digest.digest('hex');
-    session.seen.add(relative);
-
-    const checked = await api('/api/objects/check', { method: 'POST', body: { hashes: [hash] } });
+    const checked = await api(session.oneTime ? '/api/objects/check' : '/api/objects/presence', { method: 'POST', body: { hashes: [hash] } });
     const missing = (checked.missing || []).includes(hash);
     const ignored = (checked.ignored || []).includes(hash);
     let previous = [];
     let metadata;
     let previewReady;
 
-    if (!missing) {
+    if (session.oneTime && !missing) {
       try { previous = (await api(`/api/files/${hash}/details`)).sources || []; } catch {}
     }
 
@@ -149,41 +147,6 @@ async function importFile(req, res, url) {
     return json(res, 200, { hash, name, path:relative, size, mime, mtime, date, existing:!missing, ignored, previous, previewReady });
   } finally {
     await rm(temp, { force: true }).catch(() => {});
-  }
-}
-
-async function markSeen(req, res, url) {
-  const session = sessions.get(String(url.searchParams.get('session') || ''));
-  if (!session) return json(res, 410, { error: 'Import session expired' });
-  const body = await readJson(req, 2 * 1024 * 1024);
-  if (!Array.isArray(body.paths) || body.paths.length > 4000) return json(res, 400, { error: 'paths must be an array of at most 4000 entries' });
-  for (const path of body.paths) session.seen.add(cleanRelative(path));
-  json(res, 200, { ok:true, count:body.paths.length });
-}
-
-async function finishImport(req, res, url) {
-  const sessionId = String(url.searchParams.get('session') || '');
-  const session = sessions.get(sessionId);
-  if (!session) return json(res, 410, { error: 'Import session expired' });
-
-  if (session.localOnly) {
-    sessions.delete(sessionId);
-    return json(res, 200, { ok:true, importId:0, seen:session.seen.size, removed:0, localOnly:true });
-  }
-
-  let removed = 0;
-  try {
-    const current = await api(`/api/imports/${session.importId}/source-paths`, { signal:AbortSignal.timeout(15_000) });
-    const missing = (current.paths || []).filter(path => !session.seen.has(String(path)));
-    for (let offset = 0; offset < missing.length; offset += 2000) {
-      const batch = missing.slice(offset, offset + 2000);
-      const result = await api(`/api/imports/${session.importId}/source-paths/remove`, { method:'POST', body:{ paths:batch } });
-      removed += Number(result.count) || 0;
-    }
-    sessions.delete(sessionId);
-    json(res, 200, { ok:true, importId:session.importId, seen:session.seen.size, removed });
-  } catch (error) {
-    json(res, error.status || 500, { error:error.message || 'Could not finish folder sync' });
   }
 }
 
@@ -308,12 +271,9 @@ export async function handleClientImport(req, res, url) {
     await importFile(req, res, url);
     return true;
   }
-  if (req.method === 'POST' && url.pathname === '/api/client/import/seen') {
-    await markSeen(req, res, url);
-    return true;
-  }
   if (req.method === 'POST' && url.pathname === '/api/client/import/finish') {
-    await finishImport(req, res, url);
+    sessions.delete(String(url.searchParams.get('session') || ''));
+    json(res, 200, { ok:true });
     return true;
   }
   const browserHeicThumb = /^\/api\/client\/browser-heic-thumb\/([a-f0-9]{64})$/.exec(url.pathname);

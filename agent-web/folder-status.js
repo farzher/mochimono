@@ -42,7 +42,7 @@ export function cloudFolderActivity(progress) {
   const files = progress?.backupFiles;
   if (!files?.total) return null;
   const { phase } = progress;
-  if (phase !== 'Uploading to Cloud' && !['Publishing Cloud catalog', 'Retrying Cloud catalog'].includes(phase)) return null;
+  if (phase !== 'Uploading to Cloud' && !['Checking Cloud copies', 'Retrying Cloud check', 'Saving Cloud changes', 'Retrying Cloud changes'].includes(phase)) return null;
   const uploading = phase === 'Uploading to Cloud';
   const label = uploading ? 'Uploading originals' : phase;
   const done = uploading ? files.done : progress.checked;

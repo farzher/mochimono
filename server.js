@@ -6,7 +6,7 @@ import http from 'node:http';
 import { pipeline } from 'node:stream/promises';
 import { backupCatalog, catalogVisible, originalStored, sourceUpsert } from './lib/db.js';
 import { objectPath, readObject, removeObject, validHash, writeVerifiedObject } from './lib/store.js';
-import { DATA_DIR, TOKEN, db, json, now, readJson, requireAuth } from './lib/server-context.js';
+import { DATA_DIR, TOKEN, db, json, now, readJson, requireAuth, prioritizeBrowseRead } from './lib/server-context.js';
 import { handleServerAuth } from './server-auth.js';
 import { initializeQuota, quotaStats } from './lib/server-quota.js';
 import { serveWeb } from './lib/server-web.js';
@@ -17,7 +17,7 @@ import { handleMetadata } from './metadata-server.js';
 import { sourceTimeline } from './web/local-date.js';
 import { handleIntegrity } from './integrity-server.js';
 import { handleCompressionServer } from './compression-server.js';
-import { handleBrowse, prioritizeBrowseRead } from './browse-server.js';
+import { handleBrowse } from './browse-server.js';
 import { handleRepresentationPolicyServer } from './representation-policy-server.js';
 import { handleSourceScopeServer } from './source-scope-server.js';
 import { startServerThumbnailWorker } from './lib/server-thumbnail-worker.js';
@@ -494,8 +494,11 @@ const server = http.createServer({ requestTimeout:30 * 60_000 }, async (req, res
       if (read && /^\/api\/(?:thumbs|objects|browse\/file|representations)\/[a-f0-9]{64}(?:\/|$)/.test(url.pathname)) {
         prioritizeBrowseRead(res);
       }
-      const catalogOnly = req.method === 'POST' && /^\/api\/(?:thumbs\/check|objects\/check|sources(?:\/publish)?|imports(?:\/\d+)?|import-roots|import-scope|file-dates|media-metadata\/[a-f0-9]{64}|protection\/(?:plan|rules\/import\/\d+|(?:intents|source-replicas|source-coverage)\/[^/]+))$/.test(url.pathname);
-      const needsInventory = read ? ['/api/stats', '/api/catalog/export'].includes(url.pathname) : !catalogOnly;
+      const catalogOnly = req.method === 'POST' && /^\/api\/(?:thumbs\/check|objects\/(?:presence|check)|sources(?:\/publish)?|imports(?:\/\d+)?|import-roots|import-scope|file-dates|media-metadata\/[a-f0-9]{64}|protection\/(?:plan|rules\/import\/\d+|(?:intents|source-replicas|source-coverage)\/[^/]+))$/.test(url.pathname);
+      const metadataWrite = (req.method === 'POST' && (url.pathname === '/api/drives/register' ||
+        /^\/api\/(?:drives\/[^/]+\/replicas(?:\/remove)?|imports\/\d+\/source-paths\/remove|protection\/(?:locations\/[^/]+|source-replicas\/[^/]+\/remove|(?:source-)?deletions\/[^/]+\/ack|lifecycle))$/.test(url.pathname))) ||
+        (req.method === 'DELETE' && /^\/api\/drives\/[^/]+$/.test(url.pathname));
+      const needsInventory = read ? ['/api/stats', '/api/catalog/export'].includes(url.pathname) : !catalogOnly && !metadataWrite;
       if (needsInventory) await ensureQuota();
       if (res.destroyed) return;
       if (req.method === 'POST' && ['/api/objects/check', '/api/sources', '/api/sources/publish'].includes(url.pathname)) lastBackupRequestAt = Date.now();

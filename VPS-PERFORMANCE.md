@@ -13,6 +13,13 @@ The local-only Windows Agent was responsive. Hosted browsing and Cloud backups o
 
 ## Changes and next steps
 
+### Change-only Cloud sync — Agent update and VPS redeploy
+
+- The Cloud restore catalog is the only path inventory written by ordinary sync. The Agent saves changed path confirmations locally; periodic presence checks batch distinct hashes against committed, healthy catalog entries without probing the blob files. New paths to existing content reuse the blob. Local deletion does not prune restore paths or remove data from Cloud.
+- `Cloud synced` confirms the originals and restore paths, not the multi-copy goal. The Agent does not publish a separate protection inventory while idle with Cloud alone. Open Protection details for accounting, and use Check protection to refresh source coverage. USB, peer and Friend Drive placement still use their separate protection records when needed.
+- Listing attached drives is read-only. Registrations used for planning no longer calculate drive totals, and catalog-only operations no longer trigger quota inventory. Automatic scrubs still read and hash stored files, but page the catalog and yield to foreground media reads. Uploads still require SHA-256 verification and durable install; restores and direct storage checks still inspect storage. Freeing a local original still requires reachable, independently verified copies.
+- No follow-up measurements were taken. These changes remove work that could contribute to stalls; they do not establish the cause of the measured VPS I/O wait.
+
 ### Cold opens and Cloud backup
 
 - Hosted libraries default to the same Newest timeline as the Agent. A saved outline can open immediately after session confirmation; a cold Newest view still needs the full outline for correct ordering. Recently added and Largest can paint the first batch early. The loading state is visible once access is confirmed, and storage usage only loads when Storage and protection is opened. A catalog stream still delivering data no longer hits a total-duration cutoff.

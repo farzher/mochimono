@@ -76,7 +76,7 @@ function render() {
     const recorded = map?.folders.find(item => folder.browser ? folder.importId && folder.importId === item.importId : item.deviceName === folder.device && item.path === folder.path);
     const goal = recorded?.goal || folder.base;
     if (!recorded?.files && (goal === 'disposable' || folder.otherDevice)) return '';
-    const sourceRevision = model?.summary?.sourceRevision;
+    const sourceRevision = inventory.sourceRevision;
     const fresh = folder.browser ? recorded?.publishedAt >= folder.lastSynced : sourceRevision != null && sourceRevision === folder.sourceRevision;
     const current = folder.checked && fresh && recorded && !recorded.publishing && recorded.indexed === folder.files && !recorded.unchecked;
     const total = folder.files === 0 ? 0 : recorded?.files;
@@ -208,8 +208,9 @@ export function setStorageMapOpen(open, source) {
 
 export function updateStorageMap(detail) {
   state = detail;
-  refresh();
+  if (!storageMap.hidden && inventory) render();
 }
+window.addEventListener('mochimono:protection-changed', () => refresh());
 
 window.addEventListener('mochimono:storage-map-locations', event => { locations = event.detail; if (!storageMap.hidden && !list.hidden) render(); });
 drives.addEventListener('click', event => {

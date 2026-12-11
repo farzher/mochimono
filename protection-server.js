@@ -1,11 +1,9 @@
-import { db, json, now, readJson, DATA_DIR, devPreview, catalogVersion } from './lib/server-context.js';
+import { db, json, now, readJson, DATA_DIR, devPreview, catalogVersion, yieldToBrowse as yieldToRequests } from './lib/server-context.js';
 import { objectPath, removeObject } from './lib/store.js';
 import { stat } from 'node:fs/promises';
-import { setImmediate as yieldToRequests } from 'node:timers/promises';
-import { cleanupThumbnail, PRIORITY_WINDOW_MS, THUMB_VERSION } from './thumbnail-server.js';
+import { cleanupThumbnail, THUMB_VERSION } from './thumbnail-server.js';
 import { BACKUP_TARGETS, evaluateBackup } from './lib/backup-health.js';
 import { storageIdentity } from './lib/storage-identity.js';
-import { inventoriedMediaSize } from './lib/server-quota.js';
 import { catalogVisible, originalStored, sourceUpsert } from './lib/db.js';
 
 const LEVELS = ['disposable', 'normal', 'important', 'critical'];
@@ -239,8 +237,7 @@ function sourcePlacementFor(device){
   return placement;
 }
 
-function normalizeLocation(id, input = {}) {
-  const previous = db.prepare('SELECT * FROM storage_locations WHERE id = ?').get(id);
+function normalizeLocation(id, input, previous) {
   const kind = ['primary','source','backup','peer'].includes(input.kind)
     ? input.kind
     : previous?.kind || (id === 'primary' ? 'primary' : 'backup');
@@ -260,23 +257,31 @@ function normalizeLocation(id, input = {}) {
 }
 
 function saveLocation(id, input = {}) {
-  const value = normalizeLocation(id, input);
-  const metadataOnly=input.machine===undefined&&input.failureDomain===undefined&&input.place===undefined;
-  const seen=metadataOnly?db.prepare('SELECT last_seen AS seen FROM storage_locations WHERE id=?').get(id)?.seen:null;
+  const current = db.prepare('SELECT * FROM storage_locations WHERE id=?').get(id);
+  const value = normalizeLocation(id, input, current);
+  const metadataOnly = input.machine === undefined && input.failureDomain === undefined && input.place === undefined;
+  const material = !current || current.name !== value.name || current.kind !== value.kind || current.device_name !== value.deviceName ||
+    current.site !== value.site || current.reliability !== value.reliability || Boolean(current.remote) !== value.remote || Boolean(current.encrypted) !== value.encrypted;
+  const recent = current?.last_seen > new Date(Date.now() - 60_000).toISOString();
+  const seen = !material && (metadataOnly || recent) ? current.last_seen : now();
   db.prepare(`
     INSERT INTO storage_locations(id,name,kind,device_name,site,reliability,remote,encrypted,last_seen)
     VALUES(?,?,?,?,?,?,?,?,?)
     ON CONFLICT(id) DO UPDATE SET
       name=excluded.name, kind=excluded.kind, device_name=excluded.device_name, site=excluded.site,
       reliability=excluded.reliability, remote=excluded.remote, encrypted=excluded.encrypted, last_seen=excluded.last_seen
-  `).run(value.id, value.name, value.kind, value.deviceName, value.site, value.reliability, Number(value.remote), Number(value.encrypted), seen || now());
+    WHERE (name,kind,device_name,site,reliability,remote,encrypted,last_seen) IS NOT
+      (excluded.name,excluded.kind,excluded.device_name,excluded.site,excluded.reliability,excluded.remote,excluded.encrypted,excluded.last_seen)
+  `).run(value.id, value.name, value.kind, value.deviceName, value.site, value.reliability, Number(value.remote), Number(value.encrypted), seen);
   const previous = db.prepare('SELECT * FROM storage_placement WHERE location_id=?').get(id);
-  db.prepare(`INSERT INTO storage_placement(location_id,machine,failure_domain,place) VALUES(?,?,?,?)
-    ON CONFLICT(location_id) DO UPDATE SET machine=excluded.machine,failure_domain=excluded.failure_domain,place=excluded.place`)
+  const placement = db.prepare(`INSERT INTO storage_placement(location_id,machine,failure_domain,place) VALUES(?,?,?,?)
+    ON CONFLICT(location_id) DO UPDATE SET machine=excluded.machine,failure_domain=excluded.failure_domain,place=excluded.place
+    WHERE (machine,failure_domain,place) IS NOT (excluded.machine,excluded.failure_domain,excluded.place)`)
     .run(id, String(input.machine ?? previous?.machine ?? '').slice(0,240), String(input.failureDomain ?? previous?.failure_domain ?? '').slice(0,300), String(input.place ?? previous?.place ?? '').trim().slice(0,120));
-  if (input.recoveryReady !== undefined) db.prepare(`INSERT INTO storage_recovery(location_id,key_saved) VALUES(?,?)
-    ON CONFLICT(location_id) DO UPDATE SET key_saved=excluded.key_saved`).run(id,Number(input.recoveryReady===true));
-  invalidate();
+  const recovery = input.recoveryReady === undefined ? null : db.prepare(`INSERT INTO storage_recovery(location_id,key_saved) VALUES(?,?)
+    ON CONFLICT(location_id) DO UPDATE SET key_saved=excluded.key_saved WHERE key_saved IS NOT excluded.key_saved`)
+    .run(id, Number(input.recoveryReady === true));
+  if (material || placement.changes || recovery?.changes) invalidate();
   return locationJson(db.prepare('SELECT * FROM storage_locations WHERE id=?').get(id));
 }
 
@@ -629,7 +634,7 @@ function protectionSnapshot(simulated = false, readOnly = false, hashes = null, 
 function protectionSummary() {
   if (summaryCache) {
     const age = Date.now() - summaryCache.at;
-    if (age < 15_000 || (age < 5 * 60_000 && summaryCache.version === catalogVersion())) return summaryCache.value;
+    if (age < 15_000 || summaryCache.version === catalogVersion()) return summaryCache.value;
   }
   for (const [key, until] of sourcePublications) if (until <= Date.now()) sourcePublications.delete(key);
   if (sourcePublications.size) return null;
@@ -1094,10 +1099,10 @@ export function registerProtectionStorage(id, input) {
 }
 
 export function removeProtectionStorage(id) {
-  db.prepare('DELETE FROM storage_locations WHERE id=?').run(String(id));
-  db.prepare('DELETE FROM storage_placement WHERE location_id=?').run(String(id));
-  db.prepare('DELETE FROM storage_recovery WHERE location_id=?').run(String(id));
-  invalidate();
+  const location = db.prepare('DELETE FROM storage_locations WHERE id=?').run(String(id));
+  const placement = db.prepare('DELETE FROM storage_placement WHERE location_id=?').run(String(id));
+  const recovery = db.prepare('DELETE FROM storage_recovery WHERE location_id=?').run(String(id));
+  if (location.changes || placement.changes || recovery.changes) invalidate();
 }
 
 const publishObject = db.prepare(`INSERT INTO objects(hash,size,mime,state,created_at) VALUES(?,?,?,'deleted',?)
@@ -1106,10 +1111,9 @@ const publishObject = db.prepare(`INSERT INTO objects(hash,size,mime,state,creat
 const stageOriginal = db.prepare('INSERT OR IGNORE INTO pending_originals(hash) VALUES(?)');
 const publishSource = sourceUpsert(db);
 
-async function checkCloudObjects(req, res, publish) {
+async function checkCloudObjects(req, res, publish, verifyStorage) {
   const started = Date.now();
   const body = await readJson(req);
-  const bodyReadAt = Date.now();
   const bad = error => json(res, 400, { error });
   if (!Array.isArray(body.hashes) || body.hashes.length > 1000 || body.hashes.some(hash => typeof hash !== 'string' || !validHash(hash))) {
     return bad('hashes must be an array of at most 1000 SHA-256 hashes');
@@ -1128,79 +1132,66 @@ async function checkCloudObjects(req, res, publish) {
     }
     if (!Number.isInteger(importId) || !db.prepare('SELECT 1 FROM imports WHERE id=?').get(importId)) return bad('Valid importId is required');
     records = new Map(sources.map(source => [source.hash, source]));
-    if ([...hashes].some(hash => !records.has(hash))) return bad('Checked hashes must appear in sources');
+    if (new Set([...hashes, ...records.keys()]).size > 1000) return bad('At most 1000 distinct hashes per batch');
   }
-  const includePreviews = publish || body.includePreviews === true;
-  const rows = db.prepare(`SELECT h.value AS hash,o.size,o.state,
+  // Routine sync trusts the catalog. Restore and explicit checks still probe disk.
+  const rows = db.prepare(`SELECT h.value AS hash${verifyStorage ? ',o.size' : ''},
     (EXISTS(SELECT 1 FROM ignored_hashes WHERE hash=h.value) OR
      EXISTS(SELECT 1 FROM protection_trash WHERE object_hash=h.value) OR
      EXISTS(SELECT 1 FROM source_deletions WHERE object_hash=h.value)) AS suppressed,
-    (${originalStored}) AS available
-    ${includePreviews ? ', t.object_hash IS NOT NULL AS previewReady' : ''}
-    ${publish ? ', r.requested_at AS requestedAt' : ''}
+    (${originalStored}) AS available, ${catalogVisible('o')} AS published
+    ${publish ? ', t.object_hash IS NOT NULL AS previewReady' : ''}
     FROM json_each(?) h LEFT JOIN objects o ON o.hash=h.value
-    ${includePreviews ? `LEFT JOIN thumbnails t ON t.object_hash=o.hash AND t.version=${THUMB_VERSION} AND ${catalogVisible('o')}` : ''}
-    ${publish ? 'LEFT JOIN thumbnail_requests r ON r.object_hash=o.hash' : ''}
-  `).all(JSON.stringify(records ? [...records.keys()] : [...hashes]));
+    ${publish ? `LEFT JOIN thumbnails t ON t.object_hash=o.hash AND t.version=${THUMB_VERSION} AND ${catalogVisible('o')}` : ''}
+  `).all(JSON.stringify([...new Set([...hashes, ...(records?.keys() || [])])]));
   const ignored = new Set(rows.filter(row => row.suppressed).map(row => row.hash));
-  if (publish) {
+  let savedPaths = 0;
+  if (publish && sources.some(source => !ignored.has(source.hash))) {
     const timestamp = now();
     db.exec('BEGIN IMMEDIATE');
     try {
-      for (const { hash, state, suppressed } of rows) {
-        if (suppressed || state === 'active') continue;
+      for (const { hash, published, suppressed } of rows) {
+        if (suppressed || published || !records.has(hash)) continue;
         const { size, mime } = records.get(hash);
         publishObject.run(hash, size, mime, timestamp);
         stageOriginal.run(hash);
       }
       for (const source of sources) if (!ignored.has(source.hash)) {
-        publishSource.run(source.hash, importId, source.path, source.filename, source.mtime || null, timestamp);
+        savedPaths += Number(publishSource.run(source.hash, importId, source.path, source.filename, source.mtime || null, timestamp).changes);
       }
       db.exec('COMMIT');
     } catch (error) { db.exec('ROLLBACK'); throw error; }
   }
   const checked = rows.filter(row => hashes.has(row.hash) && !row.suppressed);
-  const active = new Set();
-  const diskChecks = [];
-  for (const row of checked) {
-    if (!row.available) continue;
-    const path = objectPath(DATA_DIR, row.hash);
-    // Use an existing quota inventory, but don't start a full media scan
-    // just to check this batch. Explicit checks still inspect the filesystem.
-    if (publish && inventoriedMediaSize(path) === row.size) active.add(row.hash);
-    else diskChecks.push({ ...row, path });
-  }
-  const inventoryHits = active.size;
-  const catalogReadAt = Date.now();
-  let at = 0, diskError;
-  await Promise.all(Array.from({ length:Math.min(4,diskChecks.length) }, async () => {
-    while (!res.destroyed && !diskError && at < diskChecks.length) {
-      const { hash, path, size } = diskChecks[at++];
-      try {
-        const info = await stat(path);
-        if (info.isFile() && info.size === size) active.add(hash);
-      } catch (error) {
-        if (error.code !== 'ENOENT') diskError = error;
+  if (verifyStorage) {
+    let at = 0;
+    const candidates = checked.filter(row => row.available);
+    await Promise.all(Array.from({ length:Math.min(4, candidates.length) }, async () => {
+      while (!res.destroyed && at < candidates.length) {
+        const row = candidates[at++];
+        try {
+          const file = await stat(objectPath(DATA_DIR, row.hash));
+          row.available = file.isFile() && file.size === row.size;
+        } catch (error) {
+          if (error.code !== 'ENOENT') throw Object.assign(new Error('Could not check server storage'), { status:503, cause:error });
+          row.available = false;
+        }
       }
-    }
-  }));
-  if (diskError && !res.destroyed) {
-    console.error('Cloud object check could not read storage:', diskError);
-    return json(res, 503, { error:'Could not check server storage. Try again shortly.' });
+    }));
   }
-  if (Date.now() - started >= 5000) console.warn(`Cloud ${publish ? 'publish' : 'check'} (${rows.length} hashes, ${inventoryHits} inventory hits, ${at} disk checks): body ${bodyReadAt - started} ms, catalog ${catalogReadAt - bodyReadAt} ms, disk ${Date.now() - catalogReadAt} ms`);
   if (res.destroyed) return;
-  const demandSince = publish && new Date(Date.now() - PRIORITY_WINDOW_MS).toISOString();
-  json(res, 200, { known:[...active], missing:checked.filter(row => !active.has(row.hash)).map(row => row.hash), ignored:[...ignored],
-    ...(includePreviews ? { previewReady:checked.filter(row => row.previewReady).map(row => row.hash) } : {}),
-    ...(publish ? { requested:checked.filter(row => row.requestedAt >= demandSince && !row.previewReady)
-      .sort((a,b) => b.requestedAt.localeCompare(a.requestedAt)).map(row => row.hash) } : {}) });
+  if (Date.now() - started >= 5000) console.warn(`Cloud ${publish ? 'publish' : verifyStorage ? 'storage check' : 'presence'} (${rows.length} hashes): ${Date.now() - started} ms`);
+  json(res, 200, { known:checked.filter(row => row.available).map(row => row.hash),
+    missing:checked.filter(row => !row.available).map(row => row.hash), ignored:[...ignored],
+    unpublished:checked.filter(row => !row.published && !records?.has(row.hash)).map(row => row.hash),
+    ...(publish ? { savedPaths, previewReady:rows.filter(row => !row.suppressed && row.previewReady).map(row => row.hash) } : {}) });
 }
 
 export async function handleProtectionServer(req, res, url) {
   const publish = url.pathname === '/api/sources/publish';
-  if (req.method === 'POST' && (publish || url.pathname === '/api/objects/check')) {
-    await checkCloudObjects(req, res, publish);
+  const verifyStorage = url.pathname === '/api/objects/check';
+  if (req.method === 'POST' && (publish || verifyStorage || url.pathname === '/api/objects/presence')) {
+    await checkCloudObjects(req, res, publish, verifyStorage);
     return true;
   }
 
@@ -1376,7 +1367,7 @@ export async function handleProtectionServer(req, res, url) {
     if (currentScan('intents') !== base || currentScan('replicas') !== base || !location ||
         !completeIntents.get(device)?.complete || !completeReplicas.get(device)?.complete) throw coverageConflict();
     if (!entries.length && !removedPaths.length && !addedHashes.length && !removedHashes.length) {
-      return void json(res,200,{ unknown:[] });
+      return void json(res,200,{ scanId:base, unknown:[] });
     }
 
     // Nothing in a delta changes a stored original. Apply both coverage inventories together.
@@ -1394,8 +1385,10 @@ export async function handleProtectionServer(req, res, url) {
         changedReplicas = true;
       }
       for (const hash of removedHashes) if (removeReplica.run(device, hash).changes) changedReplicas = true;
-      saveCoverageVersion.run(device, 'intents', scanId);
-      saveCoverageVersion.run(device, 'replicas', scanId);
+      if (changedIntents || changedReplicas) {
+        saveCoverageVersion.run(device, 'intents', scanId);
+        saveCoverageVersion.run(device, 'replicas', scanId);
+      }
       if (changedIntents) bumpCatalog();
       db.exec('COMMIT');
     } catch (error) {
@@ -1403,7 +1396,7 @@ export async function handleProtectionServer(req, res, url) {
       throw error;
     }
     if (changedIntents || changedReplicas) invalidate();
-    return void json(res,200,{ unknown:addedHashes.filter(hash => !known.has(hash)) });
+    return void json(res,200,{ scanId:changedIntents || changedReplicas ? scanId : base, unknown:addedHashes.filter(hash => !known.has(hash)) });
   }
 
   const intentRoute = /^\/api\/protection\/intents\/([^/]+)$/.exec(url.pathname);

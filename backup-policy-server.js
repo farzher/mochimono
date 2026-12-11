@@ -57,15 +57,21 @@ export async function handleBackupPolicy(req, res, url) {
     db.prepare(`
       INSERT INTO drives(id,name,last_seen) VALUES(?,?,?)
       ON CONFLICT(id) DO UPDATE SET name=excluded.name,last_seen=excluded.last_seen
-    `).run(id, name, now());
+      WHERE drives.name IS NOT excluded.name OR drives.last_seen < ?
+    `).run(id, name, now(), new Date(Date.now() - 10 * 60_000).toISOString());
     if (body.storage && typeof body.storage === 'object') registerProtectionStorage(id, { ...body.storage, name });
-    json(res, 200, driveSummary(getDrive(id)));
+    json(res, 200, url.searchParams.get('summary') === '0' ? { ok:true } : driveSummary(getDrive(id)));
     return true;
   }
 
   if (req.method === 'GET' && url.pathname === '/api/drives') {
     json(res, 200, { drives:db.prepare('SELECT * FROM drives ORDER BY name').all().map(driveSummary) });
     return true;
+  }
+
+  if (drive && req.method === 'GET') {
+    const row = getDrive(decodeURIComponent(drive[1]));
+    return void json(res, row ? 200 : 404, row ? driveSummary(row) : { error:'Backup not registered' });
   }
 
   if (drive && req.method === 'DELETE') {

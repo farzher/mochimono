@@ -2,8 +2,8 @@ import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { constants as zlib, createGzip, gzip } from 'node:zlib';
 import { promisify } from 'node:util';
-import { setImmediate as yieldToRequests, setTimeout as delay } from 'node:timers/promises';
-import { db, json } from './lib/server-context.js';
+import { setImmediate as yieldToRequests } from 'node:timers/promises';
+import { db, json, yieldToBrowse } from './lib/server-context.js';
 import { catalogVisible, originalStored as stored } from './lib/db.js';
 import { THUMB_VERSION } from './thumbnail-server.js';
 import { protectionCatalogStates } from './protection-server.js';
@@ -19,20 +19,6 @@ import { packOutline } from './web/hosted-outline.js';
 
 const OUTLINE_SLICE = 64;
 const OUTLINE_BATCH = 384;
-let interactiveReads = 0;
-
-export function prioritizeBrowseRead(res) {
-  interactiveReads++;
-  res.once('close', () => { interactiveReads--; });
-}
-
-async function yieldBrowse(res) {
-  await yieldToRequests();
-  // Give already queued media reads a head start on the same disk, but keep
-  // making catalog progress if someone is continuously browsing.
-  const until = Date.now() + 200;
-  while (interactiveReads && !res.destroyed && Date.now() < until) await delay(25);
-}
 const gzipBuffer = promisify(gzip);
 const acceptsGzip = req => /(?:^|,)\s*gzip\s*(?:,|$)/i.test(req.headers['accept-encoding'] || '');
 
@@ -279,7 +265,7 @@ async function browse(req, res, params) {
         yield JSON.stringify(rows) + '\n';
         firstPaint = false;
       }
-      await yieldBrowse(res);
+      await yieldToBrowse(res);
     }
     while (!res.destroyed) {
       const limit = OUTLINE_SLICE;
@@ -299,7 +285,7 @@ async function browse(req, res, params) {
         slices = 0;
       }
       if (keys.length < limit) break;
-      await yieldBrowse(res);
+      await yieldToBrowse(res);
     }
     if (batch.length && !res.destroyed) yield JSON.stringify(batch) + '\n';
   }

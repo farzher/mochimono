@@ -14,14 +14,12 @@ let backupPath = '';
 let backupEditing = false;
 let restorePath = '';
 let lastFinished = '';
-let defaultDevice = '';
 let foldersRenderKey = '';
 let backupsRenderKey = '';
 let backupLocations = [];
 let backupLoading = false;
 let lastBackupRefresh = 0;
 let currentJob = null;
-let protectionSummary = null;
 const folderStatsByPath = new Map();
 
 async function req(path, options = {}) {
@@ -336,7 +334,7 @@ function renderFolders(folders) {
     if (ignored.textContent !== label) ignored.textContent = label;
     ignored.hidden = !count;
   }
-  renderFolderStatuses(protectionSummary);
+  renderFolderStatuses();
 }
 
 function renderBackupTime(slot, value, empty) {
@@ -367,11 +365,8 @@ function renderBackupTimes(row, stats) {
   renderBackupTime(times.querySelector('[data-next-backup]'), !running && !paused && nextAt > Date.now() ? nextAt : null, nextLabel);
 }
 
-let protectionSummaryPending = false;
-function renderFolderStatuses(summary) {
+function renderFolderStatuses() {
   renderStorageFilesTotal();
-  protectionSummary=summary;
-  const sources=summary?.sources || [];
   for(const row of $('#folders').querySelectorAll('[data-folder-path]')){
     const stats=folderStatsByPath.get(String(row.dataset.folderPath||'').replace(/[\\/]+$/,'').toLowerCase());
     if (stats) renderSourceStats(row, stats);
@@ -389,7 +384,6 @@ function renderFolderStatuses(summary) {
       }
       continue;
     }
-    const source=sources.find(item=>item.deviceName===defaultDevice && samePath(item.rootPath,row.dataset.folderPath));
     if (stats?.available === false) {
       setFolderStatus(row, 'Source unavailable', 'warning');
       continue;
@@ -400,60 +394,12 @@ function renderFolderStatuses(summary) {
       detail.hidden = false;
       continue;
     }
-    if (!stats?.lastSynced && stats?.backupBlock) {
+    if (stats?.backupBlock) {
       setFolderStatus(row, stats.backupBlock, 'warning');
       continue;
     }
-    if (!summary) {
-      const coverageStatus = protectionSummaryPending ? 'Checking backup coverage…' : 'Backup coverage unavailable';
-      setFolderStatus(row, stats?.lastSynced ? 'Last Cloud sync complete' : coverageStatus, stats?.lastSynced ? '' : protectionSummaryPending ? 'working' : 'warning');
-      if (stats?.lastSynced) {
-        detail.textContent = stats.backupBlock || coverageStatus;
-        detail.hidden = false;
-      }
-      continue;
-    }
-    if (summary.sourceError) {
-      setFolderStatus(row, 'Backup check incomplete', 'warning');
-      detail.textContent = summary.sourceError;
-      detail.hidden = false;
-      continue;
-    }
-    if (!source) {
-      const empty = stats?.lastSynced && stats.files === 0 && summary.sourceRevision === stats.sourceRevision;
-      setFolderStatus(row, empty ? 'No selected files' : 'No backup recorded', empty ? '' : 'warning');
-      continue;
-    }
-    const files=Number(source.files)||0;
-    const protectedFiles=Number(source.protectedFiles)||0;
-    const preparing=Number(source.preparingFiles)||0;
-    const needs=Number(source.needsProtection)||0;
-    const remaining=Math.max(0,files-protectedFiles);
-    const coverageStale = source.publishing || (stats && (files > stats.files || summary.sourceRevision == null || summary.sourceRevision !== stats.sourceRevision));
-    const scheduled = stats?.backupSchedule === 'daily' && stats.nextBackupAt > Date.now() && !stats.backupBlock;
-    if(!stats?.lastSynced){
-      setFolderStatus(row, 'Waiting for first backup', 'working');
-    }else if(scheduled && (preparing || Number(source.pendingFiles))){
-      setFolderStatus(row, 'Backup scheduled');
-      continue;
-    }else if(coverageStale){
-      setFolderStatus(row, 'Last Cloud sync complete');
-      detail.textContent = stats.backupBlock || 'Updating backup coverage…';
-      detail.hidden = false;
-    }else if(!files){
-      setFolderStatus(row, 'No selected files');
-    }else if(preparing||Number(source.pendingFiles)){
-      setFolderStatus(row, 'Waiting for backup', 'working');
-    }else if(needs||remaining){
-      setFolderStatus(row, 'Needs backup', 'warning', true);
-    }else{
-      setFolderStatus(row, source.oneCopyFiles===files?'One-copy goal met':source.oneCopyFiles?'Backup goals met':'Backed up', source.oneCopyFiles ? 'warning' : 'good');
-    }
-    if (files && !coverageStale && stats?.available && stats.lastSynced && !stats.lastError && !stats.pending) {
-      if (remaining) detail.textContent=`${protectedFiles.toLocaleString()} of ${files.toLocaleString()} meet goal`;
-      else if (source.oneCopyFiles) detail.textContent=`${Number(source.oneCopyFiles).toLocaleString()} with no separate backup required`;
-      detail.hidden=!detail.textContent;
-    }
+    const status = !stats?.lastSynced ? 'Not yet synced' : stats.files === 0 ? 'No selected files' : 'Cloud synced';
+    setFolderStatus(row, status);
   }
 }
 
@@ -462,7 +408,7 @@ async function refreshFolderStats() {
   try {
     const folders = (await req('/api/folder-stats')).folders || [];
     for (const item of folders) folderStatsByPath.set(String(item.path || '').replace(/[\\/]+$/, '').toLowerCase(), item);
-    renderFolderStatuses(protectionSummary);
+    renderFolderStatuses();
   } catch {}
 }
 
@@ -490,6 +436,7 @@ function finishedToast(job) {
   if (job.status !== 'done') return job.error;
   if (job.type === 'sync') {
     if (job.result?.errors) return `${job.result.errors.toLocaleString()} files could not be checked`;
+    if (job.result?.folders === 0) return 'Done';
     return job.result?.localOnly || /^(?:Check|Update|Index) /.test(String(job.label || '')) ? 'Indexed' : 'Synced to Cloud';
   }
   if (job.type === 'restore') {
@@ -513,7 +460,6 @@ function finishedToast(job) {
 function applyState(current) {
   if (!current?.settings) return;
   currentJob = current.job;
-  defaultDevice = current.settings.device || defaultDevice;
   renderFolders(current.settings.folders || []);
   renderBackupProgress(current.job);
   backgroundActivity(current.job, current.previews);
@@ -522,8 +468,9 @@ function applyState(current) {
     lastFinished = current.job.id;
     const success = current.job.status === 'done';
     toast(finishedToast(current.job));
-    if (success && ['sync', 'verify', 'restore'].includes(current.job.type)) refreshLibrary();
-    if (!$('#storagePane')?.hidden) backups(true);
+    if (success && ['sync', 'verify', 'restore'].includes(current.job.type) && !current.job.result?.unchanged) refreshLibrary();
+    if (current.job.type === 'protection') window.dispatchEvent(new Event('mochimono:protection-changed'));
+    if (!$('#storagePane')?.hidden && ['backup', 'verify', 'restore'].includes(current.job.type)) backups(true);
   }
   if (!$('#storagePane')?.hidden && Date.now() - lastBackupRefresh > 60_000) backups();
 }
@@ -557,7 +504,6 @@ function backupState(location) {
   if (verification.catalogBad) return { label:'Backup catalog damaged', className:'warning' };
   if (verification.bad) return { label:`${verification.bad.toLocaleString()} damaged`, className:'warning' };
   if (verification.stale && count) return { label:'Verify recommended', className:'warning' };
-  if (!location.remote) return { label:count ? 'Stored locally' : 'Server unavailable', className:count ? 'good' : '' };
   return { label:count ? 'Stored' : 'Empty', className:count ? 'good' : '' };
 }
 
@@ -621,7 +567,7 @@ async function backups(force = false) {
       location.meta?.lastVerifyBad, location.meta?.lastVerifyRepaired,
       location.meta?.lastVerifyPrimaryRepaired, location.meta?.lastVerifyCatalogHealthy,
       location.meta?.lastVerifyCatalogRepaired, location.meta?.lastVerifyCatalogError,
-      location.meta?.quotaBytes, location.local, location.totalBytes, location.freeBytes, location.remote
+      location.meta?.quotaBytes, location.local, location.totalBytes, location.freeBytes
     ]));
     if (key !== backupsRenderKey) {
       backupsRenderKey = key;
@@ -776,10 +722,6 @@ if (storagePane) {
   }).observe(storagePane, { attributes:true, attributeFilter:['hidden'] });
 }
 
-window.addEventListener('mochimono:protection-summary', ({detail}) => {
-  protectionSummaryPending = Boolean(detail.pending);
-  renderFolderStatuses(detail.summary);
-});
 window.addEventListener('mochimono:sources-changed',()=>{ wakeState(); refreshFolderStats(); });
 
 window.addEventListener('mochimono:activity-model', event => {

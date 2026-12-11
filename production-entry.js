@@ -27,7 +27,7 @@ const handleFriendSignaling = process.env.MOCHIMONO_FRIEND_SIGNALING === '1'
 const unsafe = req => !['GET', 'HEAD', 'OPTIONS'].includes(req.method);
 const body = req => readJson(req, 8192);
 const hopHeaders = ['connection','keep-alive','proxy-connection','proxy-authenticate','proxy-authorization','upgrade','trailer','transfer-encoding','te'];
-const watchLatency = new Set(['/api/health', '/api/objects/check', '/api/stats', '/api/sources', '/api/sources/publish', '/api/imports',
+const watchLatency = new Set(['/api/health', '/api/objects/check', '/api/objects/presence', '/api/stats', '/api/sources', '/api/sources/publish', '/api/imports',
   '/api/browse', '/api/catalog', '/api/catalog/version', '/api/thumbs/check', '/api/thumbs/:hash',
   '/api/protection/summary', '/api/protection/storage-map', '/api/protection/plan']);
 function endToEnd(headers) {
