@@ -4,8 +4,7 @@ import { openExclusions } from './source-exclusions.js';
 import { setBackedUpStatus, setFolderStatus } from './folder-status.js';
 
 const folders = document.querySelector('#folders');
-const labels = {browse:'Don’t back up',normal:'Back up',important:'Back up off-site',critical:'Back up off-site',disposable:'Keep current storage setting',checking:'Unavailable'};
-const descriptions = {normal:'Protect against drive loss.',important:'Also protect against loss of a physical site.',critical:'Also protect against loss of a physical site.',disposable:'Stored without redundancy.',checking:'Backup settings could not be loaded.'};
+const labels = {browse:'Don’t back up',normal:'Back up'};
 let model, current, saving = false;
 const refreshing = new Set();
 
@@ -20,10 +19,7 @@ dialog.innerHTML = `<div class="dialog-head">
   <div class="source-settings-fields">
     <div class="source-setting">
       <span id="sourceGoalLabel" class="source-setting-label">Backup</span>
-      <div>
-        <fieldset class="source-options" name="source-goal" data-source-goal aria-labelledby="sourceGoalLabel" aria-describedby="sourceGoalDetail"></fieldset>
-        <p id="sourceGoalDetail" data-source-goal-detail></p>
-      </div>
+      <fieldset class="source-options" name="source-goal" data-source-goal aria-labelledby="sourceGoalLabel"></fieldset>
     </div>
     <div class="source-setting">
       <span id="sourceScopeLabel" class="source-setting-label" data-scope-label>Library includes</span>
@@ -37,12 +33,6 @@ dialog.innerHTML = `<div class="dialog-head">
       </div>
     </div>
   </div>
-  <details data-subfolder-controls hidden><summary>Subfolder protection</summary>
-    <ul data-subfolder-rules></ul>
-    <div class="backup-fields"><label>Subfolder path<input data-subfolder-path placeholder="e.g. Tax"></label>
-      <label>Backup<select data-subfolder-level></select></label></div>
-    <button type="button" class="secondary" data-save-subfolder>Save subfolder protection</button>
-  </details>
   <div class="source-tool-actions">
     <button type="button" class="action-link" data-source-refresh><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M16 8a6 6 0 1 0 0 4m0-8v4h-4"/></svg><span></span></button>
     <button type="button" class="action-link" data-source-exclusions><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 5.5h12m-12 4.5h9m-9 4.5h6"/></svg>Ignored paths</button>
@@ -94,7 +84,6 @@ function decorate(onlyRow) {
 
 function updateEditor() {
   const goal = choice(plan);
-  find('[data-source-goal-detail]').textContent = descriptions[goal] || '';
   const starting = !current.enabled && goal !== 'browse';
   find('[data-scope-label]').textContent = goal === 'browse' ? 'Library includes' : 'Backup includes';
   save.textContent = starting ? (current.browserId ? 'Start backup' : 'Review backup') : 'Save changes';
@@ -117,11 +106,10 @@ function updateRefresh() {
 }
 
 function openSettings(row) {
-  const {folderPath:path,browserFolder:browserId,folderImportId,folderProtected,sourceCloud,sourceScope,protectionLevel,sourceHealth} = row.dataset;
+  const {folderPath:path,browserFolder:browserId,folderProtected,sourceCloud,sourceScope,sourceHealth} = row.dataset;
   const enabled = browserId ? sourceCloud === '1' : folderProtected === '1';
-  const importId = Number(folderImportId);
-  const goal = !enabled ? 'browse' : importId ? 'checking' : protectionLevel || 'normal';
-  current = {row,path,browserId,importId,enabled,goal,scope:sourceScope === 'all' ? 'all' : 'media',needsAccess:sourceHealth === 'warn',
+  const goal = enabled ? 'normal' : 'browse';
+  current = {row,path,browserId,enabled,goal,scope:sourceScope === 'all' ? 'all' : 'media',needsAccess:sourceHealth === 'warn',
     backupSchedule:row.dataset.backupSchedule === 'daily' ? 'daily' : 'on-change'};
   const title = document.createElement(browserId ? 'span' : 'button');
   title.className = 'source-path';
@@ -149,61 +137,14 @@ function openSettings(row) {
   coverage.hidden = !coverage.textContent;
   const times = row.querySelector('[data-backup-times]:not([hidden])');
   find('[data-source-backup-times]').replaceChildren(...(times ? [times.cloneNode(true)] : []));
-  const goals = goal === 'checking' ? [goal] : ['browse','normal',goal === 'critical' ? goal : 'important',...(goal === 'disposable' ? [goal] : [])];
-  setChoices(plan, goals.map(value => [value, labels[value]]), goal);
+  setChoices(plan, Object.entries(labels), goal);
   setChoices(scope, [['media', 'Media'], ['all', 'All files']], current.scope);
   setChoices(schedule, [['on-change', 'Media on change'], ['daily', 'Daily']], current.backupSchedule);
-  plan.disabled = scope.disabled = goal === 'checking';
   error.textContent = '';
   find('[data-source-link]').hidden = !browserId || enabled;
   updateEditor();
-  const subfolders = find('[data-subfolder-controls]');
-  subfolders.open = false;
-  subfolders.hidden = !enabled || !importId || goal === 'checking';
-  find('[data-subfolder-path]').value = '';
-  renderSubfolders([]);
   dialog.showModal();
-  if (goal !== 'checking') return;
-  const opening = current;
-  void backupRequest('/api/protection/rules').then(({rules, subfolders:rulesByFolder}) => {
-    if (current !== opening || !dialog.open) return;
-    current.goal = rules?.find(rule => Number(rule.scopeId) === importId)?.level || 'normal';
-    const level = current.goal;
-    setChoices(plan, ['browse','normal',level === 'critical' ? level : 'important',...(level === 'disposable' ? [level] : [])].map(value => [value,labels[value]]), level);
-    plan.disabled = scope.disabled = false;
-    subfolders.hidden = false;
-    renderSubfolders(rulesByFolder || []);
-    updateEditor();
-  }).catch(failure => { if (current === opening && dialog.open) error.textContent = failure.message; });
 }
-
-function renderSubfolders(rules) {
-  const list = find('[data-subfolder-rules]');
-  list.replaceChildren(...rules.filter(rule => rule.importId === current.importId).map(rule => {
-    const row = document.createElement('li');
-    const remove = document.createElement('button');
-    remove.type = 'button';
-    remove.className = 'action-link';
-    remove.textContent = 'Inherit';
-    remove.onclick = () => saveSubfolder(rule.path,'inherit');
-    row.append(`${rule.path} · ${labels[rule.level]} `, remove);
-    return row;
-  }));
-  const want = find('[data-subfolder-level]');
-  want.replaceChildren(...(current.goal === 'disposable' ? ['normal','important'] : current.goal === 'normal' ? ['important'] : []).map(level => new Option(labels[level],level)));
-  find('[data-save-subfolder]').hidden = want.parentElement.parentElement.hidden = !want.options.length;
-}
-
-function saveSubfolder(path,level) {
-  return perform(async () => {
-    await backupRequest(`/api/protection/rules/import/${current.importId}/subfolder`,{method:'POST',body:{path,level}});
-    const {subfolders} = await backupRequest('/api/protection/rules');
-    renderSubfolders(subfolders);
-    find('[data-subfolder-path]').value = '';
-    sourcesChanged();
-  },false);
-}
-find('[data-save-subfolder]').onclick = () => saveSubfolder(find('[data-subfolder-path]').value,find('[data-subfolder-level]').value);
 
 async function perform(work, close = true) {
   if (saving) return;
@@ -218,7 +159,6 @@ async function perform(work, close = true) {
   finally {
     saving = false;
     dialog.querySelectorAll('button,fieldset').forEach(node => node.disabled = false);
-    plan.disabled = scope.disabled = current.goal === 'checking';
     updateEditor();
   }
 }
@@ -249,7 +189,7 @@ save.onclick = () => {
     if (browserId) {
       const shell = window.mochimonoBrowserFolderShell;
       if (selection !== oldScope) await shell.setScope(browserId,selection);
-      if (goal !== current.goal) await shell.setCloud(browserId,goal !== 'browse',goal);
+      if (goal !== current.goal) await shell.setCloud(browserId,goal !== 'browse');
     } else if (goal === current.goal && selection === oldScope) {
       await backupRequest('/api/folders',{method:'POST',body:{path,backupSchedule}});
     } else await setFolderGoal(path,selection,goal,backupSchedule);

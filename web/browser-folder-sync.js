@@ -392,7 +392,8 @@ function libraryFile(row, source) {
     width:Number(row.width) || 0,
     height:Number(row.height) || 0,
     searchText:`${source.name} ${source.rootPath || ''} ${row.path}`,
-    serverStored:Boolean(source.cloud && row.cloudSynced),
+    ...(source.cloud ? { protected:Boolean(row.cloudSynced),
+      ...(typeof row.serverStored === 'boolean' ? { serverStored:row.serverStored } : {}) } : {}),
     contentHashReady:Boolean(row.contentHashReady || row.cloudSynced),
     backupIntent:source.cloud === true,
     browserSourceId:source.id
@@ -465,7 +466,7 @@ async function syncSource(id, { userGesture = false, forceUpload = false } = {})
     let scanned = 0;
     let transferred = 0;
     let skipped = 0;
-    let changed = false;
+    let changed = false, backupChanged = false;
     const flush = async () => {
       if (!batch.length) return;
       if (!await sourceById(source.id)) throw new Error('Folder removed');
@@ -528,58 +529,53 @@ async function syncSource(id, { userGesture = false, forceUpload = false } = {})
         const currentSource = await sourceById(source.id);
         if (!currentSource) throw new Error('Folder removed');
         currentSource.importId = source.importId;
-        if (currentSource.protectionLevel) await saveProtectionGoal(currentSource);
         await saveSource(currentSource);
       }
       const candidates = cloudDue ? uploads : uploads.filter(({ row }) => !row.cloudSynced);
-      const knownHashes = [...new Set(candidates.filter(({ row }) => (row.contentHashReady || row.cloudSynced) && /^[a-f0-9]{64}$/.test(row.hash)).map(({ row }) => row.hash))];
-      const present = new Set();
-      const ignored = new Set();
-      for (let offset = 0; offset < knownHashes.length; offset += 1000) {
-        const checked = await request('/api/objects/presence', { method:'POST', headers:{ 'content-type':'application/json' },
-          body:JSON.stringify({ hashes:knownHashes.slice(offset, offset + 1000) }), signal });
-        for (const hash of checked.known || []) present.add(hash);
-        for (const hash of checked.ignored || []) ignored.add(hash);
-      }
-      const ignoredRows = [];
-      const linkRows = [];
-      const pendingUploads = candidates.filter(({ row }) => {
-        if (ignored.has(row.hash)) {
-          if (row.cloudSynced) {
-            row.cloudSynced = false;
-            ignoredRows.push(row);
+      const ready = ({ row }) => (row.contentHashReady || row.cloudSynced) && /^[a-f0-9]{64}$/.test(row.hash);
+      const hashed = candidates.filter(ready);
+      const pendingUploads = candidates.filter(candidate => !ready(candidate));
+      const newlyLinked = [];
+      for (let offset = 0; offset < hashed.length; offset += 1000) {
+        const batch = hashed.slice(offset, offset + 1000);
+        const sources = batch.filter(({row}) => !row.cloudSynced).map(({row}) => ({
+          hash:row.hash, path:row.path, filename:row.path.split('/').at(-1), mime:row.mime, size:row.size,
+          mtime:new Date(row.lastModified).toISOString()
+        }));
+        const checked = await request('/api/sources/publish', { method:'POST', headers:{ 'content-type':'application/json' }, signal,
+          body:JSON.stringify({ importId:source.importId, sources, hashes:[...new Set(batch.map(({row}) => row.hash))] }) });
+        const present = new Set(checked.known), cloud = new Set(checked.cloudStored), ignored = new Set(checked.ignored);
+        const updated = [];
+        for (const entry of batch) {
+          const {row} = entry;
+          const backedUp = present.has(row.hash), serverStored = cloud.has(row.hash);
+          if (!backedUp && !ignored.has(row.hash)) pendingUploads.push(entry);
+          if (backedUp && !row.cloudSynced) newlyLinked.push(entry);
+          const statusChanged = Boolean(row.cloudSynced) !== backedUp;
+          if (statusChanged || row.serverStored !== serverStored) {
+            backupChanged ||= statusChanged;
+            row.cloudSynced = backedUp;
+            row.serverStored = serverStored;
+            updated.push(row);
           }
-          return false;
         }
-        if (!present.has(row.hash)) return true;
-        if (!row.cloudSynced) linkRows.push(row);
-        return false;
-      });
-      if (ignoredRows.length) await saveManifestBatch(source.id, ignoredRows);
-      if (linkRows.length) progress({ phase:'linking-backup', scanned }, true);
-      for (let offset = 0; offset < linkRows.length; offset += 1000) {
-        const rows = linkRows.slice(offset, offset + 1000);
-        await request('/api/sources', {
-          method:'POST', headers:{ 'content-type':'application/json' }, signal,
-          body:JSON.stringify({ importId:source.importId, sources:rows.map(row => ({
-            hash:row.hash, path:row.path, filename:row.path.split('/').at(-1),
-            mtime:new Date(row.lastModified).toISOString()
-          })) })
-        });
-        for (const row of rows) row.cloudSynced = true;
-        await saveManifestBatch(source.id, rows);
+        if (updated.length) {
+          await saveManifestBatch(source.id, updated);
+          await publishSource(source, updated);
+        }
       }
       if (pendingUploads.length) started ??= await start();
-      let cursor = 0;
+      let cursor = 0, nextModeCheck = Date.now() + 5000;
       let uploadError = null;
       await Promise.all(Array.from({ length:Math.min(1, pendingUploads.length) }, async () => {
         while (cursor < pendingUploads.length && !uploadError) {
           const { handle, row } = pendingUploads[cursor++];
           try {
             signal.throwIfAborted();
-            if(!forceUpload){
-              const currentMode=await request('/api/client/protection/settings');
-              if(currentMode.background==='paused')throw new Error('Automatic backup paused');
+            if (!forceUpload && Date.now() >= nextModeCheck) {
+              const currentMode = await request('/api/client/protection/settings', { signal });
+              if (currentMode.background === 'paused') throw new Error('Automatic backup paused');
+              nextModeCheck = Date.now() + 5000;
             }
             if (!await sourceById(source.id)) throw new Error('Folder removed');
             const file = await handle.getFile();
@@ -594,6 +590,7 @@ async function syncSource(id, { userGesture = false, forceUpload = false } = {})
             row.hash = data.hash;
             row.contentHashReady = true;
             row.cloudSynced = data.ignored !== true;
+            row.serverStored = data.serverStored;
             await saveManifestBatch(source.id, [row]);
             await publishSource(source, [row]);
             transferred++;
@@ -603,8 +600,7 @@ async function syncSource(id, { userGesture = false, forceUpload = false } = {})
       }));
       if (uploadError) throw uploadError;
       if (started) await request(`/api/client/import/finish?session=${encodeURIComponent(started.session)}`, { method:'POST', signal });
-      const newlyLinked = new Set(linkRows);
-      previewFiles = [...pendingUploads, ...candidates.filter(({ row }) => newlyLinked.has(row))];
+      previewFiles = [...pendingUploads, ...newlyLinked];
     }
     const latest=await sourceById(source.id);
     if(!latest){
@@ -619,14 +615,13 @@ async function syncSource(id, { userGesture = false, forceUpload = false } = {})
     latest.cloudDirty = Boolean(cloudDirty && !checkCloud);
     if (checkCloud && cloudDue) latest.lastCloudChecked = latest.lastSynced;
     await saveSource(latest);
-    if (changed || previewFiles.length) await publishSource(latest,next);
-    if (source.cloud && (changed || transferred || previewFiles.length)) window.mochimonoLibrary?.refresh?.().catch?.(()=>{});
+    if (changed) await publishSource(latest,next);
+    if (source.cloud && (changed || transferred || backupChanged)) window.mochimonoLibrary?.refresh?.({force:false}).catch?.(()=>{});
     emitSync({ id:source.id, name:latest.name, state:'done', phase:'indexed', scanned, transferred, skipped });
-    if (source.cloud && (changed || previewFiles.length)) browserCoverageRevision++;
+    if (source.cloud && (changed || transferred || backupChanged)) browserCoverageRevision++;
     if (source.cloud && publishedCoverageRevision !== browserCoverageRevision) {
       void (async () => {
-        const protection = mode || await request('/api/client/protection/settings');
-        if (protection.additionalBackups && publishedCoverageRevision !== browserCoverageRevision) await publishProtectionIntents();
+        if (publishedCoverageRevision !== browserCoverageRevision) await publishProtectionIntents();
       })().catch(error => console.warn('Could not record browser protection coverage:', error.message));
     }
     if (previewFiles.length) {
@@ -689,20 +684,10 @@ async function setScope(id, scope) {
   return source;
 }
 
-async function saveProtectionGoal(source) {
-  await request(`/api/protection/rules/import/${source.importId}`,{
-    method:'POST', headers:{'content-type':'application/json'}, body:JSON.stringify({level:source.protectionLevel})
-  });
-}
-
-async function setCloud(id, enabled, level) {
+async function setCloud(id, enabled) {
   const source = await sourceById(id);
   if (!source) throw new Error('Browser folder not found');
   source.cloud = enabled === true;
-  if (source.cloud && ['normal','important'].includes(level)) {
-    source.protectionLevel = level;
-    if (source.importId) await saveProtectionGoal(source);
-  }
   await saveSource(source);
   await publishSource(source);
   browserCoverageRevision++;

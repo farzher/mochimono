@@ -102,7 +102,11 @@ async function importFile(req, res, url) {
   try {
     await pipeline(req, meter, createWriteStream(temp, { flags: 'wx' }));
     const hash = digest.digest('hex');
-    const checked = await api(session.oneTime ? '/api/objects/check' : '/api/objects/presence', { method: 'POST', body: { hashes: [hash] } });
+    const source = { hash, path:relative, filename:name, mtime };
+    const checked = session.oneTime
+      ? await api('/api/objects/check', { method:'POST', body:{ hashes:[hash] } })
+      : await api('/api/sources/publish', { method:'POST', body:{ importId:session.importId,
+        sources:[{ ...source, mime, size }], hashes:[hash] } });
     const missing = (checked.missing || []).includes(hash);
     const ignored = (checked.ignored || []).includes(hash);
     let previous = [];
@@ -122,9 +126,8 @@ async function importFile(req, res, url) {
     }
 
     if (!ignored) {
-      await api('/api/sources', {
-        method: 'POST',
-        body: { importId: session.importId, sources: [{ hash, path: relative, filename: name, mtime }] }
+      if (session.oneTime) await api('/api/sources', {
+        method:'POST', body:{ importId:session.importId, sources:[source] }
       });
       if (missing && /^(?:image|video)\//.test(mime)) {
         metadata = await withDriveRead(temp, () => extractMetadata(temp, { mime })).catch(() => null);
@@ -144,7 +147,7 @@ async function importFile(req, res, url) {
     }
 
     const date = sourceTimeline({ originalPath:relative, rootPath:session.rootPath, mtime, createdAt:new Date().toISOString(), capturedAt:metadata?.capturedAt, embeddedSource:metadata?.source });
-    return json(res, 200, { hash, name, path:relative, size, mime, mtime, date, existing:!missing, ignored, previous, previewReady });
+    return json(res, 200, { hash, name, path:relative, size, mime, mtime, date, existing:!missing, ignored, serverStored:!ignored && (missing || session.oneTime || checked.cloudStored.includes(hash)), previous, previewReady });
   } finally {
     await rm(temp, { force: true }).catch(() => {});
   }

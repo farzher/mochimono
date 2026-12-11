@@ -161,9 +161,7 @@ function renderCopies(data, local) {
   }
   const browserPaths = (window.mochimonoBrowserFolders?.sourcesForHash(data.object?.hash || currentHash()) || []).map(fullPath);
   if (browserPaths.length) cards.push(copyCard({ title:'Browser folders', icon:'browser', paths:[...new Set(browserPaths)], filePaths:true }));
-  if (data.serverStored === true || data.cloudConfirmedAt) cards.push(copyCard({ title:'Mochimono server', icon:'mochi',
-    status:data.serverStored === true ? '' : 'Last confirmed',
-    meta:data.serverStored === true ? '' : formatDate(data.cloudConfirmedAt) }));
+  if (data.serverStored === true) cards.push(copyCard({ title:'Mochimono server', icon:'mochi' }));
   for (const backup of data.backups || []) cards.push(copyCard({ title:backup.name || 'Local backup',
     status:backup.verifiedAt ? 'Verified' : '', tone:'good', verifiedAt:backup.verifiedAt }));
   return cards.length ? `<div class="viewer-copy-grid">${cards.join('')}</div>` : '<p class="viewer-info-empty">No known copies.</p>';
@@ -201,14 +199,15 @@ function renderPanel(data, local, pending = false) {
   const hash = object.hash || currentHash();
   const file = window.mochimonoLibrary?.file(hash);
   const serverStored = data.serverStored ?? file?.serverStored;
-  const cloudConfirmedAt = serverStored == null ? file?.cloudConfirmedAt : null;
-  const hasManagedCopies = serverStored === true || Boolean(cloudConfirmedAt) || data.backups?.length > 0;
+  const confirmed = serverStored === true || file?.protected === true || file?.localBackup === true ||
+    (file?.protected == null && serverStored !== false && Boolean(file?.cloudConfirmedAt));
+  const hasManagedCopies = confirmed || data.backups?.length > 0;
   const localSources = localCopies(local);
   const backupIntent = localSources.length
     ? localSources.some(({ location }) => location.protected === true)
     : file?.backupIntent === true;
   const backupNote = !pending && !hasManagedCopies && backupIntent
-    ? serverStored === false ? 'Waiting for backup' : 'Backup status unavailable' : '';
+    ? 'Waiting for backup' : '';
   const filename = [object.filename, sources[0]?.filename, file?.filename, viewerFilename()].find(name => name?.trim() && name !== hash) || 'File details';
   const mime = object.mime || file?.mime;
   const size = object.size ?? file?.size;
@@ -219,8 +218,8 @@ function renderPanel(data, local, pending = false) {
 
   panel.innerHTML = `${panelHeader(filename, metadata, preview)}
     ${!pending && hasManagedCopies ? `<section class="viewer-info-section" data-copy-section>
-      <div class="viewer-section-head"><h3>Copies</h3><span class="viewer-copy-check" data-copy-check>Checking…</span></div>
-      ${renderCopies({ ...data, serverStored, cloudConfirmedAt }, local)}
+      <div class="viewer-section-head"><h3>Copies</h3><span class="viewer-copy-check" data-copy-check>${confirmed ? 'Backed up' : 'Checking…'}</span></div>
+      ${renderCopies({ ...data, serverStored }, local)}
     </section>` : ''}
     <section class="viewer-info-section">
       <div class="viewer-section-head"><h3>Sources</h3>${backupNote ? `<span class="viewer-copy-check">${backupNote}</span>` : ''}</div>

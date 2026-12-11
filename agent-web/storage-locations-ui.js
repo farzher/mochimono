@@ -211,11 +211,11 @@ if (storagePane && sourceSection && backupSection) {
     const id=location.type==='cloud'?'primary':location.protectionId || location.backup?.meta?.id || location.targetId;
     const protection = remembered.find(item => item.id === id);
     const kind = { cloud:'Cloud storage', backup:'Backup drive', friend:'Friend drive', local:'Local cache' }[location.type];
-    const caption = [protection?.place, location.online ? secondary(location) : location.path || location.server || location.peerName].filter(Boolean).join(' · ') || kind;
+    const caption = (location.online ? secondary(location) : location.path || location.server || location.peerName) || kind;
     const keyNeeded = location.target?.keySaved === false || (protection?.encrypted && protection.recoveryReady !== true);
     const cloud = location.type === 'cloud';
     const warning = cloud ? cloudWarning() : '';
-    const warnings = [warning, location.damagedOriginals && 'Originals need repair', keyNeeded && 'Save recovery key', protection?.reliability === 'low' && 'Does not count toward goals'].filter(Boolean);
+    const warnings = [warning, location.damagedOriginals && 'Originals need repair', keyNeeded && 'Save recovery key'].filter(Boolean);
     const hasSpace = (location.online || location.statsStale) && location.freeBytes != null && (cloud || u.free > 0 || Number(location.capacityBytes) > 0);
     const showUsage = cloud ? location.mochimonoBytes != null : hasSpace || u.used > 0;
     const cloudLimit = cloud && location.quotaBytes ? bytes(location.quotaBytes) : '';
@@ -423,7 +423,6 @@ if (storagePane && sourceSection && backupSection) {
 
   function openLocation(location) {
     const u = usage(location);
-    const protectionId = location.type === 'cloud' ? 'primary' : location.type === 'backup' ? location.protectionId || location.backup?.meta?.id : location.type === 'friend' ? location.targetId : '';
     const details = [];
     let actions = '';
     if (location.type === 'cloud') {
@@ -443,7 +442,7 @@ if (storagePane && sourceSection && backupSection) {
       if(location.remembered){
         details.push(row('Status','Offline · remembered backup'),row('Last seen',location.lastSeen?age(location.lastSeen):'Unknown'));
         actions='<button class="secondary" data-action="forget-backup">Forget location</button>';
-      }else actions = `<button class="primary" data-action="backup-verify" ${hasFiles && location.online ? '' : 'disabled'}>Verify</button><button class="secondary" data-action="backup-restore" ${hasFiles ? '' : 'disabled'}>Restore</button><button class="secondary" data-action="backup-edit">Edit</button>`;
+      }else actions = `<button class="primary" data-action="backup-update" ${backup.meta?.id && location.online ? '' : 'disabled'}>Update</button><button class="secondary" data-action="backup-verify" ${hasFiles && location.online ? '' : 'disabled'}>Verify</button><button class="secondary" data-action="backup-restore" ${hasFiles ? '' : 'disabled'}>Restore</button><button class="secondary" data-action="backup-edit">Edit</button>`;
     } else if (location.type === 'friend') {
       const target = location.target || {};
       details.push(row('Friend', target.peerName || location.peerName || 'Friend'), row('Link', location.online ? (location.connection === 'relayed' ? 'Relayed' : 'Direct') : 'Offline'), row('Updated', target.lastBackupAt ? age(target.lastBackupAt) : 'Never'), row('Verified', target.lastVerifiedAt ? age(target.lastVerifiedAt) : 'Never'));
@@ -453,56 +452,9 @@ if (storagePane && sourceSection && backupSection) {
     inspectDialog.dataset.locationId = location.id;
     const kind = {cloud:'Cloud storage', friend:'Friend Drive', local:'Local cache', backup:'Backup drive'}[location.type];
     inspectHeading(location.type, title(location), location.paused ? `${kind} · Paused by friend` : kind);
-    const settings = protectionId ? `<details class="location-settings" data-protection-id="${esc(protectionId)}"><summary>Backup settings</summary><div data-location-settings></div></details>` : '';
     const body = inspectDialog.querySelector('[data-inspect-body]');
-    body.innerHTML = `<div class="storage-location-inspect">${location.type !== 'cloud' && (u.used || u.free) ? `<div class="storage-location-capacity"><div class="storage-location-capacity-head"><strong>${u.used ? `${bytes(u.used)} used` : ''}</strong><span>${u.free ? `${bytes(u.free)} free` : ''}</span></div>${u.used && u.free ? `<div class="storage-location-capacity-track"><i style="width:${u.percent}%"></i></div>` : ''}</div>` : ''}<dl class="storage-location-detail-list">${details.join('')}</dl>${actions ? `<div class="storage-location-actions">${actions}</div>` : ''}${settings}</div>`;
-    const box = body.querySelector('[data-protection-id]');
-    box?.addEventListener('toggle', () => {
-      if (box.open && !box.dataset.loaded) void loadLocationSettings(box, location.type);
-    });
+    body.innerHTML = `<div class="storage-location-inspect">${location.type !== 'cloud' && (u.used || u.free) ? `<div class="storage-location-capacity"><div class="storage-location-capacity-head"><strong>${u.used ? `${bytes(u.used)} used` : ''}</strong><span>${u.free ? `${bytes(u.free)} free` : ''}</span></div>${u.used && u.free ? `<div class="storage-location-capacity-track"><i style="width:${u.percent}%"></i></div>` : ''}</div>` : ''}<dl class="storage-location-detail-list">${details.join('')}</dl>${actions ? `<div class="storage-location-actions">${actions}</div>` : ''}</div>`;
     if (!inspectDialog.open) inspectDialog.showModal();
-  }
-
-  async function loadLocationSettings(box, type) {
-    if (box.getAttribute('aria-busy') === 'true') return;
-    const protectionId = box.dataset.protectionId;
-    const content = box.querySelector('[data-location-settings]');
-    const options = { signal:AbortSignal.timeout(10_000) };
-    box.setAttribute('aria-busy', 'true');
-    content.innerHTML = '<p class="backup-note" role="status">Loading settings…</p>';
-    try {
-      const data = await main('/api/protection/locations', options);
-      if (!box.isConnected || !inspectDialog.open) return;
-      const protection = data.locations?.find(item => item.id === protectionId);
-      if (!protection) {
-        content.innerHTML = '<p class="backup-note">Backup settings unavailable.</p>';
-        return;
-      }
-      const snapshot = type === 'backup' ? await main('/api/compression/storage-snapshot', options) : null;
-      if (!box.isConnected || !inspectDialog.open) return;
-      renderLocationSettings(box, content, type, protection, snapshot, data.locations);
-      box.dataset.loaded = '1';
-    } catch {
-      content.innerHTML = '<p class="backup-error" role="status">Couldn’t load backup settings. <button class="action-link" type="button">Retry</button></p>';
-      content.querySelector('button').onclick = () => void loadLocationSettings(box, type);
-    } finally {
-      box.removeAttribute('aria-busy');
-    }
-  }
-
-  function renderLocationSettings(box, content, type, protection, snapshot, allLocations) {
-    const protectionId = box.dataset.protectionId;
-    const sharedWith = protection.failureDomain ? allLocations.filter(item => item.id !== protectionId && item.failureDomain === protection.failureDomain).map(item => item.name) : [];
-    const mode = media => {
-      const id=`backup:${protectionId}`;
-      if (!snapshot?.policies?.some(item=>item.locationId===id&&item.mediaType===media&&item.representation==='compact')) return 'original';
-      return snapshot.retention?.some(item=>item.locationId===id&&item.mediaType===media&&item.allowOriginalRemoval) ? 'compact-only' : 'compact';
-    };
-    const mediaControls = type === 'backup' ? `<details><summary>Smaller media copies</summary><p class="backup-note">Extra smaller copies do not satisfy Original backup goals. Restore currently restores Originals.</p><div class="backup-fields">${['image','video'].map(media=>`<label>${media==='image'?'Images':'Videos'}<select data-location-media="${media}"><option value="original">Originals</option><option value="compact">Originals + smaller copies</option>${mode(media)==='compact-only'?'<option value="compact-only" disabled>Smaller only · Original missing</option>':''}</select></label>`).join('')}</div></details>` : '';
-    const keyWarning = protection?.encrypted && protection.recoveryReady!==true ? '<p class="backup-error">Save the recovery key outside this PC before this location can count toward backup.</p>' : '';
-    content.innerHTML = `${keyWarning}<div class="backup-fields"><label>Backup site (optional)<input data-location-place list="backupPlaceNames" placeholder="e.g. Home" maxlength="120" value="${esc(protection.place || '')}"></label><label>Protection<select data-location-reliance><option value="normal">Counts toward backup</option><option value="low">Do not rely on</option></select></label></div><p class="backup-note">For off-site backup, use the same site name for devices and drives kept together. ${sharedWith.length ? `Same physical disk as ${esc(sharedWith.join(', '))}; not an independent extra copy.` : !protection.failureDomain ? 'Disk identity unknown; no additional independent copies are assumed at the same place.' : ''}</p>${mediaControls}<button class="secondary" data-action="save-protection">Save backup settings</button><p class="backup-error" data-location-error role="status"></p>`;
-    content.querySelector('[data-location-reliance]').value = protection.reliability === 'low' ? 'low' : 'normal';
-    for (const select of content.querySelectorAll('[data-location-media]')) select.value = mode(select.dataset.locationMedia);
   }
 
   async function addBackup(button) {
@@ -523,36 +475,9 @@ if (storagePane && sourceSection && backupSection) {
     if(action==='forget-backup'&&current?.remembered){
       const id=current.protectionId;
       const impact=await main(`/api/protection/locations/${encodeURIComponent(id)}/impact`);
-      if(!confirm(`Forget ${current.name}? ${Number(impact.newlyUnderProtected || 0).toLocaleString()} files will fall below their Original goal. Files on the physical drive are not erased.`))return;
+      if(!confirm(`Forget ${current.name}? ${Number(impact.lastBackupFiles).toLocaleString()} files will no longer have a recorded backup. Files on the physical drive are not erased.`))return;
       await request('','/api/client/protection/backup/forget',{method:'POST',body:{id}});
       inspectDialog.close();await refresh();window.dispatchEvent(new CustomEvent('mochimono:protection-changed'));
-      return;
-    }
-    if (action === 'save-protection') {
-      const box=inspectDialog.querySelector('[data-protection-id]');
-      const id=box?.dataset.protectionId;
-      if(!id)return;
-      const error=box.querySelector('[data-location-error]');
-      const button=box.querySelector('[data-action="save-protection"]');
-      button.disabled=true;error.textContent='';
-      try {
-        const reliability=box.querySelector('[data-location-reliance]').value;
-        if(reliability==='low'){
-          const impact=await main(`/api/protection/locations/${encodeURIComponent(id)}/impact`);
-          if(impact.newlyUnderProtected&&!confirm(`${Number(impact.newlyUnderProtected).toLocaleString()} files will no longer meet their Original backup goal. Stop relying on this location? No copies are deleted.`))return;
-        }
-        await request('','/api/client/protection/location',{method:'POST',body:{id,place:box.querySelector('[data-location-place]').value,reliability}});
-        for(const select of box.querySelectorAll('[data-location-media]')){
-          if(select.value==='compact-only')continue;
-          const locationId=`backup:${id}`,mediaType=select.dataset.locationMedia;
-          // Disable destructive retention before changing representation preference.
-          await main('/api/compression/retention',{method:'POST',body:{locationId,mediaType,allowOriginalRemoval:false}});
-          await main('/api/compression/storage-policy',{method:'POST',body:{locationId,mediaType,representation:select.value}});
-        }
-        window.dispatchEvent(new CustomEvent('mochimono:protection-changed'));
-        toast('Backup settings saved');
-      }catch(failure){error.textContent=failure.message;}
-      finally{button.disabled=false;}
       return;
     }
     if (action === 'cloud') {
@@ -565,6 +490,11 @@ if (storagePane && sourceSection && backupSection) {
         inspectDialog.close();
         openConnection(state);
       } finally { button.disabled = false; }
+      return;
+    }
+    if (action === 'backup-update' && current?.backup?.meta?.id) {
+      await request('', '/api/client/protection/run', { method:'POST', body:{ locationId:current.backup.meta.id } });
+      inspectDialog.close();
       return;
     }
     if (action?.startsWith('backup-') && current) {

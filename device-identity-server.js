@@ -56,22 +56,18 @@ export async function handleDeviceIdentity(req, res, url) {
 
     const base = newLocation || oldLocation;
     if (base) {
-      const site = String(base.site || '').trim();
-      const renamedSite = site.toLowerCase() === from.toLowerCase() ? to : site;
       db.prepare(`
-        INSERT INTO storage_locations(id,name,kind,device_name,site,reliability,remote,encrypted,last_seen)
-        VALUES(?,?,?,?,?,?,?,?,?)
+        INSERT INTO storage_locations(id,name,kind,device_name,remote,encrypted,last_seen)
+        VALUES(?,?,?,?,?,?,?)
         ON CONFLICT(id) DO UPDATE SET
           name=excluded.name, kind=excluded.kind, device_name=excluded.device_name,
-          site=excluded.site, reliability=excluded.reliability, remote=excluded.remote,
+          remote=excluded.remote,
           encrypted=excluded.encrypted, last_seen=excluded.last_seen
       `).run(
         newLocationId,
         to,
         'source',
         to,
-        renamedSite || to,
-        base.reliability || 'normal',
         Number(base.remote) || 0,
         Number(base.encrypted) || 0,
         base.last_seen || new Date().toISOString()

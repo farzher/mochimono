@@ -98,7 +98,6 @@ if (viewer && stage) {
 
 if (document.documentElement.classList.contains('client-library')) {
   import('./compression-work-ui.js')
-    .then(() => import('./compression-locations-ui.js'))
     .catch(error => console.error('Could not load compression controls', error));
 }
 import('./compact-rendition-badges.js').catch(error => console.error('Could not load compact rendition badges', error));

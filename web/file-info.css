@@ -140,16 +140,6 @@ button.viewer-location-row:hover{background:var(--surface3)}
 .protection-detail-summary{display:grid;gap:7px;margin-bottom:9px;padding:12px 14px;border:1px solid var(--line);border-radius:12px;background:var(--bg);color:var(--muted)}
 .protection-detail-summary strong{color:var(--text);font-size:15px;font-weight:650;font-variant-numeric:tabular-nums}
 .protection-detail-summary small{font-size:12px}
-.protection-coverage{gap:9px;background:linear-gradient(120deg,var(--surface2),var(--bg))}
-.protection-coverage-label{display:flex;align-items:baseline;gap:10px;flex-wrap:wrap}
-.protection-coverage-label strong{font-size:23px;line-height:1.1;letter-spacing:-.03em}
-.protection-coverage-label strong span{font-size:16px;color:var(--muted)}
-.protection-meter{display:flex;gap:4px;height:5px}
-.protection-meter i{flex:1;border-radius:3px;background:var(--surface3)}
-.protection-meter .filled{background:var(--amber)}
-.protection-detail-summary.good .protection-meter .filled{background:var(--green)}
-.protection-level-field{display:flex;align-items:center;justify-content:space-between;gap:10px;padding-top:9px;border-top:1px solid var(--line);color:var(--muted);font-size:12px}
-.protection-level-field select{width:min(72%,275px);min-height:32px;font-size:12px}
 .protection-action-status:not(:empty){margin-top:8px;color:var(--muted);font-size:12px}
 .protection-review-actions{display:flex;align-items:flex-start;flex-direction:column;gap:6px;margin-top:10px}
 

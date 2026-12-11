@@ -6,15 +6,15 @@ export function packOutline(file) {
   const row = [file.hash, file.filename === file.hash ? '' : file.filename, file.mime, file.size, file.createdAt,
     file.width || 0, file.height || 0, file.previewRevision, file.originalPath || '',
     hostedFileDate(file), file.serverStored ? 1 : 0, file.backupCount || 0, file.compactHash];
-  if (file.lifecycle || file.protectionState) row.push(file.lifecycle, file.protectionState, file.protectionLevel, file.protected);
+  row.push(Boolean(file.protected), file.lifecycle);
   return row;
 }
 
 export function unpackOutline([hash, name, mime, size, createdAt, width, height, previewRevision, originalPath,
-  fileDate, stored, backupCount, compactHash, lifecycle, protectionState, protectionLevel, meets]) {
+  fileDate, stored, backupCount, compactHash, backedUp, lifecycle]) {
   return { hash, filename:name || hash, mime, size, createdAt, width, height, previewRevision, originalPath,
     fileDate, serverStored:Boolean(stored), backupCount, compactHash, previewReady:Boolean(previewRevision),
-    lifecycle, protectionState, protectionLevel, protected:meets };
+    lifecycle, protected:backedUp };
 }
 
 export const compareText = (a, b) => a < b ? -1 : a > b ? 1 : 0;

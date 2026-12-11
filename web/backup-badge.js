@@ -1,12 +1,6 @@
 const badges = new Map([
   ['protected', ['good', 'Backed up']],
-  ['one-copy', ['good', 'One copy · no redundancy']],
-  ['remote-only', ['good', 'Stored without a source']],
-  ['cloud-stored', ['warn', 'Cloud copy confirmed · protection status unavailable']],
-  ['copy-recorded', ['warn', 'Backup copy recorded · protection status unavailable']],
   ['needs-backup', ['warn', 'Needs backup']],
-  ['unconfirmed', ['warn', 'Backup not confirmed']],
-  ['unlinked', ['warn', 'Needs review']],
   ['not-backed-up', ['bad', 'Not backed up']],
   ['excluded', ['bad', 'Excluded from backup']]
 ]);

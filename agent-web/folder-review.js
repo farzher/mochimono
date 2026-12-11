@@ -22,8 +22,8 @@ export async function setFolderGoal(path, scope, goal, backupSchedule) {
     else await backupRequest('/api/browse-folders',{method:'POST',body:{path,scope}});
   } else if (source?.protected === false) {
     await backupRequest('/api/browse-folders',{method:'POST',body:{path,scope}});
-    await backupRequest('/api/browse-folders/protect',{method:'POST',body:{path,level:goal,backupSchedule}});
-  } else await backupRequest('/api/folders',{method:'POST',body:{path,scope,level:goal,backupSchedule}});
+    await backupRequest('/api/browse-folders/protect',{method:'POST',body:{path,backupSchedule}});
+  } else await backupRequest('/api/folders',{method:'POST',body:{path,scope,backupSchedule}});
   sourcesChanged();
 }
 
@@ -89,24 +89,22 @@ export async function reviewFolders(paths, { goal, scope, backupSchedule } = {})
   list.innerHTML='<p class="backup-note">Checking folder settings…</p>';
   totals();
   if(!dialog.open)dialog.showModal();
-  let state, rules=[];
+  let state;
   const key=value=>String(value).replace(/[\\/]+$/,'').toLowerCase();
-  const selectedPaths=new Set(paths.map(key));
   try {
     state=await backupRequest('/api/state?local=1');
-    if(goal===undefined&&(state.settings?.folders || []).some(folder=>selectedPaths.has(key(folder.path))&&folder.protected!==false&&folder.importId&&!folder.protectionLevel)) rules=(await backupRequest('/api/protection/rules')).rules || [];
   }catch(failure){if(mine===generation)error.textContent=failure.message;return;}
   if(mine!==generation||!dialog.open)return;
   cloudConnected = Boolean(state.settings?.hasToken);
   items = [...new Set(paths)].map(path => {
     const existing=state.settings?.folders?.find(folder=>key(folder.path)===key(path));
-    const inherited=existing?.protected!==false&&existing ? existing.protectionLevel || rules.find(rule=>Number(rule.scopeId)===Number(existing.importId))?.level || 'normal' : 'browse';
+    const inherited = existing && existing.protected !== false ? 'normal' : 'browse';
     return {path,goal:goal ?? inherited,scope:scope ?? existing?.scope ?? 'all',
       backupSchedule:backupSchedule ?? existing?.backupSchedule ?? 'on-change',wasProtected:Boolean(existing&&existing.protected!==false)};
   });
   list.innerHTML = items.map((item,index) => `<section class="folder-review-row" data-review-index="${index}"><strong>${esc(item.path.split(/[\\/]/).filter(Boolean).at(-1) || item.path)}</strong><div class="folder-review-path" title="${esc(item.path)}">${esc(item.path)}</div>
     <p data-review-detail>Scanning locally…</p>
-    <div class="backup-fields"><label>Backup plan<select data-review-goal><option value="browse">Don’t back up</option><option value="normal">Back up</option><option value="${item.goal === 'critical' ? 'critical' : 'important'}">Back up off-site</option>${item.goal==='disposable'?'<option value="disposable">Keep current storage setting</option>':''}</select></label>
+    <div class="backup-fields"><label>Backup<select data-review-goal><option value="browse">Don’t back up</option><option value="normal">Back up</option></select></label>
     <label>Include<select data-review-scope><option value="all">All files</option><option value="media">Media</option></select></label>
     <label data-review-schedule-field ${item.goal === 'browse' ? 'hidden' : ''}>Automatic backup<select data-review-schedule><option value="on-change">Media on change</option><option value="daily">Daily</option></select></label></div></section>`).join('');
   for (const [index,item] of items.entries()) {

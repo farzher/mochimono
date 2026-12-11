@@ -33,7 +33,6 @@ const bytes = value => {
   for (; value >= 1000 && unit < units.length - 1; unit++) value /= 1000;
   return `${n(Math.round(value * 10) / 10)} ${units[unit]}`;
 };
-const goalName = {disposable:'Storage only',normal:'Back up',important:'Back up off-site',critical:'Back up off-site'};
 const fileLink = (hash, path) => `<button type="button" class="action-link" data-copies="${esc(hash)}">${esc(path || hash)}</button>`;
 const folderKey = (device, path) => JSON.stringify([device,path]);
 const requestMap = (params, signal) => backupRequest(`/api/client/protection/storage-map?${params}`, {signal});
@@ -109,26 +108,20 @@ function renderDetail(entry, detail) {
   const copies = detail.locations.map(location => {
     const reachable = location.id === `source:${state.localState.settings.device}` ? folder.local?.available : online.get(location.id);
     const notes = [reachable === false ? 'Offline' : reachable == null ? 'Reachability unknown' : '',
-      location.smaller && `${n(location.smaller)} smaller`, location.unknown && `${n(location.unknown)} unverified`].filter(Boolean);
+      location.unknown && `${n(location.unknown)} unconfirmed`].filter(Boolean);
     return `<div class="map-copy"><span class="map-copy-name">${esc(location.name)}${notes.length ? `<small>${notes.join(' · ')}</small>` : ''}</span><span>${n(location.verified)}</span></div>`;
   }).join('');
   const localRevision = folder.local && state.stats.find(stat => stat.path === folder.local.path)?.sourceRevision;
   const fresh = folder.remote || (!folder.publishing && (folder.local ? entry.sourceRevision != null && entry.sourceRevision === localRevision
     : folder.browser ? folder.browser.sourceChecked === '1' && folder.publishedAt >= folder.browser.sourceSynced : false));
-  const recorded = !fresh && !detail.simulated;
-  const badges = [!detail.simulated && !folder.remote && detail.cloudVerified > 0 && badge(`${n(detail.cloudVerified)} verified in Cloud`, 'good'),
-    detail.noOriginal > 0 && (detail.simulated || folder.remote) && badge(`${n(detail.noOriginal)} without a known verified original`, 'lost'),
-    !recorded && detail.needsOffsite > 0 && badge(`${n(detail.needsOffsite)} need an off-site copy`, 'warn'),
-    !recorded && detail.needsIndependentDrive > 0 && badge(`${n(detail.needsIndependentDrive)} need another drive`, 'warn'),
+  const badges = [detail.backedUp > 0 && badge(`${n(detail.backedUp)} backed up`, 'good'),
     detail.unchecked > 0 && badge(`${n(detail.unchecked)} paths not yet indexed by hash`, 'warn')].filter(Boolean).join(' ');
   const links = files => files.map(file => `<li>${fileLink(file.hash,file.path)}</li>`).join('');
   const selection = folder.local?.scope || folder.browser?.sourceScope;
-  const scope = folder.remote ? '' : [folder.path, goalName[folder.goal], selection && (selection === 'all' ? 'All files' : 'Media only')].filter(Boolean).map(esc).join(' · ') + ' · ';
+  const scope = folder.remote ? '' : [folder.path, selection && (selection === 'all' ? 'All files' : 'Media only')].filter(Boolean).map(esc).join(' · ') + ' · ';
   box.innerHTML = `<p class="map-note">${scope}${after != null || detail.next != null ? 'This page · ' : ''}${n(detail.files)} paths · ${bytes(detail.bytes)}${fresh ? '' : ' · Recorded coverage'}</p>
     ${badges}${copies ? `<div class="map-coverage" role="group" aria-label="Verified originals by location"><div class="map-coverage-head"><span>Locations</span><span>Verified originals</span></div>${copies}</div>` : ''}
-    ${detail.cloudUnconfirmed.length ? `<details><summary>Cloud original not confirmed · ${n(detail.cloudUnconfirmed.length)}</summary><ul>${links(detail.cloudUnconfirmed)}</ul></details>` : ''}
-    ${detail.attention.length ? `<details><summary>${recorded ? 'Protection goal not confirmed' : 'Protection goal not met'} · ${n(detail.attention.length)}</summary><ul>${links(detail.attention)}</ul></details>` : ''}
-    ${detail.exceptions.length ? `<details><summary>Stronger protection</summary><ul>${detail.exceptions.map(file => `<li>${fileLink(file.hash,file.path)} · ${goalName[file.level]}</li>`).join('')}</ul></details>` : ''}
+    ${detail.attention.length ? `<details><summary>No backup recorded · ${n(detail.attention.length)}</summary><ul>${links(detail.attention)}</ul></details>` : ''}
     ${folder.remote ? '<button type="button" class="action-link" data-open-remote>View remote-only files</button>' : ''}
     ${after != null ? '<button type="button" class="action-link" data-map-first>First page</button>' : ''}
     ${detail.next != null ? '<button type="button" class="action-link" data-map-next>Next page</button>' : ''}`;

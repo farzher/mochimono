@@ -230,16 +230,19 @@ function matchesLocation(file) {
   return Boolean(locationHashes?.has(file.hash));
 }
 
+const hasRecordedBackup = file => file.protectionState !== 'excluded' && (file.protected === true ||
+  file.serverStored === true || file.localBackup === true ||
+  (file.protected == null && file.serverStored !== false && Boolean(file.cloudConfirmedAt)));
+
 function matchesProtection(file) {
   if (!protectionFilter) return true;
-  const state=String(file.protectionState||'');
-  const lifecycle=String(file.lifecycle||'');
-  if(protectionFilter==='managed')return lifecycle==='current'||(file.backupIntent===true && lifecycle!=='remote-only' && lifecycle!=='unlinked');
-  if(protectionFilter==='not-backed-up')return !file.backupIntent && !lifecycle && file.serverStored===false;
-  if(protectionFilter==='protected')return file.protectionLevel!=='disposable'&&lifecycle!=='unlinked'&&(state==='protected'||file.protected===true);
-  if(protectionFilter==='needs-backup')return lifecycle!=='unlinked'&&(['needs-backup','pending','preparing'].includes(state)||(lifecycle==='remote-only'&&file.protected===false));
-  if(protectionFilter==='remote-only')return lifecycle==='remote-only';
-  if(protectionFilter==='unlinked')return lifecycle==='unlinked';
+  const { lifecycle, backupIntent } = file;
+  const managed = lifecycle === 'current' || backupIntent === true;
+  if (protectionFilter === 'managed') return managed;
+  if (protectionFilter === 'protected') return hasRecordedBackup(file);
+  if (protectionFilter === 'not-backed-up') return !hasRecordedBackup(file);
+  if (protectionFilter === 'needs-backup') return !hasRecordedBackup(file) && (managed || lifecycle === 'remote-only');
+  if (protectionFilter === 'remote-only' || protectionFilter === 'unlinked') return lifecycle === protectionFilter;
   return true;
 }
 
@@ -452,16 +455,10 @@ function mediaRatio(file) {
 
 function backupBadgeState(file) {
   if (!CLIENT || !file) return '';
-  const { lifecycle, protectionState, protectionLevel, serverStored, backupCount } = file;
-  if (protectionState === 'excluded') return 'excluded';
-  if (lifecycle === 'unlinked') return 'unlinked';
-  if (lifecycle === 'remote-only') return file.protected === false ? 'needs-backup' : protectionLevel === 'disposable' ? 'one-copy' : 'remote-only';
-  if (protectionState === 'protected' || file.protected === true) return protectionLevel === 'disposable' ? 'one-copy' : 'protected';
-  if (serverStored === false && !backupCount) return 'not-backed-up';
-  if (protectionState === 'needs-backup') return 'needs-backup';
-  if (serverStored === true || file.cloudConfirmedAt) return 'cloud-stored';
-  if (backupCount) return 'copy-recorded';
-  return 'unconfirmed';
+  if (file.protectionState === 'excluded') return 'excluded';
+  if (hasRecordedBackup(file)) return 'protected';
+  if (file.backupIntent || file.lifecycle === 'current' || file.lifecycle === 'remote-only') return 'needs-backup';
+  return 'not-backed-up';
 }
 
 function backupBadgeMarkup(file, viewer = false) {
@@ -1848,11 +1845,13 @@ window.mochimonoLibrary = {
         if (current.hash === hash && (current.cloudBacked || typeof current.protected === 'boolean') && incoming.backupIntent === true && !incoming.cloudBacked) {
           incoming.lifecycle = current.lifecycle;
           incoming.protectionState = current.protectionState;
-          incoming.protectionLevel = current.protectionLevel;
-          incoming.protected = current.protected;
+          if (incoming.protected !== true) {
+            incoming.protected = current.protected;
+            if (current.serverStored === true) incoming.serverStored = true;
+          }
         }
         const previous = current.hash === hash ? current : { ...current, cloudBacked:false, serverStored:undefined,
-          cloudConfirmedAt:null, backupCount:0, lifecycle:undefined, protectionState:undefined, protectionLevel:undefined, protected:undefined };
+          cloudConfirmedAt:null, backupCount:0, localBackup:false, lifecycle:undefined, protectionState:undefined, protected:undefined };
         const localRoots = [...new Set([...(current.localRoots || []), ...(incoming.localRoots || []), current.rootPath, incoming.rootPath].filter(Boolean))];
         const mergedImports = [...new Set([...(current.importIds || []), ...(incoming.importIds || [])])];
         catalog[index] = normalizeFile({ ...previous, ...incoming, localRoots, importIds:mergedImports,

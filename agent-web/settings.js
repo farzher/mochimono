@@ -12,7 +12,6 @@ const status = find('#settingsStatus');
 const automatic = form.elements.automaticBackup;
 const backgroundWork = form.elements.backgroundWork;
 const name = find('#deviceName');
-const place = find('#devicePlace');
 const uploads = form.elements.uploadWorkers;
 const lan = find('#lanAccess');
 const lanUrls = find('#lanUrls');
@@ -37,7 +36,6 @@ function setStatus(message, error = false) {
 function changes() {
   const backupChanges = {};
   if (automatic.value !== backup.background) backupChanges.background = automatic.value;
-  if (place.value.trim() !== backup.place) backupChanges.place = place.value.trim();
   const deviceChanges = {};
   const idleOnly = backgroundWork.value === 'idle';
   if (idleOnly !== device.idleOnly) deviceChanges.idleOnly = idleOnly;
@@ -72,7 +70,6 @@ document.querySelector('#settingsButton').onclick = async () => {
     automatic.value = backup.background;
     backgroundWork.value = device.idleOnly ? 'idle' : 'anytime';
     name.value = device.device;
-    place.value = backup.place;
     uploads.value = String(device.uploadWorkers);
     lan.checked = device.lanAccess;
     lan.disabled = device.lanAccessLocked;

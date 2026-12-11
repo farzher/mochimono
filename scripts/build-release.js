@@ -60,7 +60,7 @@ const serverFiles = new Set([
   'server-entry.js', 'server.js', 'server-auth.js', 'backup-policy-server.js', 'browse-server.js', 'collections-server.js',
   'compression-server.js', 'device-identity-server.js', 'folder-tree-server.js', 'friend-signaling-server.js',
   'integrity-server.js', 'metadata-server.js', 'protection-server.js', 'rendition-remote-server.js',
-  'representation-policy-server.js', 'source-scope-server.js', 'tags-server.js', 'thumbnail-server.js',
+  'source-scope-server.js', 'tags-server.js', 'thumbnail-server.js',
   'production-entry.js', 'production-accounts.js', 'production-libraries.js',
   'lib/account-password.js', 'lib/backup-health.js', 'lib/db.js', 'lib/durable-file.js', 'lib/hosted-changes.js', 'lib/hosted-timeline.js', 'lib/server-context.js',
   'lib/server-http.js', 'lib/server-quota.js', 'lib/server-stats.js', 'lib/server-thumbnail-worker.js', 'lib/server-web.js',

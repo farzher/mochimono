@@ -13,12 +13,12 @@ import { serveWeb } from './lib/server-web.js';
 import { handleThumbnails, cleanupThumbnail, THUMB_VERSION } from './thumbnail-server.js';
 import { handleCollections } from './collections-server.js';
 import { handleBackupPolicy, getDrive } from './backup-policy-server.js';
+import { backedUp } from './protection-server.js';
 import { handleMetadata } from './metadata-server.js';
 import { sourceTimeline } from './web/local-date.js';
 import { handleIntegrity } from './integrity-server.js';
 import { handleCompressionServer } from './compression-server.js';
 import { handleBrowse, warmHostedTimeline } from './browse-server.js';
-import { handleRepresentationPolicyServer } from './representation-policy-server.js';
 import { handleSourceScopeServer } from './source-scope-server.js';
 import { startServerThumbnailWorker } from './lib/server-thumbnail-worker.js';
 
@@ -26,7 +26,7 @@ const socketPath = process.env.MOCHIMONO_LIBRARY_SOCKET;
 const handleFriendSignaling = socketPath ? null : (await import('./friend-signaling-server.js')).handleFriendSignaling;
 const PORT = Number(process.env.PORT || 8642);
 const HOST = process.env.HOST || '127.0.0.1';
-const featureRoutes = [handleThumbnails, handleCollections, handleBackupPolicy, handleSourceScopeServer, handleCompressionServer, handleRepresentationPolicyServer, handleBrowse, handleMetadata, handleIntegrity];
+const featureRoutes = [handleThumbnails, handleCollections, handleBackupPolicy, handleSourceScopeServer, handleCompressionServer, handleBrowse, handleMetadata, handleIntegrity];
 let exportingCatalog;
 const catalogChanges = db.prepare('SELECT total_changes() AS version');
 let activeUploads = 0;
@@ -198,7 +198,7 @@ async function handleCoreApi(req, res, url) {
              MIN(s.filename) AS filename, MIN(s.original_path) AS originalPath, MIN(s.mtime) AS mtime,
              CASE WHEN MIN(COALESCE(ir.root_path, '')) = MAX(COALESCE(ir.root_path, '')) THEN MIN(ir.root_path) END AS rootPath,
              mm.captured_at AS capturedAt, mm.source AS embeddedSource,
-             (${originalStored}) AS serverStored, th.created_at AS previewRevision,
+             (${originalStored}) AS serverStored, ${backedUp} AS protected, th.created_at AS previewRevision,
              EXISTS (SELECT 1 FROM reviewed_hashes rh WHERE rh.hash = o.hash) AS reviewed,
              (SELECT COUNT(*) FROM replicas r WHERE r.object_hash = o.hash) AS backupCount
       FROM sources s JOIN objects o ON o.hash = s.object_hash
@@ -211,7 +211,7 @@ async function handleCoreApi(req, res, url) {
       GROUP BY o.hash, s.original_path
       ORDER BY lower(filename), filename
     `).all(source.sourceName, prefixLength, prefix, prefixLength);
-    return json(res, 200, { source, path, folders, files:files.map(row => ({ ...row, ...sourceTimeline(row), serverStored:Boolean(row.serverStored), previewReady:Boolean(row.previewRevision) })) });
+    return json(res, 200, { source, path, folders, files:files.map(row => ({ ...row, ...sourceTimeline(row), serverStored:Boolean(row.serverStored), protected:Boolean(row.protected), previewReady:Boolean(row.previewRevision) })) });
   }
 
   const objectMatch = /^\/api\/objects\/([a-f0-9]{64})$/.exec(url.pathname);
@@ -384,6 +384,7 @@ async function handleCoreApi(req, res, url) {
     const insert = db.prepare(`
       INSERT INTO replicas(object_hash, drive_id, verified_at) VALUES(?, ?, ?)
       ON CONFLICT(object_hash, drive_id) DO UPDATE SET verified_at = excluded.verified_at
+      WHERE replicas.verified_at IS NOT excluded.verified_at
     `);
     try {
       db.exec('BEGIN IMMEDIATE');

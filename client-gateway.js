@@ -339,9 +339,6 @@ export async function proxyApi(req, res, url) {
     return;
   }
 
-  if (response.ok && response.headers.get('x-mochimono-browser-intents') === 'complete') {
-    process.emit('mochimono:browser-intents-changed');
-  }
   const out = {};
   for (const name of ['content-type','content-length','content-range','accept-ranges','cache-control','content-disposition','etag','last-modified']) {
     const value = response.headers.get(name);

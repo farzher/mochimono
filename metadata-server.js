@@ -4,16 +4,11 @@ import { validHash } from './lib/store.js';
 import { catalogVisible } from './lib/db.js';
 import { handleFolderTreeServer } from './folder-tree-server.js';
 import { handleTags } from './tags-server.js';
-import { protectionCatalogStates } from './protection-server.js';
+import { backedUp, backupLifecycle } from './protection-server.js';
 import { metadataDate, sourceTimeline } from './web/local-date.js';
 
 function withFileDate({ mtime, embeddedSource, ...row }) {
   return { ...row, ...sourceTimeline({ ...row, mtime, embeddedSource }) };
-}
-
-function withProtection(rows) {
-  const byHash=new Map(protectionCatalogStates(rows.map(row=>row.hash)).map(item=>[item.hash,item]));
-  return rows.map(row=>({ ...row, ...(byHash.get(row.hash)||{}) }));
 }
 
 function catalogPage(url) {
@@ -21,7 +16,7 @@ function catalogPage(url) {
   const limit = Math.max(1, Math.min(5000, Number(url.searchParams.get('limit') || 5000)));
   const rows = db.prepare(`
     WITH page AS MATERIALIZED (
-      SELECT hash, size, mime, created_at FROM objects WHERE state='active' AND hash > ?
+      SELECT hash, size, mime, created_at, state FROM objects WHERE state='active' AND hash > ?
       ORDER BY hash LIMIT ?
     )
     SELECT o.hash, o.size, o.mime, o.created_at AS createdAt,
@@ -47,6 +42,7 @@ function catalogPage(url) {
            EXISTS (SELECT 1 FROM reviewed_hashes rh WHERE rh.hash = o.hash) AS reviewed,
            (SELECT COUNT(*) FROM replicas r WHERE r.object_hash = o.hash) AS backupCount,
            (oi.status IS NULL OR oi.status = 'healthy') AS serverStored,
+           ${backedUp} AS protected, ${backupLifecycle} AS lifecycle,
            COALESCE(oi.status, 'unknown') AS integrityStatus
     FROM page o
     LEFT JOIN sources s ON s.object_hash = o.hash
@@ -59,7 +55,8 @@ function catalogPage(url) {
     GROUP BY o.hash
     ORDER BY o.hash
   `).all(after, limit, THUMB_VERSION);
-  const files = rows.map(row => withFileDate({ ...row, previewReady:Boolean(row.previewRevision) }));
+  const files = rows.map(row => withFileDate({ ...row, serverStored:Boolean(row.serverStored),
+    protected:Boolean(row.protected), previewReady:Boolean(row.previewRevision) }));
   return {
     files,
     nextAfter: rows.length === limit ? rows.at(-1).hash : null
@@ -79,6 +76,7 @@ function importSources(url, importId) {
            EXISTS (SELECT 1 FROM reviewed_hashes rh WHERE rh.hash = o.hash) AS reviewed,
            (SELECT COUNT(*) FROM replicas r WHERE r.object_hash = o.hash) AS backupCount,
            NOT EXISTS (SELECT 1 FROM object_integrity oi WHERE oi.hash = o.hash AND oi.status != 'healthy') AS serverStored,
+           ${backedUp} AS protected, ${backupLifecycle} AS lifecycle,
            COALESCE((SELECT oi.status FROM object_integrity oi WHERE oi.hash = o.hash), 'unknown') AS integrityStatus,
            COALESCE(mm.width, 0) AS width,
            COALESCE(mm.height, 0) AS height
@@ -91,7 +89,7 @@ function importSources(url, importId) {
     LIMIT ?
   `).all(importId, after, limit);
   return {
-    sources: withProtection(rows.map(withFileDate)),
+    sources: rows.map(row => withFileDate({ ...row, serverStored:Boolean(row.serverStored), protected:Boolean(row.protected) })),
     nextAfter: rows.length === limit ? Number(rows.at(-1).id) : null
   };
 }
@@ -227,7 +225,7 @@ export async function handleMetadata(req, res, url) {
   if (req.method === 'GET' && url.pathname === '/api/catalog') {
     const version = catalogVersion();
     const page = catalogPage(url);
-    json(res, 200, { ...page, files:withProtection(page.files), version });
+    json(res, 200, { ...page, version });
     return true;
   }
   if (req.method === 'GET' && url.pathname === '/api/catalog/version') {

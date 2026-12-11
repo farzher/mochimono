@@ -110,11 +110,6 @@
         <details class="agent-settings-advanced">
           <summary>Advanced</summary>
           <div class="source-setting">
-            <label for="devicePlace" class="source-setting-label">Backup site</label>
-            <div><input id="devicePlace" list="backupPlaceNames" placeholder="Optional" maxlength="120" aria-describedby="devicePlaceHint">
-              <p class="backup-note" id="devicePlaceHint">Use the same site name for devices and drives kept together.</p></div>
-          </div>
-          <div class="source-setting">
             <span id="uploadWorkersLabel" class="source-setting-label">Parallel uploads</span>
             <fieldset class="source-options" aria-labelledby="uploadWorkersLabel">
               <label><input type="radio" name="uploadWorkers" class="storage-visually-hidden" value="1">1</label>
@@ -130,7 +125,6 @@
       <div class="dialog-actions source-save-actions" hidden><button type="button" data-close class="secondary">Cancel</button><button id="saveSettingsChanges" type="submit" class="primary" disabled>Save changes</button></div>
     </form>
   </dialog>
-  <datalist id="backupPlaceNames"></datalist>
 
   <dialog id="backupDialog" class="small-dialog" aria-labelledby="backupDialogTitle">
     <div class="dialog-head"><div><h3 id="backupDialogTitle">Backup</h3><div id="backupPathLabel" class="picker-path"></div></div><button type="button" class="icon" data-close aria-label="Close backup settings">×</button></div>

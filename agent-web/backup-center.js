@@ -16,8 +16,8 @@ section.innerHTML = `
         <div class="backup-file-counts" data-backup-counts hidden></div>
       </div>
       <div class="backup-health-actions">
-        <button type="button" class="backup-toggle" data-coverage-toggle aria-expanded="false" hidden>Protection details</button>
-        <button type="button" class="backup-toggle" data-audit hidden>Check protection</button>
+        <button type="button" class="backup-toggle" data-coverage-toggle aria-expanded="false" hidden>Backup details</button>
+        <button type="button" class="backup-toggle" data-audit hidden>Check backups</button>
         <button type="button" class="backup-toggle" data-backup-toggle aria-expanded="false" aria-controls="backupDetails" hidden>Review</button>
         <button type="button" class="backup-toggle" data-map-toggle aria-expanded="false" aria-controls="storageMap" hidden>Storage map</button>
         <button type="button" class="secondary" data-backup-now hidden disabled>Back up now</button>
@@ -41,7 +41,6 @@ const toggle = find('[data-backup-toggle]');
 const coverageToggle = find('[data-coverage-toggle]');
 const audit = find('[data-audit]');
 const run = find('[data-backup-now]');
-const placeNames = document.querySelector('#backupPlaceNames');
 const runError = find('[data-backup-error]');
 const control = (path, options) => backupRequest(`/api/client/protection/${path}`, options);
 const esc = value => String(value ?? '').replace(/[&<>"']/g, char => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[char]));
@@ -112,17 +111,12 @@ function render(localState, stats) {
       if (row.dataset.sourceChecked !== '1' || !source || source.publishing || source.publishedAt < row.dataset.sourceSynced) coveragePending = true;
     }
   }
-  const places = new Map();
-  for (const location of protectionLocations) {
-    if (location.place) places.set(location.place.trim().toLowerCase(), location.place);
-  }
-  update(placeNames, [...places.values()].sort().map(place => `<option value="${esc(place)}"></option>`).join(''));
   const active = localState.job?.status === 'running' ? localState.job : null;
   const job = active && (active.type === 'backup' || (active.type === 'protection' && (showCoverage || !storageMap.hidden)) ||
     (active.type === 'sync' && selected.some(folder => pathKey(folder.path) === pathKey(active.progress?.path)))) ? active : null;
   const working = runningManual || Boolean(job);
   const progress = job?.progress;
-  const workingTitle = progress?.coverage ? 'Checking protection' : cloudFolderActivity(progress)?.label || progress?.phase || 'Backing up…';
+  const workingTitle = progress?.coverage ? 'Checking backups' : cloudFolderActivity(progress)?.label || progress?.phase || 'Backing up…';
   const coverageDetail = progress?.coverage ? [
     progress.total && progress.unit ? `${number(progress.checked)} / ${number(progress.total)} ${progress.unit}`
       : progress.scanned != null && progress.unit ? `${number(progress.scanned)} ${progress.unit}` : '',
@@ -145,9 +139,9 @@ function render(localState, stats) {
     : folderProblem ? 'Folder backup needs attention'
     : paused ? 'Automatic backup paused'
     : selected.some(folder => !statsByPath.has(pathKey(folder.path))) ? 'Checking backup status…'
-    : unchecked.length ? 'Cloud backup not confirmed'
-    : 'Last Cloud backup confirmed';
-  const cloudTone = !hasBackupFolders ? '' : cloudTitle === 'Last Cloud backup confirmed' ? 'good' : 'needs';
+    : unchecked.length ? 'Backup pending'
+    : 'Backups up to date';
+  const cloudTone = !hasBackupFolders ? '' : cloudTitle === 'Backups up to date' ? 'good' : 'needs';
   const strip = (title, tone) => `<div class="backup-status-strip ${tone}"><strong>${esc(title)}</strong>${coverageDetail ? `<p>${esc(coverageDetail)}</p>` : ''}</div>`;
   if (!showCoverage) {
     section.hidden = health.hidden = false;
@@ -175,31 +169,24 @@ function render(localState, stats) {
   const total = sources.reduce((sum, source) => sum + source.files, 0);
   const met = sources.reduce((sum, source) => sum + source.protectedFiles, 0);
   const remaining = total - met;
-  const oneCopy = sources.reduce((sum, source) => sum + source.oneCopyFiles, 0);
-  const oneCopyMet = sources.reduce((sum, source) => sum + (source.oneCopyProtectedFiles || 0), 0);
-  const backedUp = met - oneCopyMet;
-  const backupTotal = total - oneCopy;
   const keys = protectionLocations.filter(location => location.encrypted && location.recoveryReady !== true);
-  const needsAttention = remaining || keys.length || summary.unlinkedFiles || summary.remoteOnlyNeedsProtection;
+  const needsAttention = remaining || summary.remoteOnlyNeedsProtection;
   const title = working ? workingTitle
     : stats.some(stat => stat.retryAt > Date.now()) ? 'Backup retry scheduled'
     : unchecked.length ? 'Folder sync needs attention'
-    : coveragePending || model.coverageError ? 'Protection check needed'
+    : coveragePending || model.coverageError ? 'Backup check needed'
     : needsAttention ? 'Backup needs attention'
     : paused && hasWork ? 'Automatic backup paused'
     : !total ? cloudTitle
-    : oneCopy ? 'Backup goals met' : 'Protection goals met';
+    : 'Backups up to date';
   const tone = working ? 'working' : unchecked.length || coveragePending || model.coverageError ? 'needs'
-    : needsAttention || paused || oneCopy ? 'needs' : total ? 'good' : '';
+    : needsAttention || paused ? 'needs' : total ? 'good' : '';
   health.hidden = !title;
   update(health, title ? `<div class="backup-status-strip ${tone}"><strong>${esc(title)}</strong>${coverageDetail ? `<p>${esc(coverageDetail)}</p>` : ''}</div>` : '');
   counts.hidden = !total || Boolean(unchecked.length) || coveragePending;
   update(counts, [
-    backupTotal
-      ? fileCount(backedUp, 'meet protection goals', 'managed', { total:backupTotal })
-      : fileCount(oneCopyMet, 'one-copy goals met', 'managed', { total:oneCopy }),
-    fileCount(remaining, remaining === 1 ? 'file below goal' : 'files below goal', 'needs-backup', { warning:true }),
-    backupTotal ? fileCount(oneCopyMet, 'one-copy goal met') : ''
+    fileCount(met, 'backed up', 'protected', { total }),
+    fileCount(remaining, remaining === 1 ? 'file needs backup' : 'files need backup', 'needs-backup', { warning:true })
   ].join(''));
 
   const rows = [];

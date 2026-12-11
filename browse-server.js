@@ -6,7 +6,7 @@ import { setImmediate as yieldToRequests } from 'node:timers/promises';
 import { db, json } from './lib/server-context.js';
 import { catalogVisible, originalStored as stored } from './lib/db.js';
 import { THUMB_VERSION } from './thumbnail-server.js';
-import { protectionCatalogStates } from './protection-server.js';
+import { backedUp, backupLifecycle } from './protection-server.js';
 import { validHash } from './lib/store.js';
 import { openHostedChanges } from './lib/hosted-changes.js';
 import { openHostedTimeline } from './lib/hosted-timeline.js';
@@ -121,7 +121,7 @@ const cards = db.prepare(`SELECT o.hash, o.size, o.mime, o.created_at AS created
   ${sourceFields} AS source, mm.captured_at AS capturedAt, mm.source AS embeddedSource,
   COALESCE(NULLIF(mm.width,0), th.width, 0) AS width, COALESCE(NULLIF(mm.height,0), th.height, 0) AS height,
   th.created_at AS previewRevision, th.duration, rd.rendition_hash AS compactHash,
-  ${stored} AS serverStored, ${replicas} AS backupCount,
+  ${stored} AS serverStored, ${replicas} AS backupCount, ${backedUp} AS protected,
   EXISTS(SELECT 1 FROM reviewed_hashes WHERE hash=o.hash) AS reviewed,
   ${sensitiveField} AS sensitive
   FROM json_each(?) j CROSS JOIN objects o ON o.hash=j.value ${metadataJoin}
@@ -135,7 +135,7 @@ function cardRows(hashes, includeRoot = false) {
     file.filename = filename ?? file.hash;
     file.originalPath = originalPath ?? '';
     return [file.hash, { ...file, ...(includeRoot ? { rootPath } : {}), ...date({ ...file, rootPath, mtime, embeddedSource }),
-      serverStored:Boolean(file.serverStored), previewReady:Boolean(file.previewRevision) }];
+      serverStored:Boolean(file.serverStored), protected:Boolean(file.protected), previewReady:Boolean(file.previewRevision) }];
   }));
   return hashes.map(hash => rows.get(hash)).filter(Boolean);
 }
@@ -147,15 +147,6 @@ function matchesType(file, type) {
   if (type === 'application') return kind === 'application' || kind === 'text';
   if (type === 'other') return !['image','video','audio','application','text'].includes(kind);
   return !type || kind === type;
-}
-
-function matchesProtection(file, state, filter) {
-  const { lifecycle, protectionState, protectionLevel, protected: meets } = state || {};
-  if (filter === 'managed') return lifecycle === 'current';
-  if (filter === 'not-backed-up') return lifecycle === 'unlinked' && !file.serverStored && !file.backupCount;
-  if (filter === 'protected') return protectionLevel !== 'disposable' && lifecycle !== 'unlinked' && (protectionState === 'protected' || meets === true);
-  if (filter === 'needs-backup') return lifecycle !== 'unlinked' && (['needs-backup','pending','preparing'].includes(protectionState) || (lifecycle === 'remote-only' && meets === false));
-  return lifecycle === filter;
 }
 
 function invalid(message) { return Object.assign(new Error(message), { status:400 }); }
@@ -179,7 +170,7 @@ function hostedJournal() {
   db.exec('BEGIN IMMEDIATE');
   let epoch;
   try {
-    epoch = `${openHostedChanges()}:${THUMB_VERSION}`;
+    epoch = `${openHostedChanges()}:${THUMB_VERSION}:backup`;
     db.exec('COMMIT');
   } catch (error) {
     try { db.exec('ROLLBACK'); } catch {}
@@ -367,11 +358,17 @@ async function browse(req, res, params) {
     ${sourceFields} AS source,
     COALESCE(NULLIF(mm.width,0), th.width, 0) AS width, COALESCE(NULLIF(mm.height,0), th.height, 0) AS height,
     th.created_at AS previewRevision, rd.rendition_hash AS compactHash,
-    ${stored} AS serverStored, ${replicas} AS backupCount,
+    ${stored} AS serverStored, ${replicas} AS backupCount, ${backedUp} AS protected,
+    ${protection ? `${backupLifecycle} AS lifecycle,` : ''}
     mm.captured_at AS capturedAt, mm.source AS embeddedSource`;
   const outlineJoins = `${metadataJoin}
     LEFT JOIN thumbnails th ON th.object_hash=o.hash AND th.version=${THUMB_VERSION}
     LEFT JOIN renditions rd ON rd.original_hash=o.hash`;
+  if (protection === 'protected') scope.push(backedUp);
+  if (protection === 'not-backed-up') scope.push(`NOT ${backedUp}`);
+  if (protection === 'managed') scope.push(`${backupLifecycle}='current'`);
+  if (protection === 'needs-backup') scope.push(`NOT ${backedUp} AND ${backupLifecycle}!='unlinked'`);
+  if (protection === 'remote-only' || protection === 'unlinked') scope.push(`${backupLifecycle}='${protection}'`);
   const outlineScope = `${catalogVisible('o')} AND (o.state='active' OR EXISTS(SELECT 1 FROM sources WHERE object_hash=o.hash))
     ${scope.map(sql => `AND ${sql}`).join(' ')}`;
   const outline = orderKey || seed ? db.prepare(`SELECT ${outlineFields}
@@ -388,13 +385,7 @@ async function browse(req, res, params) {
       matches.push(file);
     }
     const filtered = terms.length ? addSearchText(matches).filter(file => terms.every(term => file.searchText.includes(term))) : matches;
-    const states = protection ? new Map(protectionCatalogStates(filtered.map(file => file.hash)).map(state => [state.hash, state])) : null;
-    const packed = [];
-    for (const file of filtered) {
-      const state = states?.get(file.hash);
-      if (!protection || matchesProtection(file, state, protection)) packed.push(packOutline(state ? { ...file, ...state } : file));
-    }
-    return packed;
+    return filtered.map(packOutline);
   }
 
   async function* batches() {

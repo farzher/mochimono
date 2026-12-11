@@ -36,23 +36,6 @@ db.exec(`
   ) STRICT;
   CREATE INDEX IF NOT EXISTS renditions_hash ON renditions(rendition_hash);
 
-  CREATE TABLE IF NOT EXISTS representation_policies (
-    location_id TEXT NOT NULL,
-    media_type TEXT NOT NULL CHECK(media_type IN ('image','video')),
-    representation TEXT NOT NULL CHECK(representation IN ('original','compact')),
-    updated_at TEXT NOT NULL,
-    PRIMARY KEY(location_id, media_type)
-  ) STRICT;
-
-  CREATE TABLE IF NOT EXISTS representation_presence (
-    original_hash TEXT NOT NULL REFERENCES objects(hash) ON DELETE CASCADE,
-    location_id TEXT NOT NULL,
-    representation TEXT NOT NULL CHECK(representation IN ('original','compact')),
-    verified_at TEXT NOT NULL,
-    PRIMARY KEY(original_hash, location_id, representation)
-  ) STRICT;
-  CREATE INDEX IF NOT EXISTS representation_presence_location ON representation_presence(location_id, representation);
-
   CREATE TRIGGER IF NOT EXISTS catalog_renditions_insert AFTER INSERT ON renditions BEGIN
     UPDATE catalog_revision SET revision = revision + 1 WHERE singleton = 1;
   END;
@@ -152,21 +135,6 @@ function knownOriginal(hash) {
   return Boolean(db.prepare("SELECT 1 FROM objects WHERE hash=? AND state='active'").get(hash));
 }
 
-function representationState(hash) {
-  const locations = [];
-  const primary = db.prepare("SELECT 1 FROM objects WHERE hash=? AND state='active'").get(hash);
-  if (primary) locations.push({ locationId:'server', representation:'original', verifiedAt:null, source:'primary' });
-  const compact = db.prepare('SELECT updated_at FROM renditions WHERE original_hash=?').get(hash);
-  if (compact) locations.push({ locationId:'server', representation:'compact', verifiedAt:compact.updated_at, source:'rendition' });
-  for (const row of db.prepare('SELECT drive_id AS locationId,verified_at AS verifiedAt FROM replicas WHERE object_hash=?').all(hash)) {
-    locations.push({ locationId:`backup:${row.locationId}`, representation:'original', verifiedAt:row.verifiedAt, source:'backup' });
-  }
-  for (const row of db.prepare('SELECT location_id AS locationId,representation,verified_at AS verifiedAt FROM representation_presence WHERE original_hash=?').all(hash)) {
-    if (!locations.some(item => item.locationId === row.locationId && item.representation === row.representation)) locations.push({ ...row, source:'agent' });
-  }
-  return locations;
-}
-
 export async function handleCompressionServer(req, res, url) {
   if (req.method === 'GET' && url.pathname === '/api/compression/presets') {
     return json(res, 200, { presets:db.prepare('SELECT * FROM compression_presets ORDER BY media_type,is_default DESC,name COLLATE NOCASE').all().map(preset) });
@@ -199,8 +167,7 @@ export async function handleCompressionServer(req, res, url) {
 
   if (req.method === 'GET' && url.pathname === '/api/compression/snapshot') {
     return json(res, 200, {
-      presets:db.prepare('SELECT * FROM compression_presets ORDER BY media_type,is_default DESC,name COLLATE NOCASE').all().map(preset),
-      policies:db.prepare('SELECT location_id AS locationId,media_type AS mediaType,representation,updated_at AS updatedAt FROM representation_policies ORDER BY location_id,media_type').all()
+      presets:db.prepare('SELECT * FROM compression_presets ORDER BY media_type,is_default DESC,name COLLATE NOCASE').all().map(preset)
     });
   }
 
@@ -263,54 +230,6 @@ export async function handleCompressionServer(req, res, url) {
     const marks = hashes.map(() => '?').join(',');
     const rows = db.prepare(`SELECT * FROM renditions WHERE original_hash IN (${marks})`).all(...hashes);
     return json(res, 200, { renditions:rows.map(rendition) });
-  }
-
-  if (req.method === 'GET' && url.pathname === '/api/compression/policies') {
-    return json(res, 200, { policies:db.prepare('SELECT location_id AS locationId,media_type AS mediaType,representation,updated_at AS updatedAt FROM representation_policies ORDER BY location_id,media_type').all() });
-  }
-
-  if (req.method === 'POST' && url.pathname === '/api/compression/policies') {
-    const body = await readJson(req, 128 * 1024);
-    const locationId = String(body.locationId || '').trim().slice(0,240);
-    const mediaType = cleanMediaType(body.mediaType);
-    const representation = ['original','compact'].includes(String(body.representation || '')) ? String(body.representation) : '';
-    if (!locationId || !mediaType || !representation) return json(res, 400, { error:'Location, media type, and representation are required' });
-    db.prepare(`INSERT INTO representation_policies(location_id,media_type,representation,updated_at) VALUES(?,?,?,?)
-      ON CONFLICT(location_id,media_type) DO UPDATE SET representation=excluded.representation,updated_at=excluded.updated_at`)
-      .run(locationId, mediaType, representation, now());
-    return json(res, 200, { ok:true });
-  }
-
-  if (req.method === 'POST' && url.pathname === '/api/representations/report') {
-    const body = await readJson(req, 4 * 1024 * 1024);
-    const locationId = String(body.locationId || '').trim().slice(0,240);
-    const representation = ['original','compact'].includes(String(body.representation || '')) ? String(body.representation) : '';
-    if (!locationId || !representation || !Array.isArray(body.hashes) || body.hashes.length > 10000) return json(res, 400, { error:'Location, representation, and hashes are required' });
-    const hashes = [...new Set(body.hashes.map(String).filter(validHash))];
-    const known = new Set();
-    for (let offset = 0; offset < hashes.length; offset += 500) {
-      const chunk = hashes.slice(offset, offset + 500);
-      if (!chunk.length) continue;
-      const marks = chunk.map(() => '?').join(',');
-      for (const row of db.prepare(`SELECT hash FROM objects WHERE state='active' AND hash IN (${marks})`).all(...chunk)) known.add(row.hash);
-    }
-    const insert = db.prepare(`INSERT INTO representation_presence(original_hash,location_id,representation,verified_at) VALUES(?,?,?,?)
-      ON CONFLICT(original_hash,location_id,representation) DO UPDATE SET verified_at=excluded.verified_at`);
-    const stamp = now();
-    db.exec('BEGIN IMMEDIATE');
-    try {
-      if (body.complete === true) db.prepare('DELETE FROM representation_presence WHERE location_id=? AND representation=?').run(locationId, representation);
-      for (const hash of known) insert.run(hash, locationId, representation, stamp);
-      db.exec('COMMIT');
-    } catch (error) { try { db.exec('ROLLBACK'); } catch {} throw error; }
-    return json(res, 200, { ok:true, count:known.size });
-  }
-
-  const representationMatch = /^\/api\/representations\/([a-f0-9]{64})$/.exec(url.pathname);
-  if (representationMatch && req.method === 'GET') {
-    const locations = representationState(representationMatch[1]);
-    const originals = locations.filter(item => item.representation === 'original');
-    return json(res, 200, { locations, originalCopies:originals.length, safeToRemoveOneOriginal:originals.length > 1 });
   }
 
   return false;

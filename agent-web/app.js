@@ -282,7 +282,6 @@ function renderFolders(folders) {
     const folder = folders.find(item => samePath(item.path, row.dataset.folderPath));
     if (!folder) continue;
     row.dataset.sourceScope = folder.scope === 'media' ? 'media' : 'all';
-    row.dataset.protectionLevel = folder.protectionLevel || '';
     row.dataset.backupSchedule = folder.backupSchedule || '';
     row.dataset.nextBackupAt = folder.nextBackupAt || '';
     const ignored = row.querySelector('[data-edit-ignored]');
@@ -351,7 +350,7 @@ function renderFolderStatuses() {
       continue;
     }
     if (stats?.lastSynced && stats.files > 0) setBackedUpStatus(row, stats.lastSynced);
-    else setFolderStatus(row, !stats ? 'Checking…' : stats.lastSynced ? 'No selected files' : 'Cloud backup not confirmed');
+    else setFolderStatus(row, !stats ? 'Checking…' : stats.lastSynced ? 'No selected files' : 'Backup pending');
   }
 }
 
@@ -618,7 +617,7 @@ $('#initializeBackup').onclick = async () => {
     await backups(true);
     window.dispatchEvent(new CustomEvent('mochimono:storage-changed'));
     if (!backupEditing && !result.existing) {
-      await req('/api/client/protection/run', { method:'POST', body:'{}' }).catch(() => {});
+      if (result.meta?.id) await req('/api/client/protection/run', { method:'POST', body:JSON.stringify({locationId:result.meta.id}) }).catch(() => {});
       toast('Added');
     } else toast('Saved');
   } catch (error) { toast(error.message); }
@@ -630,15 +629,7 @@ $('#removeBackup').onclick = async () => {
   const button = $('#removeBackup');
   button.disabled = true;
   try {
-    const backup=backupLocations.find(item=>samePath(item.path,backupPath));
-    const id=String(backup?.meta?.id||'');
-    const impact=id?await req(`/api/protection/locations/${encodeURIComponent(id)}/impact`):null;
-    const affected=Number(impact?.newlyUnderProtected)||0;
-    const copies=Number(impact?.files)||0;
-    const consequence=affected
-      ? `\n\n${affected.toLocaleString()} managed ${affected===1?'file will':'files will'} fall below the requested protection level.`
-      : copies ? `\n\n${copies.toLocaleString()} managed ${copies===1?'file has':'files have'} a copy there, but required protection remains satisfied without it.` : '';
-    if (!confirm(`Disconnect ${name}?${consequence}\n\nBackup files on the drive will be kept.`)) return;
+    if (!confirm(`Disconnect ${name}?\n\nBackup files and their records will be kept.`)) return;
     await req('/api/backup/disconnect', { method:'POST', body:JSON.stringify({ path:backupPath }) });
     backupDialog.close();
     backupEditing = false;
