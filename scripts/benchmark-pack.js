@@ -4,6 +4,8 @@ import { join } from 'node:path';
 import { randomBytes, createHash } from 'node:crypto';
 import { monitorEventLoopDelay } from 'node:perf_hooks';
 import { openPackStore } from '../lib/pack-store.js';
+import { openCatalog } from '../lib/db.js';
+import { packProjector } from '../lib/pack-catalog.js';
 
 const disk = async () => Number((await readFile('/proc/self/io','utf8')).match(/^write_bytes: (\d+)/m)[1]);
 const digest = data => createHash('sha256').update(data).digest('hex');
@@ -49,4 +51,19 @@ try {
       maxLagMs:Math.round(lag.max/1e6),cpuMs:Math.round((used.user+used.system)/1000),amp:+(written/bytes).toFixed(2),
       rssMiB:Math.round(process.memoryUsage().rss/1048576),pending,reopenMs:Math.round(reopenMs)}));
   }
+  const db = openCatalog(join(root,'catalog.sqlite'));
+  try {
+    db.exec(`CREATE TABLE protection_trash(object_hash TEXT PRIMARY KEY);
+      CREATE TABLE source_deletions(object_hash TEXT PRIMARY KEY);
+      INSERT INTO imports VALUES(1,'test','2026-01-01')`);
+    const project = packProjector(store,db);
+    const before = await disk(), start = performance.now();
+    let windows = 0;
+    while (project()) windows++;
+    db.exec('PRAGMA wal_checkpoint(TRUNCATE)');
+    store.close(); store = null;
+    const ms = Math.round(performance.now()-start);
+    console.log(JSON.stringify({windows,projectionMs:ms,writeMiB:Math.round((await disk()-before)/1048576),
+      sources:db.prepare('SELECT count(*) n FROM sources').get().n}));
+  } finally { db.close(); }
 } finally { store?.close(); await rm(root,{recursive:true,force:true}); }
