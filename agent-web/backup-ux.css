@@ -152,7 +152,12 @@ body .source-manage:hover{background:var(--surface2);color:var(--text)}
 .managed-upload-head>strong{display:inline-flex;align-items:center;gap:5px;color:var(--lilac);font-weight:600}
 .managed-upload-head svg{width:13px;height:13px;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}
 .managed-upload-detail,.managed-upload-note{color:var(--muted)}
-.managed-upload-note:empty{display:none}
+.managed-upload-source{min-width:0;min-height:1.3em;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;color:var(--muted)}
+.managed-upload-note{overflow-wrap:anywhere}
+.managed-storage-card[data-location-type="cloud"]{container-type:inline-size}
+@container (max-width:270px){
+  .managed-storage-usage>span:first-child{flex-direction:column;gap:3px;min-height:calc(2lh + 3px)}
+}
 .managed-upload-track{height:3px;overflow:hidden;border-radius:999px;background:var(--surface3)}
 .managed-upload-track i{display:block;width:var(--transfer-progress,0%);height:100%;border-radius:inherit;background:var(--lilac)}
 .managed-upload[data-indeterminate][data-moving] .managed-upload-track i{width:34%;animation:managed-upload-moving 1.65s ease-in-out infinite}

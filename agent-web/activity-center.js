@@ -344,7 +344,7 @@ if (host) {
     const bar=!recent&&(item.status==='running'||!indeterminate)?`<div class="activity-progress ${indeterminate?'indeterminate':''}"><i style="width:${indeterminate?'34%':`${Math.max(1,pct(percent))}%`}"></i></div>`:'';
     const concise=item.error||(item.progress||item.source==='folder'||item.type==='sync'?detail:compactDetail(item,detail));
     const transfer=!recent&&upload?`<div class="activity-transfer"><strong>Upload</strong><span>${esc([upload.amount,upload.timing].filter(Boolean).join(' · '))}</span></div>`:'';
-    const current=item.progress?.current||'';
+    const current=[upload?.source || item.progress?.current, upload?.pending].filter(Boolean).join(' · ');
     const sidePercent=!recent&&!indeterminate?`<span class="activity-percent">${Math.floor(pct(percent))}%</span>`:'';
     const sideTime=recent&&when?`<time>${esc(age(when))}</time>`:'';
     const kind=item.kind||'Work';
@@ -362,6 +362,8 @@ if (host) {
   function buttonProgress(model){
     if(model.active.length!==1)return null;
     const item=model.active[0];
+    const backup=cloudFolderActivity(item.progress);
+    if(backup)return {percent:(backup.fraction ?? 0)*100,indeterminate:backup.fraction==null};
     if(item.progress?.indeterminate)return {percent:0,indeterminate:true};
     if(item.percent!=null)return {percent:pct(item.percent),indeterminate:false};
     if(item.progress){

@@ -116,12 +116,14 @@ function render(localState, stats) {
     (active.type === 'sync' && selected.some(folder => pathKey(folder.path) === pathKey(active.progress?.path)))) ? active : null;
   const working = runningManual || Boolean(job);
   const progress = job?.progress;
-  const workingTitle = progress?.coverage ? 'Checking backups' : cloudFolderActivity(progress)?.label || progress?.phase || 'Backing up…';
+  const activity = cloudFolderActivity(progress);
+  const workingTitle = progress?.coverage ? 'Checking backups' : activity?.label || progress?.phase || 'Backing up…';
   const coverageDetail = progress?.coverage ? [
     progress.total && progress.unit ? `${number(progress.checked)} / ${number(progress.total)} ${progress.unit}`
       : progress.scanned != null && progress.unit ? `${number(progress.scanned)} ${progress.unit}` : '',
     cloudBatchDetail(progress)
-  ].filter(Boolean).join(' · ') : '';
+  ].filter(Boolean).join(' · ') : activity?.detail || (progress?.phase === 'Scanning' && progress.scanned != null
+    ? `${number(progress.scanned)} files found` : '');
   const hasWork = Boolean(working || summary?.files || selected.length || browserRoots.length);
   coverageToggle.hidden = false;
   audit.hidden = (!showCoverage && storageMap.hidden) || !hasBackupFolders;

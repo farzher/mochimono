@@ -226,7 +226,7 @@ if (storagePane && sourceSection && backupSection) {
     return `<button class="managed-storage-card" type="button" data-location-id="${esc(location.id)}" data-location-type="${location.type}" aria-haspopup="dialog">
       ${cardHeading(location.type, title(location), caption)}
       ${showUsage ? `<span class="managed-storage-usage"><span><strong>${used}</strong>${hasSpace ? `<span>${free} ${cloud ? cloudLimit ? 'available' : 'free on server disk' : 'free'}</span>` : ''}</span>
-        ${location.statsStale ? '<small>Last known usage</small>' : ''}${meter ? `<span class="managed-storage-meter" aria-hidden="true"><i style="width:${u.percent}%"></i></span>` : ''}</span>` : location.usagePending ? '<span class="managed-storage-meta">Checking usage…</span>' : ''}
+        ${location.statsStale ? '<small>Last known usage</small>' : ''}${meter ? `<span class="managed-storage-meter" aria-hidden="true"><i style="width:${u.percent}%"></i></span>` : ''}</span>` : location.usagePending ? '<span class="managed-storage-usage" aria-busy="true"><span>Checking usage…</span><span class="managed-storage-meter" aria-hidden="true"></span></span>' : ''}
       ${location.type === 'cloud' ? `<span class="managed-upload" data-cloud-transfer hidden>
         <span class="managed-upload-head">
           <strong><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 13V3m-4 4 4-4 4 4"/></svg><span data-transfer-label>Uploading</span></strong>
@@ -234,6 +234,7 @@ if (storagePane && sourceSection && backupSection) {
         </span>
         <span class="managed-upload-track" data-transfer-meter aria-hidden="true"><i></i></span>
         <span class="managed-upload-note" data-transfer-note></span>
+        <span class="managed-upload-source" data-transfer-source></span>
       </span>` : ''}
       <span class="managed-storage-footer"><span class="managed-storage-status">${!warning || location.online ? `<span class="${location.online ? 'online' : 'offline'}">${status}</span>` : ''}${warnings.map(warning => `<span class="warning">${warning}</span>`).join('')}</span><span class="storage-chevron" aria-hidden="true">›</span></span>
     </button>`;
@@ -243,11 +244,11 @@ if (storagePane && sourceSection && backupSection) {
     if (!node) return;
     const progress = transferJob?.status === 'running' ? transferJob.progress : null;
     const transfer = folderUploadProgress(progress, bytes, duration);
-    node.hidden = !transfer || (!progress.upload.active && !transfer.moving);
+    node.hidden = !transfer;
     if (node.hidden) return;
-    for (const [field, text] of [['label', transfer.confirming ? 'Confirming' : 'Uploading'],
-      ['detail', [transfer.amount, transfer.rate].filter(Boolean).join(' · ')],
-      ['note', transfer.warning]]) {
+    for (const [field, text] of [['label', transfer.label], ['detail', transfer.files],
+      ['note', [transfer.amount, transfer.timing].filter(Boolean).join(' · ')],
+      ['source', [transfer.pending, transfer.source].filter(Boolean).join(' · ')]]) {
       const element = node.querySelector(`[data-transfer-${field}]`);
       if (element.textContent !== text) element.textContent = text;
     }

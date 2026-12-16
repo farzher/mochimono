@@ -63,7 +63,7 @@ export function folderScanDetail(progress, duration, observedAt = Date.now()) {
 function waitingForServer(progress) {
   const now = Date.now();
   return progress.serverWaitSince && now - progress.serverWaitSince >= 8000 &&
-    (!progress.upload?.active || now - progress.upload.lastByteAt >= 8000);
+    (!progress.upload?.concurrent || now - progress.upload.lastByteAt >= 8000);
 }
 
 export function cloudBatchDetail(progress) {
@@ -74,30 +74,38 @@ export function cloudFolderActivity(progress) {
   const files = progress?.backupFiles;
   if (!files?.total) return null;
   const { phase } = progress;
-  if (phase !== 'Uploading to Cloud' && !['Checking Cloud copies', 'Retrying Cloud check', 'Saving Cloud changes', 'Retrying Cloud changes'].includes(phase)) return null;
-  const uploading = phase === 'Uploading to Cloud';
-  const label = uploading ? 'Uploading originals' : phase;
-  const done = uploading ? files.done : progress.checked;
-  const count = done == null ? '' : `${done.toLocaleString()} / ${files.total.toLocaleString()} ${uploading ? 'files' : 'paths'}`;
-  return { label, fraction:done == null ? null : done / files.total, detail:[count, cloudBatchDetail(progress)].filter(Boolean).join(' · ') };
+  if (!['Uploading to Cloud', 'Retrying upload', 'Checking Cloud copies', 'Retrying Cloud check', 'Saving Cloud changes', 'Retrying Cloud changes'].includes(phase) && !(phase === 'Hashing' && progress.upload)) return null;
+  const label = phase === 'Uploading to Cloud' ? 'Uploading originals' : phase;
+  return { label, fraction:files.known ? files.done / files.total : null,
+    detail:[fileCount(files), cloudBatchDetail(progress)].filter(Boolean).join(' · ') };
+}
+
+function fileCount(files) {
+  return files.known ? `${files.done.toLocaleString()} / ${files.total.toLocaleString()} files` :
+    `${files.done.toLocaleString()} files backed up`;
 }
 
 export function folderUploadProgress(progress, bytes, duration) {
   const upload = progress?.upload;
-  if (!upload || (!upload.active && !upload.doneBytes)) return null;
-  const { active, doneBytes, totalBytes, speedBps, etaSeconds, lastByteAt, stalledOn } = upload;
-  const age = lastByteAt ? (Date.now() - lastByteAt) / 1000 : Infinity;
-  const waitingOnResponse = stalledOn === 'response';
-  const confirming = waitingOnResponse && (doneBytes >= totalBytes || age >= 3);
-  const fraction = totalBytes > 0 ? Math.min(1, doneBytes / totalBytes) : null;
-  const amount = fraction == null ? bytes(doneBytes) : `${bytes(doneBytes)} / ${bytes(totalBytes)}`;
-  const waitLabel = waitingOnResponse ? (age >= 3 ? 'Waiting for server' : '') :
-    { idle:'Waiting for idle', source:'Waiting for source drive', request:'Waiting on upload stream' }[stalledOn];
-  const warning = active ? waitLabel || (lastByteAt && age >= 15 ? `No upload for ${duration(age)}` : '') : '';
-  const moving = active && age < 2 && !warning && speedBps > 0;
-  const rate = active && !warning && !waitingOnResponse ? (moving ? `${bytes(speedBps)}/s` : '0 MB/s') : '';
-  const eta = moving && fraction != null && etaSeconds >= 10 ? `~${duration(etaSeconds)} left` : '';
-  return { amount, rate, eta, warning, moving, confirming, fraction, timing:warning || [rate, eta].filter(Boolean).join(' · ') };
+  if (!upload) return null;
+  const { doneBytes, sentBytes, totalBytes, speedBps, etaSeconds, lastByteAt, stalledOn, current, concurrent } = upload;
+  const files = progress.backupFiles;
+  const age = (Date.now() - lastByteAt) / 1000;
+  const confirming = stalledOn === 'response' && (sentBytes === totalBytes || age >= 2);
+  const label = confirming ? 'Confirming' : progress.phase === 'Uploading to Cloud' ? 'Uploading' : progress.phase;
+  // The bar always tracks confirmed paths. Byte totals become known later;
+  // switching units at that point would move the bar backwards for videos.
+  const fraction = files.known && files.total ? files.done / files.total : null;
+  const amount = `${bytes(doneBytes)}${totalBytes == null ? '' : ` / ${bytes(totalBytes)}`} confirmed`;
+  const warning = cloudBatchDetail(progress) || ({ idle:'Waiting for idle', source:'Waiting for source drive',
+    request:'Waiting on upload stream' }[stalledOn]);
+  const moving = concurrent > 0 && age < 2 && !warning;
+  const rate = speedBps > 0 ? `${bytes(speedBps)}/s` : '';
+  const eta = moving && !confirming && etaSeconds >= 10 ? `~${duration(etaSeconds)} left` : '';
+  const pending = sentBytes > doneBytes ? `${bytes(sentBytes - doneBytes)} sent, awaiting confirmation` : '';
+  const source = concurrent > 1 ? `${concurrent} uploads` : current;
+  return { label, amount, files:fileCount(files), moving, fraction, source, pending,
+    timing:[rate, eta, warning].filter(Boolean).join(' · ') };
 }
 
 export function folderThumbnailProgress(folder) {
