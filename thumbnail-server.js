@@ -6,6 +6,7 @@ import { dirname, join } from 'node:path';
 import { Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { DATA_DIR, db, json, now, readJson } from './lib/server-context.js';
+import { catalogRows } from './lib/server-io.js';
 import { ensureStorageDirectory, validHash } from './lib/store.js';
 import { catalogVisible, originalStored } from './lib/db.js';
 import { removeMedia, reserveMedia } from './lib/server-quota.js';
@@ -38,7 +39,7 @@ function durationHeader(req) {
 async function writeThumbnail(input, destination) {
   const temp = join(DATA_DIR, 'tmp', `thumb-${randomUUID()}`);
   await Promise.all([ensureStorageDirectory(dirname(destination)), ensureStorageDirectory(dirname(temp))]);
-  const reservation = reserveMedia(input, destination);
+  const reservation = await reserveMedia(input, destination);
   let size = 0;
   const limiter = new Transform({
     transform(chunk, encoding, callback) {
@@ -83,8 +84,8 @@ async function serveThumbnail(req, res, hash, url) {
   // Open a stable byte stream before letting another upload replace the file.
   const pending = (previous || Promise.resolve()).catch(() => {}).then(async () => {
     if (res.destroyed) return null;
-    const row = thumbnailRow.get(hash, THUMB_VERSION);
-    if (!row) return null;
+    const [row] = await catalogRows(thumbnailRow, [hash, THUMB_VERSION], 'preview');
+    if (!row || res.destroyed) return null;
     if (revision && revision !== row.created_at) return null;
     const etag = thumbnailTag(hash,row.created_at);
     const cacheControl = thumbnailCache(revision);
@@ -223,7 +224,7 @@ function cleanHashes(body) {
 function thumbnailStatuses(hashes, includeSource) {
   if (!hashes.length) return [];
   const marks = hashes.map(() => '?').join(',');
-  return db.prepare(`
+  const query = db.prepare(`
     SELECT o.hash,
            ${includeSource ? `o.size, o.mime,
            CASE WHEN t.object_hash IS NULL THEN COALESCE((SELECT MIN(s.filename) FROM sources s WHERE s.object_hash = o.hash), o.hash) END AS filename,` : ''}
@@ -235,7 +236,8 @@ function thumbnailStatuses(hashes, includeSource) {
     LEFT JOIN thumbnails t ON t.object_hash = o.hash AND t.version = ?
     LEFT JOIN thumbnail_backfill_failures f ON f.object_hash=o.hash
     WHERE ${catalogVisible('o')} AND o.hash IN (${marks})
-  `).all(THUMB_VERSION, ...hashes);
+  `);
+  return catalogRows(query, [THUMB_VERSION, ...hashes]);
 }
 
 async function checkThumbnails(req, res) {
@@ -243,7 +245,8 @@ async function checkThumbnails(req, res) {
   const hashes = cleanHashes(body);
   const statusOnly = body.statusOnly === true;
   const request = body.request === true;
-  const statuses = thumbnailStatuses(hashes, request || !statusOnly);
+  const statuses = await thumbnailStatuses(hashes, request || !statusOnly);
+  if (res.destroyed) return;
   const thumbnails = [];
   const missing = [];
   const failures = [];
