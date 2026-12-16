@@ -1,7 +1,7 @@
 import { db, json, now, readJson, DATA_DIR, catalogVersion, thumbnailReadsBusy, yieldToBrowse as yieldToRequests } from './lib/server-context.js';
 import { objectPath, removeObject } from './lib/store.js';
 import { stat } from 'node:fs/promises';
-import { catalogRows, commitUploadCatalog } from './lib/server-io.js';
+import { catalogRows, publishCatalog } from './lib/server-io.js';
 import { cleanupThumbnail, THUMB_VERSION } from './thumbnail-server.js';
 import { hasBackup, isBackup } from './lib/backup-health.js';
 import { catalogVisible, originalStored, sourceUpsert } from './lib/db.js';
@@ -770,9 +770,7 @@ async function checkCloudObjects(req, res, publish, verifyStorage) {
   let savedPaths = 0;
   if (publish && sources.some(source => !ignored.has(source.hash))) {
     const timestamp = now();
-    let checkpoint;
-    db.exec('BEGIN IMMEDIATE');
-    try {
+    publishCatalog(() => {
       for (const { hash, published, suppressed } of rows) {
         if (suppressed || published || !records.has(hash)) continue;
         const { size, mime } = records.get(hash);
@@ -782,9 +780,7 @@ async function checkCloudObjects(req, res, publish, verifyStorage) {
       for (const source of sources) if (!ignored.has(source.hash)) {
         savedPaths += Number(publishSource.run(source.hash, importId, source.path, source.filename, source.mtime || null, timestamp).changes);
       }
-      checkpoint = commitUploadCatalog();
-    } catch (error) { if (db.isTransaction) db.exec('ROLLBACK'); throw error; }
-    await checkpoint;
+    });
   }
   const checked = rows.filter(row => hashes.has(row.hash) && !row.suppressed);
   if (verifyStorage) {
@@ -804,7 +800,7 @@ async function checkCloudObjects(req, res, publish, verifyStorage) {
     }));
   }
   if (res.destroyed) return;
-  if (Date.now() - started >= 5000) console.warn(`Cloud ${publish ? 'publish' : verifyStorage ? 'storage check' : 'presence'} (${rows.length} hashes): ${Date.now() - started} ms`);
+  if (Date.now() - started >= (publish ? 1000 : 5000)) console.warn(`Cloud ${publish ? 'publish' : verifyStorage ? 'storage check' : 'presence'} (${rows.length} hashes): ${Date.now() - started} ms`);
   json(res, 200, { known:checked.filter(row => row.available).map(row => row.hash),
     missing:checked.filter(row => !row.available).map(row => row.hash), ignored:[...ignored],
     unpublished:checked.filter(row => !row.published && !records?.has(row.hash)).map(row => row.hash),

@@ -141,7 +141,22 @@ try {
   const imports = JSON.parse((await send('/api/imports')).data).imports;
   assert.equal(imports[0].files, 1);
   assert.equal(imports[0].referencedBytes, a.length);
-  console.log('Hosted cache, invalidation, thumbnails, checks, uploads, concurrent quota, restart and publication passed');
+  assert.equal((await send(`/api/media-metadata/${sources[1].hash}`, 'POST', Buffer.from('{}'))).status, 404);
+  // Fill the last 48 bytes concurrently. Replacements and retries after a
+  // lost acknowledgement must not double-charge even with grouped commits.
+  const tiny = Array.from({ length:16 }, (_, i) => Buffer.alloc(3, i));
+  for (let round = 0; round < 2; round++) {
+    const results = await Promise.all(tiny.map(upload));
+    assert.ok(results.every(r => r.status === 201));
+    assert.equal((await stats()).storedMediaBytes, 1024);
+    assert.equal((await upload(Buffer.from('x'))).status, 413);
+  }
+  await stop();
+  const finalLedger = new DatabaseSync(join(root, 'media-usage.sqlite'), { readOnly:true });
+  assert.equal(finalLedger.prepare('SELECT count(*) n FROM interrupted').get().n, 0);
+  assert.equal(finalLedger.prepare('SELECT sum(size) n FROM files').get().n, 1024);
+  finalLedger.close();
+  console.log('Hosted cache, reads, quota, grouped uploads, recovery and publication passed');
 } finally {
   await stop();
   rmSync(root, { recursive:true, force:true });

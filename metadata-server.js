@@ -300,11 +300,13 @@ export async function handleMetadata(req, res, url) {
   const metadataMatch = /^\/api\/media-metadata\/([a-f0-9]{64})$/.exec(url.pathname);
   if (metadataMatch && req.method === 'POST') {
     const hash = metadataMatch[1];
+    // Drain the bounded POST before replying, even if the object is not yet
+    // active. Closing the worker socket early can race the gateway's write.
+    const body = await readJson(req, 16 * 1024);
     if (!db.prepare("SELECT 1 FROM objects WHERE hash = ? AND state = 'active'").get(hash)) {
       json(res, 404, { error: 'File not found' });
       return true;
     }
-    const body = await readJson(req, 16 * 1024);
     const capturedAt = metadataDate(body.capturedAt);
     if (body.capturedAt && !capturedAt) throw Object.assign(new Error('Invalid captured date'), { status: 400 });
     const source = String(body.source || 'none').slice(0, 80);

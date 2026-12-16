@@ -120,7 +120,18 @@ try {
   assert.equal(summary.sources[0].files, 250);
   assert.equal(summary.files, 1);
   assert.equal(summary.protectedFiles, 1);
-  const { commitUploadCatalog } = await import('../lib/server-io.js');
+  const { commitUploadCatalog, publishCatalog } = await import('../lib/server-io.js');
+  const syncMode = () => db.prepare('PRAGMA synchronous').get().synchronous;
+  const normal = syncMode();
+  assert.throws(() => publishCatalog(() => {
+    assert.equal(syncMode(), 2);
+    insert.run(hash(997));
+    throw new Error('abort publication');
+  }), /abort publication/);
+  assert.equal(syncMode(), normal);
+  assert.equal(db.prepare('SELECT 1 FROM objects WHERE hash=?').get(hash(997)), undefined);
+  publishCatalog(() => { assert.equal(syncMode(), 2); insert.run(hash(998)); });
+  assert.equal(syncMode(), normal);
   db.exec('PRAGMA wal_autocheckpoint=1; BEGIN IMMEDIATE');
   insert.run(hash(999));
   const checkpoint = commitUploadCatalog();
