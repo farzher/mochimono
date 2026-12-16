@@ -190,6 +190,9 @@ try {
     assert.deepEqual((await send(probeRoute,'POST',probeBody(hashes))).data,Buffer.alloc(group.length,1));
     assert.equal((await stats()).storedMediaBytes, 1024);
     if (round === 0) {
+      const immediate = await send(`/api/objects/${hashes[2]}`,'GET',null,{range:'bytes=0-1'});
+      assert.equal(immediate.status,206);
+      assert.deepEqual(immediate.data,tiny[2].subarray(0,2));
       const exit = once(child,'exit');
       child.kill('SIGKILL'); await exit;
       rmSync(socketPath,{force:true});

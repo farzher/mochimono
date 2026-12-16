@@ -6,7 +6,7 @@ import { monitorEventLoopDelay } from 'node:perf_hooks';
 import { pipeline } from 'node:stream/promises';
 import { backupCatalog, catalogVisible, originalStored, sourceUpsert } from './lib/db.js';
 import { commitRoute, probeRoute } from './lib/pack-wire.js';
-import { initializePacks, ingest, libraryMutation, visibleReceipts } from './lib/pack-library.js';
+import { initializePacks, ingest, libraryMutation, packs, visibleReceipts } from './lib/pack-library.js';
 import { originalInfo, originalStream, removeObject, validHash, writeVerifiedObject } from './lib/store.js';
 import { DATA_DIR, TOKEN, db, json, now, readJson, requireAuth, prioritizeBrowseRead } from './lib/server-context.js';
 import { handleServerAuth } from './server-auth.js';
@@ -113,7 +113,7 @@ function cleanRelativePath(value) {
 
 async function serveObject(req, res, hash) {
   const started = Date.now();
-  const row = db.prepare("SELECT size, mime FROM objects WHERE hash = ? AND state = 'active'").get(hash);
+  const row = packs.pendingSource(hash) ?? db.prepare("SELECT size, mime FROM objects WHERE hash = ? AND state = 'active'").get(hash);
   if (!row) return json(res, 404, { error: 'Object not found' });
   const integrity = db.prepare('SELECT status FROM object_integrity WHERE hash = ?').get(hash);
   if (integrity && integrity.status !== 'healthy') return json(res, 503, { error: `Object is marked ${integrity.status}; restore or repair it before use` });
@@ -296,7 +296,7 @@ async function handleCoreApi(req, res, url) {
     } catch (error) {
       if (res.destroyed) return;
       if (error.code === 'HASH_MISMATCH') {
-        console.warn(`Object PUT${trace ? ` ${uploadId}` : ''}: SHA-256 mismatch for ${hash}; rejected`);
+        console.warn('Rejected original with incorrect SHA-256');
         return json(res, error.status, { error:error.message, code:error.code });
       }
       if (error.status) return json(res, error.status, { error:error.message });
@@ -515,7 +515,7 @@ const server = http.createServer({ requestTimeout:30 * 60_000 }, async (req, res
           return;
         } finally { activeUploads--; lastUploadAt = Date.now(); }
       }
-      await visibleReceipts();
+      if (!read || !/^\/api\/objects\/[a-f0-9]{64}$/.test(url.pathname)) await visibleReceipts();
       const dispatch = async () => {
       // Wait before acquiring a media upload lock; existing previews remain readable.
       if (req.method === 'PUT' && /^\/api\/(?:objects|thumbs|integrity\/repair|renditions\/[a-f0-9]{64}\/upload)\/[a-f0-9]{64}$/.test(url.pathname)) await initializeQuota();
