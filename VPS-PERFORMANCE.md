@@ -2,6 +2,37 @@
 
 The local-only Windows Agent was responsive. Hosted browsing and Cloud backups on a one-vCPU VPS behind Caddy were not. The library had about 93,600 file intents and 23.6 GB of data. Mochimono, Nextcloud, and swap shared the same virtual disk (`/dev/sda`); the Mochimono data directory was on the ext4 root partition (`/dev/sda4`).
 
+## Dec 16 UTC — live Cloud backup and Agent pipeline
+
+**The bottleneck is not a 2 MB transfer limit.** The old Agent checked/published a batch, sent individual PUTs, waited for every acknowledgement and saved local confirmations before preparing another batch. The first threshold is 64 files; 256 × 8 KiB is 2 MiB before deduplication. Fast existing-copy checks can use 512. The actual worker count is configurable: the sync fallback is two, but `agent-context.js` defaults a new configuration to four. Each worker can have a streaming request plus one outstanding acknowledgement. We did not raise either limit.
+
+Earlier investigation: a 116 s event-loop stall was not traced to one SQL statement. Sampling found about 5.5 s of catalog fsync during one 7.4 s publication. `72aa3b9` moved checkpoint work and several read paths off the HTTP thread; ten previously recorded small-file windows ranged from 191 to 276 PUTs. `e6059bb` grouped FULL ledger commits and let source checkpoints overlap subsequent uploads. Fewer sync calls in isolation did not imply better live throughput.
+
+### Live measurements (old Windows Agent throughout)
+
+Journal intervals below are UTC. Each upload timer starts at a successful completion and reports 30 seconds later; the next timer starts on the next completion. Gaps, interrupted timers and time before reconnect are **not** included in the window medians. Phase means are weighted by completions using rounded log values. Different file sizes, disk load and cold starts: not a controlled comparison.
+
+| Server / time | Windows | Successful PUTs / bytes | Median files/window | Mean prepare / receive / install / catalog / checkpoint (ms) | Gateway EPIPE | Max logged loop stall |
+| --- | ---: | ---: | ---: | --- | ---: | ---: |
+| e6059bb 01:59:20–02:09:12 | 17 | 2,790 / 36,466,708 | 176 | 64 / 10 / 421 / 27 / 122 | 137 | 6,174 ms |
+| 0c435ad 02:09:13–02:23:20 | 22 | 3,540 / 107,430,666 | 172.5 | 54 / 13 / 331 / 22 / 50 | 0 | 6,644 ms |
+| ec3fd5a 02:23:21–02:28:29 | 7 | 958 / 22,524,561 | 169 | 44 / 10 / 336 / 24 / 39 | 0 | 5,662 ms |
+
+Both staged restarts were followed by authenticated library requests and successful original PUTs. Rollbacks: `/opt/mochimono.rollback-e6059bb` and `/opt/mochimono.rollback-0c435ad`. No schema migration. The last series was **169, 200, 200, 185, 162, 4, 38**; the four-file window averaged 3,583 ms installing. The next four windows after the cutoff reported 133, 36, 157 and 47 completions. One further 24.72 s publication included 6.30 s on the writer and 11.08 s checkpointing. Slow catalog and media-metadata GETs were also logged in this period; concurrency alone does not establish causation. There is no demonstrated sustained small-file throughput win. No new large-video WAN benchmark.
+
+- `0c435ad` retained FULL source commits, waited for checkpoint completion outside the transaction, and prefetched likely index leaves on the existing reader (including `objects_browse_size`). Of 137 EPIPEs, 136 were metadata POSTs and one was a thumbnail PUT. Metadata failures were on fresh, not pooled, worker sockets, even after draining early errors. Coalescing fixed-length bodies up to 16 KiB before opening the socket correlated with no more observed EPIPEs, not proof of the root cause. No automatic POST replay.
+- `ec3fd5a` shares in-progress checkpoint waits, delays new background outline slices during publication/checkpoint work and consumes repeated journal entries together without increasing the 64-card cap. The hosted writer alone has an 8 MiB SQLite cache. On repeated identical copies of a synthetic 24k-row catalog, inserting 220 paths took 1,920 process read calls at 2,000 KiB vs 1,480 at 8 or 12 MiB. Same 1,517 WAL frames. This tmpfs experiment measured syscall counts, **not** disk throughput.
+- Checkpoint time has moved, not disappeared. Of eight logged slow publications on `ec3fd5a`, median 7.61 s, median writer 476 ms, median checkpoint 6.40 s. Worst 26.89 s (writer 5.57 s, checkpoint 10.32 s; the rest includes preparation/reads). An earlier sample found the checkpoint thread in catalog fsync on 190 of 220 polls. Service full I/O pressure exceeded 90% at times with near-zero memory pressure. Continue measuring writer stalls, prefetch cost and long pauses; do not infer that more concurrent writes will help.
+- On `ec3fd5a`, 18 authenticated worker health probes in three short groups ranged from 0.5 to 133.6 ms; these did not capture the worst stalls. Four revisioned thumbnail GETs, serial, first measurement 857/177/74/50 ms then 27/2/2/2 ms. Local Unix socket, not browser paint. One snapshot showed zero projection lag, 18 worker-process threads later, catalog WAL allocation ~49 MiB (not a measure of uncheckpointed frames). No service OOM or automatic restart observed.
+
+### Windows Agent update required (effaa25)
+
+One bounded batch of local hashing can run ahead while Cloud processing stays serial. A transient PUT failure drains outstanding requests, checks only uncertain originals and retries missing work before falling back to folder-level recovery. Metadata discovery yields to sync. The meter lives across batches and folders, counts paths separately from newly uploaded bytes, shows pending body bytes separately from confirmations and uses a rolling high-water rate for bytes fed to HTTP (not a wire measurement). Final byte totals and ETA wait for the last presence decisions. The usage placeholder shares the loaded card grid and meter. Rebuild on Windows with `npm run release:agent`; live server deployment does not change the running desktop. Windows visual checks remain outstanding.
+
+Private ext4 Agent comparison, **simulated** remote (12 ms acknowledgements, 40 ms publish, two workers, 900 × 8 KiB, four outstanding PUTs peak). Old/new/new/old elapsed 9.001/5.501/9.663/6.245 s. Across eight boundaries per version, median last-ack to next publish call 265 ms → 5 ms; progress callbacks 1,863–1,864 → 55–56. This isolates local preparation, not the checkpoint inside the next publication. Total times overlap.
+
+Release Node passed `scripts/test-hosted-mirror.js`, `scripts/test-hosted-io.js`, `scripts/test-ledger-crash.js`, and `scripts/test-agent-backup.js`. Tests cover aborted bodies, rollback, replay, quota races, digest rejection, replacements, SIGKILL with four of eight installs present, restart accounting, multi-folder deduplication and a simulated lost acknowledgement. No production data used for fault injection.
+
 ## Dec 16 UTC — canceled previews, Agent discovery and mirror seeks (71b5bd0)
 
 Deployed over the 01:14 release, including the newer browser preview changes from `e4c8f18`. No database migration or thumbnail repacking. The service uses `memory.high` 448 MiB / `memory.max` 576 MiB. Swap was in use even when idle; these changes reuse existing workers. No active gateway connections or upload scratch files at switchover. The gateway served the new JS and rejected unauthenticated session, health and mirror requests with 401. Authenticated browsing was tested in isolation, not by signing in as a live user.
