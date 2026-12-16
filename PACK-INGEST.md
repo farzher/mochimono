@@ -1,6 +1,6 @@
 # Packed ingestion engineering handoff — Dec 16 UTC
 
-**Not enabled. No production data or service changes.** This is a tested storage and transport milestone, not a deployable backup path. No runtime flag, alternate server endpoint or legacy negotiation was added. The built modules are exercised in a private harness; `server.js` and `lib/agent-sync.js` still use the deployed v1 code. Do not route production writes here. Do not rebuild Windows for this milestone.
+**Not enabled.** The c2cdb57 release was installed and restarted at 03:43 UTC; pack modules are present but unused. No production migration. This is a tested storage and transport milestone, not a deployable backup path. No runtime flag, alternate server endpoint or legacy negotiation was added. The built modules are exercised in a private harness; `server.js` and `lib/agent-sync.js` still use the deployed v1 code. Do not route production writes here. Do not rebuild Windows for this milestone.
 
 ## Durable boundary (experimental format 5, Linux/ext4)
 

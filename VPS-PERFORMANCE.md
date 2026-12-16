@@ -2,7 +2,11 @@
 
 The local-only Windows Agent was responsive. Hosted browsing and Cloud backups on a one-vCPU VPS behind Caddy were not. The library had about 93,600 file intents and 23.6 GB of data. Mochimono, Nextcloud, and swap shared the same virtual disk (`/dev/sda`); the Mochimono data directory was on the ext4 root partition (`/dev/sda4`).
 
-## Dec 16 UTC — isolated packed ingestion, NOT deployed (dcc93bd)
+## Dec 16 UTC 03:43 — deployed c2cdb57, packed ingestion NOT enabled
+
+Installed `dist/server` by atomic directory exchange, retained `/opt/mochimono.rollback-cfcc1a3`, restarted systemd and verified HTTP 200, stable PID, zero automatic restarts and an exact directory comparison. Ran `scripts/benchmark-original-batch.js` against the installed runtime, server and lib in a private disposable library with fresh credentials: authenticated publication, uploads and readback passed. This was not a real account test. The only executable-tree additions are seven unused pack modules. The active worker and Agent still use v1; no format activation, production migration or Windows rebuild. See `PACK-INGEST.md` before enabling packs.
+
+## Dec 16 UTC — isolated packed ingestion measurements before deployment (dcc93bd)
 
 No live backup appeared in the initial five-minute journal sample. Git was current at 8043e54. No production writes, migration, restart or change to rollback releases. **Do not rebuild Windows for packs yet.** See [PACK-INGEST.md](PACK-INGEST.md) for the tested boundary, format, unresolved integration work and exact next gates. The live worker and Agent still use v1. No production throughput claim.
 
