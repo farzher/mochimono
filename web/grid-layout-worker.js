@@ -123,12 +123,12 @@ function layoutItems(geometry, groupIds, config) {
       while (end < count && years[end] === year && months[end] === month) end++;
       y += GROUP_GAP;
       if (year !== previousYear) {
-        headers.push({ kind:'year', year, month, top:y });
+        headers.push({ kind:'year', year, month, start, top:y });
         y += YEAR_HEIGHT;
         previousYear = year;
       }
       if (year) {
-        headers.push({ kind:'month', year, month, top:y });
+        headers.push({ kind:'month', year, month, start, top:y });
         y += MONTH_HEIGHT;
       }
       layoutRange(start, end);

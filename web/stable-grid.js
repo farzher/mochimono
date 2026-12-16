@@ -436,9 +436,15 @@ function railEntries() {
   }
 
   if (model.sort === 'name-asc') return nameRailEntries(items, item => item[1]);
+  // The layout worker already grouped dates in local time. Reuse its month
+  // boundaries instead of allocating a Date and a string per card on the UI
+  // thread every time a layout is installed. Older workers lack `start`.
+  const boundaries = model.sort.startsWith('date-') && layout?.headers?.[0]?.start === 0
+    ? layout.headers.filter(header => header.kind === 'month' || !header.year) : null;
   const groups = [];
   let previous = '';
-  for (let index = 0; index < items.length; index++) {
+  for (let i = 0; i < (boundaries || items).length; i++) {
+    const index = boundaries ? boundaries[i].start : i;
     const ms = Number(items[index]?.[5]) || 0;
     const date = new Date(ms);
     if (Number.isNaN(date.getTime())) continue;

@@ -3,6 +3,22 @@ let account, checking, database, deadline, timer, leaseTimer, ended;
 let previewWrites = Promise.resolve();
 let previewBackoff = 0;
 const LEASE = 45_000;
+// Keep a small working set for backtracking on the timeline. Store Blobs,
+// never object URLs: each card still owns and revokes its own URL.
+const recent = new Map();
+let recentBytes = 0;
+function rememberPreview(hash, revision, blob) {
+  recentBytes -= recent.get(hash)?.blob.size || 0;
+  recent.delete(hash);
+  recent.set(hash, { revision, blob });
+  recentBytes += blob.size;
+  while (recent.size > 512 || recentBytes > 8 * 1024 * 1024) {
+    const oldest = recent.keys().next().value;
+    recentBytes -= recent.get(oldest).blob.size;
+    recent.delete(oldest);
+  }
+  return URL.createObjectURL(blob);
+}
 
 const status = hosted && document.createElement('p');
 if (hosted) {
@@ -19,6 +35,8 @@ function lock(value) {
 
 export function forgetHostedCache() {
   ended = true;
+  recent.clear();
+  recentBytes = 0;
   clearTimeout(timer);
   clearTimeout(leaseTimer);
   if (account?.library) {
@@ -162,13 +180,15 @@ export async function hostedPreview(hash, revision, url, signal, priority, queue
   signal.throwIfAborted();
   const library = hostedLibrary();
   if (!library) return url;
+  const hit = recent.get(hash);
+  if (hit?.revision === revision) return rememberPreview(hash, revision, hit.blob);
   const db = await hostedDb(library).catch(() => null);
   if (signal.aborted || hostedLibrary() !== library) throw new DOMException('Preview canceled', 'AbortError');
   const cached = db && await idbResult(db.transaction('previews').objectStore('previews').get(hash)).catch(() => null);
   if (signal.aborted || hostedLibrary() !== library) throw new DOMException('Preview canceled', 'AbortError');
   if (cached?.revision === revision) {
     if (Date.now() - cached.used > 86400_000) savePreview(db, library, { ...cached, used:Date.now() });
-    return URL.createObjectURL(cached.blob);
+    return rememberPreview(hash, revision, cached.blob);
   }
   const download = async (fetchPriority = priority) => {
     if (signal.aborted || hostedLibrary() !== library) throw new DOMException('Preview canceled', 'AbortError');
@@ -181,5 +201,5 @@ export async function hostedPreview(hash, revision, url, signal, priority, queue
   const blob = await (queueDownload ? queueDownload(download) : download());
   if (signal.aborted || hostedLibrary() !== library) throw new DOMException('Preview canceled', 'AbortError');
   if (db) savePreview(db, library, { hash, revision, blob, used:Date.now() });
-  return URL.createObjectURL(blob);
+  return rememberPreview(hash, revision, blob);
 }
