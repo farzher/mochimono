@@ -1,5 +1,5 @@
 import { previewUrl } from './preview-url.js';
-import { hostedPreview } from './hosted-cache.js';
+import { hostedPreviewBlob } from './hosted-cache.js';
 
 const files = document.querySelector('#files');
 const viewer = document.querySelector('#viewer');
@@ -185,8 +185,11 @@ function touchPool(hash, image) {
 }
 
 const hostedLoads = new WeakMap();
+const hostedBlobs = new WeakMap();
 const hostedDownloads = new Map();
 let activeHostedDownloads = 0;
+// Cache misses queued for the network shouldn't block later cache hits.
+const runningImageLoads = () => activeImageLoads - hostedDownloads.size;
 
 // A visible IndexedDB hit should never wait behind a slow Cloud download.
 function pumpHostedDownloads() {
@@ -451,14 +454,15 @@ function startImage(card, tier) {
     const queueDownload = download => new Promise((resolve, reject) => {
       hostedDownloads.set(image, { card, download, resolve, reject });
       pumpHostedDownloads();
+      scheduleImageLoads();
     });
-    void hostedPreview(hash, revision, url, load.controller.signal, tier === 0 ? 'high' : 'low', queueDownload).then(src => {
-      if (load.controller.signal.aborted) {
-        if (src.startsWith('blob:')) URL.revokeObjectURL(src);
-        return;
+    void hostedPreviewBlob(hash, revision, url, load.controller.signal, tier === 0 ? 'high' : 'low', queueDownload).then(blob => {
+      if (load.controller.signal.aborted) return;
+      if (blob) {
+        hostedBlobs.set(image, blob);
+        load.url = URL.createObjectURL(blob);
       }
-      load.url = src;
-      image.src = src;
+      image.src = load.url || url;
     }).catch(error => {
       if (load.controller.signal.aborted) return;
       if (error.status === 404) return failImage(card, image);
@@ -517,7 +521,7 @@ function failImage(card, image) {
 }
 
 function scheduleImageLoads() {
-  if (loadTimer || activeImageLoads >= imageLoadLimit()) return;
+  if (loadTimer || runningImageLoads() >= imageLoadLimit()) return;
   if (!loadWork[0].size && (!loadWork[1].size || !canLoadNearby())) return;
   loadTimer = setTimeout(pumpImageLoads, 0);
 }
@@ -525,7 +529,7 @@ function scheduleImageLoads() {
 function pumpImageLoads() {
   loadTimer = 0;
   const limit = imageLoadLimit();
-  while (activeImageLoads < limit) {
+  while (runningImageLoads() < limit) {
     const next = nextQueuedCard();
     if (!next) break;
     startImage(next.card, next.tier);
@@ -999,14 +1003,21 @@ window.mochimonoThumbnails = {
   ensureHashes,
   busy:() => activeImageLoads > 0 || loadWork[0].size > 0,
   resume:resumeVisible,
-  displayedUrl(hash, revision) {
-    const url = image => image?.complete && image.naturalWidth &&
-      (revision === undefined || (image.dataset.thumbRevision || '') === revision) ? image.currentSrc || image.src : '';
+  displayedUrl(hash) {
     for (const card of cardsByHash.get(hash) || []) {
-      const source = url(card.querySelector('img.cached-thumb'));
-      if (source) return source;
+      const image = card.querySelector('img.cached-thumb');
+      if (image?.complete && image.naturalWidth) return image.currentSrc || image.src;
     }
-    return url(imagePool.get(hash)?.image);
+    const image = imagePool.get(hash)?.image;
+    return image?.naturalWidth ? image.currentSrc || image.src : '';
+  },
+  displayedBlob(hash, revision) {
+    const blob = image => image?.dataset.thumbDecoded === '1' && image.dataset.thumbRevision === revision && hostedBlobs.get(image);
+    for (const card of cardsByHash.get(hash) || []) {
+      const preview = blob(card.querySelector('img.cached-thumb'));
+      if (preview) return preview;
+    }
+    return blob(imagePool.get(hash)?.image);
   },
   restorePooledRow(row) {
     if (!imagePool.size) return;
@@ -1144,7 +1155,7 @@ if (files) {
     new MutationObserver(() => {
       if (viewer.hidden) {
         resumeVisible();
-      } else if (CLIENT) {
+      } else {
         const currentHash = document.querySelector('#viewer-open')?.dataset.hash;
         for (const image of files.querySelectorAll('img.cached-thumb[data-thumb-active="1"]')) {
           if (!image.complete && image.dataset.thumbHash !== currentHash) {

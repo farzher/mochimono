@@ -1577,10 +1577,12 @@ function renderViewerState() {
   } else if (!CLIENT && selected.previewReady && ['image', 'video'].includes(kind(selected))) {
     const { hash, previewRevision } = selected;
     media.dataset.previewRevision = previewRevision || '';
-    const displayed = window.mochimonoThumbnails?.displayedUrl(hash, previewRevision || '');
-    if (displayed?.startsWith('blob:')) {
-      if (media.matches('video')) media.poster = displayed;
-      else media.src = displayed;
+    const displayed = window.mochimonoThumbnails?.displayedBlob(hash, previewRevision || '');
+    if (displayed) {
+      const url = URL.createObjectURL(displayed);
+      signal.addEventListener('abort', () => URL.revokeObjectURL(url), { once:true });
+      if (media.matches('video')) media.poster = url;
+      else media.src = url;
     } else {
       if (media.matches('img')) media.dataset.viewerPreviewPending = '';
       void hostedPreview(hash, previewRevision, previewUrl(hash, previewRevision), signal, 'high').then(url => {

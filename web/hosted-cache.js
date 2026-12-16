@@ -154,21 +154,26 @@ function savePreview(db, library, record) {
   previewWrites = previewWrites.then(write).catch(() => { previewBackoff = Date.now() + 60_000; });
 }
 
-// The caller owns the resulting object URL. Never cache an original, an
-// unrevisioned thumbnail, or a response from a different session scope.
-export async function hostedPreview(hash, revision, url, signal, priority, queueDownload) {
-  if (!revision) return url;
+export async function hostedPreview(hash, revision, url, signal, priority) {
+  const blob = await hostedPreviewBlob(hash, revision, url, signal, priority);
+  return blob ? URL.createObjectURL(blob) : url;
+}
+
+// Never cache an original, an unrevisioned thumbnail, or a response from a
+// different session scope. Callers own any object URL they create.
+export async function hostedPreviewBlob(hash, revision, url, signal, priority, queueDownload) {
+  if (!revision) return null;
   if (!hostedLibrary() && checking) await checking;
   signal.throwIfAborted();
   const library = hostedLibrary();
-  if (!library) return url;
+  if (!library) return null;
   const db = await hostedDb(library).catch(() => null);
   if (signal.aborted || hostedLibrary() !== library) throw new DOMException('Preview canceled', 'AbortError');
   const cached = db && await idbResult(db.transaction('previews').objectStore('previews').get(hash)).catch(() => null);
   if (signal.aborted || hostedLibrary() !== library) throw new DOMException('Preview canceled', 'AbortError');
   if (cached?.revision === revision) {
     if (Date.now() - cached.used > 86400_000) savePreview(db, library, { ...cached, used:Date.now() });
-    return URL.createObjectURL(cached.blob);
+    return cached.blob;
   }
   const download = async (fetchPriority = priority) => {
     if (signal.aborted || hostedLibrary() !== library) throw new DOMException('Preview canceled', 'AbortError');
@@ -181,5 +186,5 @@ export async function hostedPreview(hash, revision, url, signal, priority, queue
   const blob = await (queueDownload ? queueDownload(download) : download());
   if (signal.aborted || hostedLibrary() !== library) throw new DOMException('Preview canceled', 'AbortError');
   if (db) savePreview(db, library, { hash, revision, blob, used:Date.now() });
-  return URL.createObjectURL(blob);
+  return blob;
 }
