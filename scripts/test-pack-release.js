@@ -64,22 +64,25 @@ try {
   const before=performance.now();
   await check(files.entries().next().value);
   const readMs=performance.now()-before;
+  // The immediate range/download is served from a durable receipt, not a
+  // projection barrier. Restart must materialize pending mappings before ready.
   await stop();
+  await start();
+  for (const entry of files) await check(entry);
   const catalog=new DatabaseSync(join(data,'catalog.sqlite'),{readOnly:true});
   assert.equal(catalog.prepare('SELECT count(*) n FROM sources').get().n,count+1);
   catalog.close();
-  const receipts=new DatabaseSync(join(data,'packs','receipts.sqlite'),{readOnly:true});
-  assert.equal(receipts.prepare('SELECT count(*) n FROM locations').get().n,count-(mixed?3:0));
-  receipts.close();
-  assert.ok((await readdir(join(data,'packs'))).some(n=>n.endsWith('.pack')));
-  await start();
-  for (const entry of files) await check(entry);
   await (await client('/api/stats')).json();
   for (let i=0;i<100;i++) {
     const stats=await (await client('/api/stats')).json();
     if (stats.storedMediaBytes != null) { assert.equal(stats.originalBytes,expected); break; }
     assert.ok(i<99); await new Promise(r=>setTimeout(r,50));
   }
+  await stop();
+  const receipts=new DatabaseSync(join(data,'packs','receipts.sqlite'),{readOnly:true});
+  assert.equal(receipts.prepare('SELECT count(*) n FROM locations').get().n,count-(mixed?3:0));
+  receipts.close();
+  assert.ok((await readdir(join(data,'packs'))).some(n=>n.endsWith('.pack')));
   console.log(JSON.stringify({mixed,count,expected,ms:Math.round(ms),MiBs:+(expected/1048576*1000/ms).toFixed(2),firstReadMs:Math.round(readMs),verified:files.size}));
 } finally {
   await stop(); proxy.close();
