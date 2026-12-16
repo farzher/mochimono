@@ -15,6 +15,7 @@ import { handleThumbnails, cleanupThumbnail, THUMB_VERSION } from './thumbnail-s
 import { handleCollections } from './collections-server.js';
 import { handleBackupPolicy, getDrive } from './backup-policy-server.js';
 import { backedUp } from './protection-server.js';
+import { catalogRows, commitUploadCatalog } from './lib/server-io.js';
 import { handleMetadata } from './metadata-server.js';
 import { sourceTimeline } from './web/local-date.js';
 import { handleIntegrity } from './integrity-server.js';
@@ -28,11 +29,31 @@ const handleFriendSignaling = socketPath ? null : (await import('./friend-signal
 const PORT = Number(process.env.PORT || 8642);
 const HOST = process.env.HOST || '127.0.0.1';
 const featureRoutes = [handleThumbnails, handleCollections, handleBackupPolicy, handleSourceScopeServer, handleCompressionServer, handleBrowse, handleMetadata, handleIntegrity];
-let exportingCatalog;
+let exportingCatalog, importReport;
 const catalogChanges = db.prepare('SELECT total_changes() AS version');
 let activeUploads = 0;
 let lastUploadAt = 0;
 let lastBackupRequestAt = 0;
+let uploadSample;
+function recordUpload(bytes, started, timing, committedAt) {
+  if (!socketPath) return;
+  if (!uploadSample) {
+    uploadSample = { count:0, bytes:0, prepare:0, receive:0, install:0, catalog:0, checkpoint:0 };
+    setTimeout(() => {
+      const sample = uploadSample;
+      uploadSample = null;
+      console.info(`Original PUTs in 30s: ${sample.count}, ${sample.bytes} bytes; mean ms ` +
+        ['prepare','receive','install','catalog','checkpoint'].map(key => `${key}=${Math.round(sample[key] / sample.count)}`).join(' '));
+    }, 30_000).unref();
+  }
+  uploadSample.count++;
+  uploadSample.bytes += bytes;
+  uploadSample.prepare += timing.readyAt - started;
+  uploadSample.receive += timing.verifiedAt - timing.readyAt;
+  uploadSample.install += timing.installedAt - timing.verifiedAt;
+  uploadSample.catalog += committedAt - timing.installedAt;
+  uploadSample.checkpoint += Date.now() - committedAt;
+}
 const upsertObject = db.prepare(`
   INSERT INTO objects(hash, size, mime, state, created_at) VALUES(?, ?, ?, 'active', ?)
   ON CONFLICT(hash) DO UPDATE SET size = excluded.size, mime = excluded.mime, state = 'active'
@@ -136,7 +157,7 @@ async function handleCoreApi(req, res, url) {
   if (req.method === 'GET' && url.pathname === '/api/stats') return json(res, 200, storageStats(!socketPath));
 
   if (req.method === 'GET' && url.pathname === '/api/imports') {
-    const rows = db.prepare(`
+    const query = db.prepare(`
       SELECT MIN(i.id) AS id, i.source_name AS sourceName, MIN(i.created_at) AS createdAt,
              COUNT(DISTINCT o.hash) AS files, COALESCE(SUM(o.size), 0) AS referencedBytes
       FROM imports i
@@ -146,8 +167,20 @@ async function handleCoreApi(req, res, url) {
       HAVING COUNT(DISTINCT o.hash) > 0
       ORDER BY MAX(i.id) DESC
       LIMIT 100
-    `).all();
-    return json(res, 200, { imports: rows });
+    `);
+    // Agent retries can arrive while a cold aggregate is still reading.
+    // Only share a report if this library hasn't changed since it started.
+    const version = catalogChanges.get().version;
+    if (importReport?.version !== version) {
+      const pending = catalogRows(query, [], 'reports');
+      importReport = { version, pending };
+    }
+    const report = importReport;
+    try {
+      const imports = await report.pending;
+      if (!res.destroyed) json(res, 200, { imports });
+    } finally { if (importReport === report) importReport = null; }
+    return;
   }
 
   if (req.method === 'POST' && url.pathname === '/api/imports') {
@@ -235,6 +268,7 @@ async function handleCoreApi(req, res, url) {
       const mime = String(req.headers['x-mochimono-mime'] || 'application/octet-stream').slice(0, 200);
       const timestamp = now();
       const stillPublished = !catalogBackup || publishedObject.get(hash);
+      let checkpoint;
       db.exec('BEGIN IMMEDIATE');
       try {
         if (stillPublished) {
@@ -247,11 +281,14 @@ async function handleCoreApi(req, res, url) {
           forgetPending.run(hash);
           markVerified.run(hash, timestamp, timestamp);
         }
-        db.exec('COMMIT');
+        checkpoint = commitUploadCatalog();
       } catch (error) {
-        db.exec('ROLLBACK');
+        if (db.isTransaction) db.exec('ROLLBACK');
         throw error;
       }
+      const committedAt = Date.now();
+      await checkpoint;
+      if (stillPublished) recordUpload(stored.size, started, timing, committedAt);
       return stillPublished ? json(res, 201, { hash, size: stored.size }) : removed();
     } catch (error) {
       if (res.destroyed) return;

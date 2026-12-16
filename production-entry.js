@@ -30,6 +30,7 @@ const hopHeaders = ['connection','keep-alive','proxy-connection','proxy-authenti
 const watchLatency = new Set(['/api/health', '/api/objects/check', '/api/objects/presence', '/api/sources', '/api/sources/publish', '/api/imports',
   '/api/browse', '/api/browse/folders', '/api/browse/sources', '/api/browse/file/:hash', '/api/browse/mirror',
   '/api/catalog', '/api/catalog/version', '/api/catalog/export', '/api/thumbs/check', '/api/thumbs/:hash', '/api/objects/:hash',
+  '/api/media-metadata/missing', '/api/thumbs/missing', '/api/import-roots', '/api/folder-tree',
   '/api/protection/summary', '/api/protection/storage-map', '/api/protection/plan']);
 function endToEnd(headers) {
   const copy = { ...headers };

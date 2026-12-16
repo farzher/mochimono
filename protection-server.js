@@ -1,7 +1,7 @@
 import { db, json, now, readJson, DATA_DIR, catalogVersion, thumbnailReadsBusy, yieldToBrowse as yieldToRequests } from './lib/server-context.js';
 import { objectPath, removeObject } from './lib/store.js';
 import { stat } from 'node:fs/promises';
-import { catalogRows } from './lib/server-io.js';
+import { catalogRows, commitUploadCatalog } from './lib/server-io.js';
 import { cleanupThumbnail, THUMB_VERSION } from './thumbnail-server.js';
 import { hasBackup, isBackup } from './lib/backup-health.js';
 import { catalogVisible, originalStored, sourceUpsert } from './lib/db.js';
@@ -328,11 +328,15 @@ const readIntentHashes = db.prepare(`SELECT DISTINCT object_hash AS hash FROM pr
   WHERE object_hash <> '' AND object_hash > ? AND ${includedIntent} ORDER BY object_hash LIMIT ${PAGE}`);
 const readActiveHashes = db.prepare(`SELECT o.hash,o.size,EXISTS(SELECT 1 FROM object_lifecycle WHERE object_hash=o.hash) AS retained
   FROM objects o WHERE o.state='active' AND o.hash > ? ORDER BY o.hash LIMIT ${PAGE}`);
-const readHashIntents = db.prepare(`${intentRows} AND object_hash <> '' AND object_hash IN (SELECT value FROM json_each(?))`);
+// One repeated file can have far more paths than the hash page size.
+const readHashIntents = db.prepare(`SELECT ${intentFields},rowid AS id FROM protection_intents intent
+  WHERE ${includedIntent} AND object_hash <> '' AND object_hash IN (SELECT value FROM json_each(?))
+    AND (object_hash,rowid) > (?,?) ORDER BY object_hash,rowid LIMIT ${PAGE + 1}`);
+const reportRows = (statement, ...args) => catalogRows(statement, args, 'reports');
 
-function accountingPage(after) {
-  const active = readActiveHashes.all(after);
-  const intended = new Set(readIntentHashes.all(after).map(row => row.hash));
+async function accountingPage(after) {
+  const active = await reportRows(readActiveHashes, after);
+  const intended = new Set((await reportRows(readIntentHashes, after)).map(row => row.hash));
   const end = [...new Set([...active.map(row => row.hash), ...intended])].sort()[PAGE - 1];
   return {active:active.filter(row => !end || row.hash <= end), intended:[...intended].filter(hash => !end || hash <= end), end};
 }
@@ -417,7 +421,7 @@ function protectionSummary() {
 async function buildProtectionSummary() {
   const started = Date.now();
   await yieldSummary();
-  const revision = protectionRevision, key = summaryKey();
+  const key = summaryKey();
   const sources = new Map(), publishing = publishingDevices();
   const totals = {files:0,currentFiles:0,bytes:0,storedFiles:0,protectedFiles:0,protectedBytes:0,needsProtection:0,
     needsBytes:0,pendingFiles:0,preparingFiles:0,unlinkedFiles:0,unlinkedBytes:0,remoteOnlyFiles:0,
@@ -452,8 +456,8 @@ async function buildProtectionSummary() {
   };
   for (let after = '';;) {
     await yieldSummary();
-    if (revision !== protectionRevision || planPending) return;
-    const {active,intended,end} = accountingPage(after);
+    if (key !== summaryKey() || planPending) return;
+    const {active,intended,end} = await accountingPage(after);
     const wanted = new Set(intended);
     for (const row of active) if (row.retained) wanted.add(row.hash);
     if (!wanted.size) {
@@ -462,16 +466,27 @@ async function buildProtectionSummary() {
       after = end;
       continue;
     }
-    const states = new Map(protectionCatalogStates([...wanted]).map(row => [row.hash, row]));
+    const rows = await reportRows(catalogBackup, JSON.stringify([...wanted]));
+    const states = new Map(rows.map(row => [row.hash, row]));
     const seen = new Set();
-    for (const intent of readHashIntents.iterate(JSON.stringify(intended))) {
-      const state = states.get(intent.hash);
-      if (!seen.has(intent.hash)) {
-        seen.add(intent.hash);
-        add(intent.size, intent.hash, state);
-        if (state) evaluated++;
+    const hashes = JSON.stringify(intended);
+    for (let hash = '', id = 0; intended.length;) {
+      const paths = await reportRows(readHashIntents, hashes, hash, id);
+      const more = paths.length > PAGE;
+      if (more) paths.pop();
+      for (const intent of paths) {
+        const state = states.get(intent.hash);
+        if (!seen.has(intent.hash)) {
+          seen.add(intent.hash);
+          add(intent.size, intent.hash, state);
+          if (state) evaluated++;
+        }
+        countPath(intent, state);
       }
-      countPath(intent, state);
+      if (!more) break;
+      ({ hash, id } = paths.at(-1));
+      await yieldSummary();
+      if (key !== summaryKey() || planPending) return;
     }
     for (const object of active) if (!seen.has(object.hash)) {
       const state = states.get(object.hash);
@@ -486,8 +501,8 @@ async function buildProtectionSummary() {
   let cursor = {deviceName:'',rootPath:'',relativePath:''};
   for (;;) {
     await yieldSummary();
-    if (revision !== protectionRevision || planPending) return;
-    const rows = preparing.all(cursor.deviceName,cursor.rootPath,cursor.relativePath);
+    if (key !== summaryKey() || planPending) return;
+    const rows = await reportRows(preparing, cursor.deviceName,cursor.rootPath,cursor.relativePath);
     for (const intent of rows) {
       countPath(intent, null);
       add(intent.size, '', null);
@@ -505,9 +520,6 @@ async function buildProtectionSummary() {
   if (key === summaryKey()) summaryCache = {value, key};
 }
 
-export function protectionCatalogStates(hashes) {
-  return hashes.length ? catalogBackup.all(JSON.stringify(hashes)).map(row => ({ ...row, protected:Boolean(row.protected) })) : [];
-}
 const folderIndex = db.prepare(`SELECT device_name AS deviceName,root_path AS path,MIN(import_id) AS importId,
     COUNT(*) AS indexed,MIN(updated_at) AS publishedAt
   FROM protection_intents GROUP BY device_name,root_path ORDER BY device_name,root_path`);
@@ -516,7 +528,7 @@ const mapRemoteOnly = db.prepare(`SELECT EXISTS(SELECT 1 FROM object_lifecycle l
     WHERE intent.object_hash <> '' AND intent.object_hash=l.object_hash AND ${includedIntent})) AS present`);
 let mapIndex, remoteIndex, mapVersion;
 const mapPages = new Map();
-function storageMap(excludedIds, query) {
+async function storageMap(excludedIds, query) {
   const primary = primaryLocation();
   const version = JSON.stringify([protectionRevision, catalogVersion()]);
   if (version !== mapVersion) {
@@ -537,11 +549,14 @@ function storageMap(excludedIds, query) {
   }
   const simulated = excludedDomains.size > 0, unknownDisk = excludedDomains.has('');
   if (!query.has('device') && !query.has('remote')) {
-    if (mapIndex?.revision !== protectionRevision) mapIndex = {revision:protectionRevision, folders:folderIndex.all()};
-    remoteIndex ??= mapRemoteOnly.get().present;
+    const revision = protectionRevision;
+    const folders = mapIndex?.revision === revision ? mapIndex.folders : await reportRows(folderIndex);
+    const remoteOnly = remoteIndex ?? (await reportRows(mapRemoteOnly))[0].present;
+    if (revision === protectionRevision) mapIndex = { revision, folders };
+    if (version === mapVersion) remoteIndex = remoteOnly;
     const publishing = publishingDevices();
-    return { folders:mapIndex.folders.map(folder => ({...folder, publishing:publishing.has(folder.deviceName)})),
-      remoteOnly:remoteIndex, drives:[...drives.values()] };
+    return { folders:folders.map(folder => ({...folder, publishing:publishing.has(folder.deviceName)})),
+      remoteOnly, drives:[...drives.values()] };
   }
   const remote = query.has('remote');
   const after = query.get('after');
@@ -755,6 +770,7 @@ async function checkCloudObjects(req, res, publish, verifyStorage) {
   let savedPaths = 0;
   if (publish && sources.some(source => !ignored.has(source.hash))) {
     const timestamp = now();
+    let checkpoint;
     db.exec('BEGIN IMMEDIATE');
     try {
       for (const { hash, published, suppressed } of rows) {
@@ -766,8 +782,9 @@ async function checkCloudObjects(req, res, publish, verifyStorage) {
       for (const source of sources) if (!ignored.has(source.hash)) {
         savedPaths += Number(publishSource.run(source.hash, importId, source.path, source.filename, source.mtime || null, timestamp).changes);
       }
-      db.exec('COMMIT');
-    } catch (error) { db.exec('ROLLBACK'); throw error; }
+      checkpoint = commitUploadCatalog();
+    } catch (error) { if (db.isTransaction) db.exec('ROLLBACK'); throw error; }
+    await checkpoint;
   }
   const checked = rows.filter(row => hashes.has(row.hash) && !row.suppressed);
   if (verifyStorage) {
@@ -844,7 +861,8 @@ export async function handleProtectionServer(req, res, url) {
   }
 
   if (req.method === 'GET' && url.pathname === '/api/protection/storage-map') {
-    json(res, 200, storageMap(new Set(url.searchParams.getAll('exclude')), url.searchParams));
+    const map = await storageMap(new Set(url.searchParams.getAll('exclude')), url.searchParams);
+    if (!res.destroyed) json(res, 200, map);
     return true;
   }
 

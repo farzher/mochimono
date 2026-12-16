@@ -1,4 +1,5 @@
-import { db, json, now, readJson, catalogVersion } from './lib/server-context.js';
+import { db, json, now, readJson, catalogVersion, yieldToBrowse } from './lib/server-context.js';
+import { catalogRows } from './lib/server-io.js';
 import { THUMB_VERSION } from './thumbnail-server.js';
 import { validHash } from './lib/store.js';
 import { catalogVisible } from './lib/db.js';
@@ -11,10 +12,10 @@ function withFileDate({ mtime, embeddedSource, ...row }) {
   return { ...row, ...sourceTimeline({ ...row, mtime, embeddedSource }) };
 }
 
-function catalogPage(url) {
-  const after = String(url.searchParams.get('after') || '');
+async function catalogPage(url, res) {
+  let after = String(url.searchParams.get('after') || '');
   const limit = Math.max(1, Math.min(5000, Number(url.searchParams.get('limit') || 5000)));
-  const rows = db.prepare(`
+  const query = db.prepare(`
     WITH page AS MATERIALIZED (
       SELECT hash, size, mime, created_at, state FROM objects WHERE state='active' AND hash > ?
       ORDER BY hash LIMIT ?
@@ -54,13 +55,20 @@ function catalogPage(url) {
     LEFT JOIN object_integrity oi ON oi.hash = o.hash
     GROUP BY o.hash
     ORDER BY o.hash
-  `).all(after, limit, THUMB_VERSION);
-  const files = rows.map(row => withFileDate({ ...row, serverStored:Boolean(row.serverStored),
-    protected:Boolean(row.protected), previewReady:Boolean(row.previewRevision) }));
-  return {
-    files,
-    nextAfter: rows.length === limit ? rows.at(-1).hash : null
-  };
+  `);
+  // The Agent follows nextAfter, not the requested count. Don't let a
+  // disconnected 5000-object page keep doing cold joins for minutes.
+  const files = [];
+  const deadline = performance.now() + 1000;
+  do {
+    if (res.destroyed) return;
+    const count = Math.min(32, limit - files.length);
+    const rows = await catalogRows(query, [after, count, THUMB_VERSION], 'mirror');
+    for (const row of rows) files.push(withFileDate({ ...row, serverStored:Boolean(row.serverStored),
+      protected:Boolean(row.protected), previewReady:Boolean(row.previewRevision) }));
+    after = rows.length === count ? rows.at(-1).hash : null;
+  } while (after && files.length < limit && performance.now() < deadline);
+  return { files, nextAfter:after };
 }
 
 function importSources(url, importId) {
@@ -124,26 +132,38 @@ function mediaExtensionsSql() {
     .map(ext => `lower(s.filename) LIKE '%.${ext}'`).join(' OR ');
 }
 
-function missingMetadata(url) {
+async function missingMetadata(url, res) {
   const imports = [...new Set(String(url.searchParams.get('imports') || '').split(',').map(Number).filter(id => Number.isInteger(id) && id > 0))];
   if (!imports.length) throw Object.assign(new Error('imports is required'), { status: 400 });
   if (imports.length > 100) throw Object.assign(new Error('Too many imports'), { status: 400 });
   const limit = Math.max(1, Math.min(500, Number(url.searchParams.get('limit') || 100)));
   const marks = imports.map(() => '?').join(',');
   const after = String(url.searchParams.get('after') || '');
-  const objects = db.prepare(`
-    SELECT o.hash, o.size, o.mime
-    FROM sources s
-    JOIN objects o ON o.hash = s.object_hash
-    LEFT JOIN media_metadata mm ON mm.object_hash = o.hash
-    WHERE s.import_id IN (${marks}) AND o.state = 'active' AND o.hash > ?
-      AND (mm.object_hash IS NULL OR COALESCE(mm.geometry_checked, 0) = 0)
-      AND (o.mime LIKE 'image/%' OR o.mime LIKE 'video/%' OR ${mediaExtensionsSql()})
-    GROUP BY o.hash, o.size, o.mime
-    ORDER BY o.hash
-    LIMIT ?
-  `).all(...imports, after, limit);
-  if (!objects.length) return { files:[], nextAfter:null };
+  // LIMIT on the matches of a grouped join can read every source even
+  // when nothing needs geometry. Advance over checked/non-media rows too.
+  const scan = db.prepare(`SELECT o.hash, o.size, o.mime,
+      CASE WHEN COALESCE(mm.geometry_checked,0)=0 THEN EXISTS(
+        SELECT 1 FROM sources s WHERE s.object_hash=o.hash AND s.import_id IN (${marks})
+          AND (o.mime LIKE 'image/%' OR o.mime LIKE 'video/%' OR ${mediaExtensionsSql()})
+      ) END AS missing
+    FROM objects o LEFT JOIN media_metadata mm ON mm.object_hash=o.hash
+    WHERE o.state='active' AND o.hash>? ORDER BY o.hash LIMIT 32`);
+  const objects = [];
+  let nextAfter = after;
+  const deadline = performance.now() + 750;
+  for (let scanned = 0; scanned < 1024; scanned += 32) {
+    await yieldToBrowse(res);
+    if (res.destroyed) return;
+    const rows = await catalogRows(scan, [...imports, nextAfter], 'mirror');
+    for (const { missing, ...row } of rows) {
+      if (missing) objects.push(row);
+      if (objects.length >= limit) break;
+    }
+    if (objects.length >= limit) { nextAfter = objects.at(-1).hash; break; }
+    nextAfter = rows.length === 32 ? rows.at(-1).hash : null;
+    if (!nextAfter || performance.now() >= deadline) break;
+  }
+  if (!objects.length || res.destroyed) return { files:[], nextAfter };
 
   const hashes = objects.map(item => item.hash);
   const hashMarks = hashes.map(() => '?').join(',');
@@ -152,14 +172,14 @@ function missingMetadata(url) {
     FROM sources s
     WHERE s.object_hash IN (${hashMarks}) AND s.import_id IN (${marks})
     ORDER BY s.object_hash, s.import_id, s.id
-  `).all(...hashes, ...imports);
+  `);
   const byHash = new Map();
-  for (const source of sourceRows) {
+  for (const source of await catalogRows(sourceRows, [...hashes, ...imports], 'mirror')) {
     if (!byHash.has(source.hash)) byHash.set(source.hash, []);
     byHash.get(source.hash).push(source);
   }
   return { files:objects.map(item => ({ ...item, sources:byHash.get(item.hash) || [] })),
-    nextAfter:objects.length === limit ? objects.at(-1).hash : null };
+    nextAfter };
 }
 
 function details(hash) {
@@ -224,8 +244,8 @@ export async function handleMetadata(req, res, url) {
 
   if (req.method === 'GET' && url.pathname === '/api/catalog') {
     const version = catalogVersion();
-    const page = catalogPage(url);
-    json(res, 200, { ...page, version });
+    const page = await catalogPage(url, res);
+    if (!res.destroyed) json(res, 200, { ...page, version });
     return true;
   }
   if (req.method === 'GET' && url.pathname === '/api/catalog/version') {
@@ -272,7 +292,8 @@ export async function handleMetadata(req, res, url) {
     return true;
   }
   if (req.method === 'GET' && url.pathname === '/api/media-metadata/missing') {
-    json(res, 200, missingMetadata(url));
+    const page = await missingMetadata(url, res);
+    if (!res.destroyed) json(res, 200, page);
     return true;
   }
 

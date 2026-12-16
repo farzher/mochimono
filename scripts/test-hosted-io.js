@@ -128,7 +128,20 @@ try {
   await start();
   assert.equal((await upload(Buffer.alloc(60))).status, 413);
   assert.equal((await stats()).storedMediaBytes, 912 + 64);
-  console.log('Hosted cache, invalidation, thumbnails, checks, uploads, concurrent quota and restart passed');
+  const post = async (path, body) => JSON.parse((await send(path, 'POST', Buffer.from(JSON.stringify(body)))).data);
+  const { id:importId } = await post('/api/imports', { sourceName:'test' });
+  const sources = [a, Buffer.from('pending')].map((body, i) => ({ hash:digest(body), size:body.length,
+    filename:`${i}.jpg`, path:`${i}.jpg`, mime:'image/jpeg' }));
+  const batch = { sources, hashes:sources.map(s => s.hash), importId };
+  const published = await post('/api/sources/publish', batch);
+  assert.equal(published.savedPaths, 2);
+  assert.deepEqual(published.known, [hash]);
+  assert.deepEqual(published.missing, [sources[1].hash]);
+  assert.equal((await post('/api/sources/publish', batch)).savedPaths, 0);
+  const imports = JSON.parse((await send('/api/imports')).data).imports;
+  assert.equal(imports[0].files, 1);
+  assert.equal(imports[0].referencedBytes, a.length);
+  console.log('Hosted cache, invalidation, thumbnails, checks, uploads, concurrent quota, restart and publication passed');
 } finally {
   await stop();
   rmSync(root, { recursive:true, force:true });

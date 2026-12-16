@@ -67,18 +67,21 @@ try {
     VALUES(?,1,?,?,'2026-01-01')`);
   for (const i of [39,40,41]) source.run(hash(i), `${i}.jpg`, `${i}.jpg`);
   db.prepare('INSERT INTO thumbnail_requests VALUES(?,?)').run(hash(41), new Date().toISOString());
-  async function missing(query, slow = false) {
+  const { handleMetadata } = await import('../metadata-server.js');
+  const { handleProtectionServer:handleProtection } = await import('../protection-server.js');
+  async function get(handler, path, slow = false) {
     let result, now = 0;
     const clock = globalThis.performance;
     if (slow) globalThis.performance = { now:() => now += 800 };
     try {
-      await handleThumbnails({ method:'GET' }, {
+      await handler({ method:'GET' }, {
         writeHead(status) { assert.equal(status, 200); },
         end(body) { result = JSON.parse(body); }
-      }, new URL(`http://localhost/api/thumbs/missing?imports=1&${query}`));
+      }, new URL(path, 'http://localhost'));
       return result;
     } finally { globalThis.performance = clock; }
   }
+  const missing = (query, slow) => get(handleThumbnails, `/api/thumbs/missing?imports=1&${query}`, slow);
   const empty = await missing('', true);
   assert.deepEqual(empty.files, []);
   assert.equal(empty.nextAfter, hash(32));
@@ -89,7 +92,45 @@ try {
   assert.deepEqual(last.files.map(f => f.hash), [hash(41)]);
   assert.equal(last.nextAfter, null);
   assert.deepEqual((await missing('priority=1')).files, [{ ...last.files[0], requestedAt:db.prepare('SELECT requested_at FROM thumbnail_requests').get().requested_at }]);
-  console.log('Hosted mirror snapshot, journal paging and thumbnail discovery passed');
+  db.prepare(`INSERT INTO media_metadata(object_hash,source,geometry_checked,checked_at) VALUES(?,'test',1,'now')`).run(hash(40));
+  const metadata = query => `/api/media-metadata/missing?imports=1&${query}`;
+  const skip = await get(handleMetadata, metadata(''), true);
+  assert.deepEqual(skip, { files:[], nextAfter:hash(32) });
+  const match = await get(handleMetadata, metadata(`after=${skip.nextAfter}&limit=1`));
+  assert.equal(match.nextAfter, hash(39));
+  const rest = await get(handleMetadata, metadata(`after=${match.nextAfter}`));
+  assert.deepEqual(rest.files.map(f => f.hash), [hash(41)]);
+  assert.equal(rest.nextAfter, null);
+  const catalog = await get(handleMetadata, '/api/catalog?limit=5000', true);
+  assert.equal(catalog.nextAfter, hash(64));
+  const tail = await get(handleMetadata, `/api/catalog?after=${catalog.nextAfter}`);
+  assert.equal(tail.nextAfter, null);
+  assert.deepEqual([...catalog.files, ...tail.files].map(f => f.hash), [hash(0), hash(1), ...hashes.slice(2)]);
+  const intent = db.prepare(`INSERT INTO protection_intents VALUES('device','root',?,?,100,1,'scan','now')`);
+  for (let i = 0; i < 250; i++) intent.run(String(i), hash(39));
+  const map = await get(handleProtection, '/api/protection/storage-map');
+  assert.equal(map.folders[0].indexed, 250);
+  let summary;
+  for (let i = 0; i < 100; i++) {
+    await handleProtection({ method:'GET' }, { writeHead() {}, end(body) { summary = JSON.parse(body); } },
+      new URL('http://localhost/api/protection/summary'));
+    if (!summary.pending) break;
+    await new Promise(resolve => setTimeout(resolve, 20));
+  }
+  assert.equal(summary.sources[0].files, 250);
+  assert.equal(summary.files, 1);
+  assert.equal(summary.protectedFiles, 1);
+  const { commitUploadCatalog } = await import('../lib/server-io.js');
+  db.exec('PRAGMA wal_autocheckpoint=1; BEGIN IMMEDIATE');
+  insert.run(hash(999));
+  const checkpoint = commitUploadCatalog();
+  assert.equal(db.isTransaction, false);
+  assert.equal(db.prepare('PRAGMA wal_autocheckpoint').get().wal_autocheckpoint, 1);
+  assert.ok(checkpoint instanceof Promise);
+  await checkpoint;
+  const wal = db.prepare('PRAGMA wal_checkpoint(NOOP)').get();
+  assert.equal(wal.log, wal.checkpointed);
+  console.log('Hosted mirror, discovery, Agent catalog, protection reports and WAL checkpoint passed');
 } finally {
   rmSync(data, { recursive:true, force:true });
 }
