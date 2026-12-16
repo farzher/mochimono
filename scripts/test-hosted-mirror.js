@@ -120,7 +120,7 @@ try {
   assert.equal(summary.sources[0].files, 250);
   assert.equal(summary.files, 1);
   assert.equal(summary.protectedFiles, 1);
-  const { commitUploadCatalog, publishCatalog } = await import('../lib/server-io.js');
+  const { catalogFlushBusy, commitUploadCatalog, duringPublication, publishCatalog } = await import('../lib/server-io.js');
   const syncMode = () => db.prepare('PRAGMA synchronous').get().synchronous;
   const normal = syncMode();
   assert.throws(() => publishCatalog(() => {
@@ -130,7 +130,7 @@ try {
   }), /abort publication/);
   assert.equal(syncMode(), normal);
   assert.equal(db.prepare('SELECT 1 FROM objects WHERE hash=?').get(hash(997)), undefined);
-  publishCatalog(() => { assert.equal(syncMode(), 2); insert.run(hash(998)); });
+  await publishCatalog(() => { assert.equal(syncMode(), 2); insert.run(hash(998)); });
   assert.equal(syncMode(), normal);
   db.exec('PRAGMA wal_autocheckpoint=1; BEGIN IMMEDIATE');
   insert.run(hash(999));
@@ -138,7 +138,15 @@ try {
   assert.equal(db.isTransaction, false);
   assert.equal(db.prepare('PRAGMA wal_autocheckpoint').get().wal_autocheckpoint, 1);
   assert.ok(checkpoint instanceof Promise);
-  await checkpoint;
+  assert.equal(catalogFlushBusy(), true);
+  db.exec('BEGIN IMMEDIATE');
+  assert.equal(commitUploadCatalog(), checkpoint);
+  let started = false;
+  const next = duringPublication(() => { started = true; assert.equal(catalogFlushBusy(), true); });
+  assert.equal(started, false);
+  await next;
+  assert.equal(started, true);
+  assert.equal(catalogFlushBusy(), false);
   const wal = db.prepare('PRAGMA wal_checkpoint(NOOP)').get();
   assert.equal(wal.log, wal.checkpointed);
   console.log('Hosted mirror, discovery, Agent catalog, protection reports and WAL checkpoint passed');

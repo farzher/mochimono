@@ -1,7 +1,7 @@
 import { db, json, now, readJson, DATA_DIR, catalogVersion, thumbnailReadsBusy, yieldToBrowse as yieldToRequests } from './lib/server-context.js';
 import { objectPath, removeObject } from './lib/store.js';
 import { stat } from 'node:fs/promises';
-import { catalogRows, publishCatalog } from './lib/server-io.js';
+import { catalogRows, duringPublication, publishCatalog } from './lib/server-io.js';
 import { cleanupThumbnail, THUMB_VERSION } from './thumbnail-server.js';
 import { hasBackup, isBackup } from './lib/backup-health.js';
 import { catalogVisible, originalStored, sourceUpsert } from './lib/db.js';
@@ -737,9 +737,9 @@ const warmPublication = db.prepare(`WITH incoming AS MATERIALIZED (
   ) FROM incoming i LEFT JOIN sources s ON s.import_id=? AND s.original_path=i.path
   WHERE s.object_hash IS NOT i.hash OR s.filename IS NOT i.name`);
 
-async function checkCloudObjects(req, res, publish, verifyStorage) {
+async function checkCloudObjects(body, res, publish, verifyStorage) {
+  if (res.destroyed) return;
   const started = Date.now();
-  const body = await readJson(req);
   const bad = error => json(res, 400, { error });
   if (!Array.isArray(body.hashes) || body.hashes.length > 1000 || body.hashes.some(hash => typeof hash !== 'string' || !validHash(hash))) {
     return bad('hashes must be an array of at most 1000 SHA-256 hashes');
@@ -839,7 +839,10 @@ export async function handleProtectionServer(req, res, url) {
   const publish = url.pathname === '/api/sources/publish';
   const verifyStorage = url.pathname === '/api/objects/check';
   if (req.method === 'POST' && (publish || verifyStorage || url.pathname === '/api/objects/presence')) {
-    await checkCloudObjects(req, res, publish, verifyStorage);
+    const body = await readJson(req);
+    const check = () => checkCloudObjects(body, res, publish, verifyStorage);
+    if (publish) await duringPublication(check);
+    else await check();
     return true;
   }
 
