@@ -68,6 +68,11 @@ try {
   const image = await send(thumb);
   assert.deepEqual(image.data, preview);
   assert.equal((await send(thumb, 'GET', null, { 'if-none-match':image.headers.etag })).status, 304);
+  const burst = await Promise.all([image.headers.etag, 'stale', image.headers.etag, 'stale'].map(tag =>
+    send(thumb, 'GET', null, { 'if-none-match':tag })));
+  assert.deepEqual(burst.map(result => result.status), [304, 200, 304, 200]);
+  for (const result of burst.filter(r => r.status === 200)) assert.deepEqual(result.data, preview);
+  assert.equal((await send(`${thumb}?rev=obsolete`)).status, 404);
   const stats = async () => JSON.parse((await send('/api/stats')).data);
   assert.equal((await stats()).storedMediaBytes, a.length + preview.length);
   await delay(2300);
@@ -86,6 +91,12 @@ try {
   assert.equal(rows(fresh).length, 2);
   assert.deepEqual(rows(fresh), rows(await send(grid, 'GET', null, { 'accept-encoding':'identity' })));
   assert.deepEqual(rows(await send(grid)), rows(fresh));
+  const snapshot = JSON.parse((await send('/api/browse/mirror')).data);
+  assert.deepEqual(snapshot.files.map(file => file.hash), [hash, digest(b)].sort());
+  assert.equal(snapshot.after, null);
+  const cursor = new URLSearchParams({ epoch:snapshot.epoch, since:snapshot.seq, after:snapshot.files[0].hash });
+  const resumed = JSON.parse((await send(`/api/browse/mirror?${cursor}`)).data);
+  assert.deepEqual(resumed.files, snapshot.files.slice(1));
   const tags = JSON.parse((await send('/api/tags')).data).tags;
   const sensitive = tags.find(tag => tag.name.toLowerCase() === 'sensitive');
   const selection = Buffer.from(JSON.stringify({ hashes:[hash] }));

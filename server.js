@@ -470,7 +470,7 @@ const server = http.createServer({ requestTimeout:30 * 60_000 }, async (req, res
       // Wait before acquiring a media upload lock; existing previews remain readable.
       if (req.method === 'PUT' && /^\/api\/(?:objects|thumbs|integrity\/repair|renditions\/[a-f0-9]{64}\/upload)\/[a-f0-9]{64}$/.test(url.pathname)) await initializeQuota();
       if (res.destroyed) return;
-      if (req.method === 'POST' && ['/api/objects/check', '/api/sources', '/api/sources/publish'].includes(url.pathname)) lastBackupRequestAt = Date.now();
+      if (req.method === 'POST' && ['/api/objects/check', '/api/objects/presence', '/api/sources', '/api/sources/publish'].includes(url.pathname)) lastBackupRequestAt = Date.now();
       if (req.method === 'GET' && url.pathname === '/api/browse/mirror' &&
           (!url.searchParams.has('epoch') || url.searchParams.has('after'))) {
         // A cold mirror can still discover previews during a long backup. Pace

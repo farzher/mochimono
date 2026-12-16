@@ -233,7 +233,10 @@ export function warmHostedTimeline() {
 
 async function mirrorCards(hashes) {
   if (!hashes.length) return [];
-  const files = await hostedTimeline().cards(hashes) ?? await hostedCards(hashes, 'mirror');
+  return addMirrorFields(await hostedTimeline().cards({ hashes }) ?? await hostedCards(hashes, 'mirror'));
+}
+
+async function addMirrorFields(files) {
   if (!files.length) return [];
   const rows = await catalogRows(mirrorFields, [JSON.stringify(files.map(file => file.hash))], 'mirror');
   const fields = new Map(rows.map(row => [row.hash, row]));
@@ -263,13 +266,22 @@ async function mirror(req, res, params) {
     for (let scanned = 0; scanned < mirrorPage; scanned += mirrorSlice) {
       await yieldToBrowse(res);
       if (res.destroyed) return;
-      const rows = await catalogRows(snapshot, [cursor], 'mirror');
+      const projected = await hostedTimeline().cards({ after:cursor, limit:mirrorSlice });
       if (res.destroyed) return;
-      const more = rows.length > mirrorSlice;
-      if (more) rows.pop();
-      files.push(...await mirrorCards(rows.map(row => row.hash)));
-      cursor = more ? rows.at(-1).hash : null;
-      if (!more || performance.now() >= deadline) break;
+      if (projected) {
+        // Don't fetch an extra random card just for lookahead. An exact
+        // multiple ends with an empty seek, possibly on the next page.
+        files.push(...await addMirrorFields(projected));
+        cursor = projected.length === mirrorSlice ? projected.at(-1).hash : null;
+      } else {
+        const rows = await catalogRows(snapshot, [cursor], 'mirror');
+        if (res.destroyed) return;
+        const more = rows.length > mirrorSlice;
+        if (more) rows.pop();
+        files.push(...await mirrorCards(rows.map(row => row.hash)));
+        cursor = more ? rows.at(-1).hash : null;
+      }
+      if (!cursor || performance.now() >= deadline) break;
     }
     return mirrorJson(req, res, { epoch:mirrorEpoch, seq:epoch ? since : head, after:cursor, files });
   }
@@ -291,7 +303,7 @@ async function mirror(req, res, params) {
   const more = consumed < rows.length;
   const sourcesChanged = seen.has('');
   return mirrorJson(req, res, { epoch:mirrorEpoch, seq:rows[consumed - 1]?.seq ?? since, after:null, ready:!more, files, deleted:[...deleted],
-    ...(sourcesChanged || (!more && params.has('sources')) ? { imports:mirrorSources.all() } : {}) });
+    ...(sourcesChanged || (!more && params.has('sources')) ? { imports:await catalogRows(mirrorSources, [], 'mirror') } : {}) });
 }
 
 const fastGzip = () => createGzip({ level:1, flush:zlib.Z_SYNC_FLUSH });

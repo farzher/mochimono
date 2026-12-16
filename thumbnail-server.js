@@ -5,7 +5,7 @@ import { installFile } from './lib/durable-file.js';
 import { dirname, join } from 'node:path';
 import { Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
-import { DATA_DIR, db, json, now, readJson } from './lib/server-context.js';
+import { DATA_DIR, db, json, now, readJson, yieldToBrowse } from './lib/server-context.js';
 import { catalogRows } from './lib/server-io.js';
 import { ensureStorageDirectory, validHash } from './lib/store.js';
 import { catalogVisible, originalStored } from './lib/db.js';
@@ -68,23 +68,39 @@ const forgetThumbnail = db.prepare('DELETE FROM thumbnails WHERE object_hash=?')
 const thumbnailTag = (hash, revision) => `"${hash}-thumb-${THUMB_VERSION}-${revision}"`;
 const thumbnailCache = revision => revision ? 'private, max-age=31536000, immutable' : 'private, no-cache';
 
+// SQLite processes one preview lookup at a time. Keep the waiting requests
+// here so a viewport change can discard them before they touch the disk.
+// Only serialize metadata, never file opens, streams or replacement uploads.
+let previewQueue = Promise.resolve();
+function lookupThumbnail(hash, res) {
+  const lookup = previewQueue.then(async () => {
+    if (res.destroyed) return;
+    const [row] = await catalogRows(thumbnailRow, [hash, THUMB_VERSION], 'preview');
+    return row;
+  });
+  previewQueue = lookup.then(() => {}, () => {});
+  return lookup;
+}
+
 async function serveThumbnail(req, res, hash, url) {
   const started = Date.now();
   const revision = url.searchParams.get('rev');
-  const previous = uploadLocks.get(hash);
-  if (previous && req.headers['if-none-match']) {
+  if (uploadLocks.has(hash) && req.headers['if-none-match']) {
     // A revalidation of the committed preview doesn't need to open bytes or
     // wait for a replacement upload. Body responses still use the file lock.
-    const current = thumbnailRow.get(hash, THUMB_VERSION)?.created_at;
+    const current = (await lookupThumbnail(hash, res))?.created_at;
+    if (res.destroyed) return;
     if (current && (!revision || revision === current) && req.headers['if-none-match'] === thumbnailTag(hash,current)) {
       res.writeHead(304, {etag:thumbnailTag(hash,current), 'cache-control':thumbnailCache(revision), 'server-timing':`thumb_lookup;dur=${Date.now() - started}`});
       return res.end();
     }
   }
-  // Open a stable byte stream before letting another upload replace the file.
+  // Re-read the lock after async revalidation. Open a stable byte stream
+  // before letting another upload replace the file.
+  const previous = uploadLocks.get(hash);
   const pending = (previous || Promise.resolve()).catch(() => {}).then(async () => {
     if (res.destroyed) return null;
-    const [row] = await catalogRows(thumbnailRow, [hash, THUMB_VERSION], 'preview');
+    const row = await lookupThumbnail(hash, res);
     if (!row || res.destroyed) return null;
     if (revision && revision !== row.created_at) return null;
     const etag = thumbnailTag(hash,row.created_at);
@@ -141,17 +157,21 @@ const mediaExtensions = () => [
   '.mp4', '.m4v', '.mov', '.mkv', '.webm', '.avi', '.mpg', '.mpeg', '.m2v', '.mts', '.m2ts', '.3gp'
 ];
 
-function hydrateMissing(objects, imports, extensions) {
+// Agent discovery can touch thousands of cold pages. Share the background
+// reader, not the preview or backup preflight queues.
+const discoveryRows = (sql, ...args) => catalogRows(db.prepare(sql), args, 'mirror');
+
+async function hydrateMissing(objects, imports, extensions) {
   if (!objects.length) return [];
   const hashes = objects.map(object => object.hash);
   const hashMarks = hashes.map(() => '?').join(',');
   const importMarks = imports.map(() => '?').join(',');
-  const sourceRows = db.prepare(`
+  const sourceRows = await discoveryRows(`
     SELECT s.object_hash AS hash, s.import_id AS importId, s.original_path AS originalPath, s.filename, s.mtime
     FROM sources s
     WHERE s.object_hash IN (${hashMarks}) AND s.import_id IN (${importMarks})
     ORDER BY s.object_hash, s.import_id, s.id
-  `).all(...hashes, ...imports);
+  `, ...hashes, ...imports);
   const sources = new Map();
   for (const row of sourceRows) {
     if (!sources.has(row.hash)) sources.set(row.hash, []);
@@ -168,7 +188,7 @@ function hydrateMissing(objects, imports, extensions) {
   }).filter(Boolean);
 }
 
-function missingThumbnails(res, url) {
+async function missingThumbnails(res, url) {
   const imports = [...new Set(String(url.searchParams.get('imports') || '').split(',').map(Number).filter(value => Number.isInteger(value) && value > 0))];
   if (!imports.length) return json(res, 400, { error:'imports is required' });
   if (imports.length > 100) return json(res, 400, { error:'Too many imports' });
@@ -181,7 +201,7 @@ function missingThumbnails(res, url) {
   let objects, nextAfter = null;
   if (priorityOnly) {
     const priorityCutoff = new Date(Date.now() - PRIORITY_WINDOW_MS).toISOString();
-    objects = db.prepare(`
+    objects = await discoveryRows(`
       SELECT o.hash, o.size, o.mime, r.requested_at AS requestedAt, (${originalStored}) AS serverStored
       FROM thumbnail_requests r
       JOIN objects o ON o.hash = r.object_hash
@@ -190,28 +210,36 @@ function missingThumbnails(res, url) {
         AND EXISTS (SELECT 1 FROM sources s WHERE s.object_hash = o.hash AND s.import_id IN (${importMarks}) AND ${declarationSql})
       ORDER BY r.requested_at DESC, r.object_hash DESC
       LIMIT ?
-    `).all(THUMB_VERSION, priorityCutoff, ...imports, limit);
+    `, THUMB_VERSION, priorityCutoff, ...imports, limit);
   } else {
     const extensionSql = extensions.map(extension => `lower(s.filename) LIKE '%${extension}'`).join(' OR ');
-    // Advance over active hashes even when this slice has no missing previews.
-    // LIMIT on the matches alone could scan the entire catalog to return zero.
-    const window = db.prepare(`SELECT hash FROM objects WHERE ${catalogVisible()} AND hash>? ORDER BY hash LIMIT 1024`).all(after);
-    const end = window.at(-1)?.hash;
-    objects = end ? db.prepare(`
-      SELECT o.hash, o.size, o.mime, NULL AS requestedAt, (${originalStored}) AS serverStored
-      FROM objects o
-      LEFT JOIN thumbnails t ON t.object_hash = o.hash AND t.version = ?
-      WHERE ${catalogVisible('o')} AND o.hash > ? AND o.hash <= ? AND t.object_hash IS NULL
-        AND EXISTS (SELECT 1 FROM sources s WHERE s.object_hash=o.hash AND s.import_id IN (${importMarks})
-          AND ${declarationSql} AND (o.mime LIKE 'image/%' OR o.mime LIKE 'video/%' OR ${extensionSql}))
-      ORDER BY o.hash LIMIT ?
-    `).all(THUMB_VERSION, after, end, ...imports, limit) : [];
-    nextAfter = objects.length === limit ? objects.at(-1).hash : window.length === 1024 ? end : null;
+    // Scan visible objects once, not once to find the end and again to
+    // find matches. NULL skips a row; 0 is a valid unstored candidate.
+    const scan = db.prepare(`SELECT o.hash, o.size, o.mime, NULL AS requestedAt,
+      CASE WHEN t.object_hash IS NULL AND EXISTS (
+        SELECT 1 FROM sources s WHERE s.object_hash=o.hash AND s.import_id IN (${importMarks})
+          AND ${declarationSql} AND (o.mime LIKE 'image/%' OR o.mime LIKE 'video/%' OR ${extensionSql})
+      ) THEN (${originalStored}) END AS serverStored
+      FROM objects o LEFT JOIN thumbnails t ON t.object_hash=o.hash AND t.version=?
+      WHERE ${catalogVisible('o')} AND o.hash>? ORDER BY o.hash LIMIT 32`);
+    objects = [];
+    const deadline = performance.now() + 750;
+    for (let scanned = 0; scanned < 1024; scanned += 32) {
+      await yieldToBrowse(res);
+      if (res.destroyed) return;
+      const rows = await catalogRows(scan, [...imports, THUMB_VERSION, nextAfter ?? after], 'mirror');
+      for (const row of rows) {
+        if (row.serverStored !== null) objects.push(row);
+        if (objects.length >= limit) break;
+      }
+      if (objects.length >= limit) { nextAfter = objects.at(-1).hash; break; }
+      nextAfter = rows.length === 32 ? rows.at(-1).hash : null;
+      if (!nextAfter || performance.now() >= deadline) break;
+    }
   }
-  json(res, 200, {
-    version:THUMB_VERSION, files:hydrateMissing(objects, imports, extensions),
-    nextAfter
-  });
+  if (res.destroyed) return;
+  const files = await hydrateMissing(objects, imports, extensions);
+  if (!res.destroyed) json(res, 200, { version:THUMB_VERSION, files, nextAfter });
 }
 
 function cleanHashes(body) {
@@ -378,7 +406,7 @@ export async function handleThumbnails(req, res, url) {
     return true;
   }
   if (req.method === 'GET' && url.pathname === '/api/thumbs/missing') {
-    missingThumbnails(res, url);
+    await missingThumbnails(res, url);
     return true;
   }
   if (req.method === 'POST' && url.pathname === '/api/thumbs/check') {

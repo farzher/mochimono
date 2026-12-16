@@ -59,7 +59,37 @@ try {
   assert.deepEqual(p.imports, []);
   assert.equal((await page({ epoch, since:p.seq })).files.length, 0);
   assert.equal((await page({ epoch:'wrong', since })).reset, true);
-  console.log('Hosted mirror snapshot and journal paging passed');
+  // Empty discovery slices must advance, even when all candidates are
+  // further into the hash range. Exercise priority and ordinary discovery.
+  const { handleThumbnails } = await import('../thumbnail-server.js');
+  db.exec("INSERT INTO imports(id,source_name,created_at) VALUES(1,'test','2026-01-01')");
+  const source = db.prepare(`INSERT INTO sources(object_hash,import_id,filename,original_path,created_at)
+    VALUES(?,1,?,?,'2026-01-01')`);
+  for (const i of [39,40,41]) source.run(hash(i), `${i}.jpg`, `${i}.jpg`);
+  db.prepare('INSERT INTO thumbnail_requests VALUES(?,?)').run(hash(41), new Date().toISOString());
+  async function missing(query, slow = false) {
+    let result, now = 0;
+    const clock = globalThis.performance;
+    if (slow) globalThis.performance = { now:() => now += 800 };
+    try {
+      await handleThumbnails({ method:'GET' }, {
+        writeHead(status) { assert.equal(status, 200); },
+        end(body) { result = JSON.parse(body); }
+      }, new URL(`http://localhost/api/thumbs/missing?imports=1&${query}`));
+      return result;
+    } finally { globalThis.performance = clock; }
+  }
+  const empty = await missing('', true);
+  assert.deepEqual(empty.files, []);
+  assert.equal(empty.nextAfter, hash(32));
+  const first = await missing(`after=${empty.nextAfter}&limit=2`);
+  assert.deepEqual(first.files.map(f => f.hash), [hash(39), hash(40)]);
+  assert.equal(first.nextAfter, hash(40));
+  const last = await missing(`after=${first.nextAfter}`);
+  assert.deepEqual(last.files.map(f => f.hash), [hash(41)]);
+  assert.equal(last.nextAfter, null);
+  assert.deepEqual((await missing('priority=1')).files, [{ ...last.files[0], requestedAt:db.prepare('SELECT requested_at FROM thumbnail_requests').get().requested_at }]);
+  console.log('Hosted mirror snapshot, journal paging and thumbnail discovery passed');
 } finally {
   rmSync(data, { recursive:true, force:true });
 }
