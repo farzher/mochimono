@@ -2,6 +2,7 @@ import { mkdtemp, rm, readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { randomBytes, createHash } from 'node:crypto';
+import assert from 'node:assert/strict';
 import { monitorEventLoopDelay } from 'node:perf_hooks';
 import { openPackStore } from '../lib/pack-store.js';
 import { openCatalog } from '../lib/db.js';
@@ -63,7 +64,19 @@ try {
     db.exec('PRAGMA wal_checkpoint(TRUNCATE)');
     store.close(); store = null;
     const ms = Math.round(performance.now()-start);
-    console.log(JSON.stringify({windows,projectionMs:ms,writeMiB:Math.round((await disk()-before)/1048576),
-      sources:db.prepare('SELECT count(*) n FROM sources').get().n}));
+    const sources = db.prepare('SELECT count(*) n FROM sources').get().n;
+    assert.equal(sources,67840);
+    console.log(JSON.stringify({windows,projectionMs:ms,writeMiB:Math.round((await disk()-before)/1048576),sources}));
+    const restart = performance.now();
+    store = await openPackStore(root);
+    const reopenMs = Math.round(performance.now()-restart);
+    const absent = Array.from({length:32768},()=>randomBytes(32).toString('hex'));
+    const probes = performance.now();
+    for (let i=0;i<absent.length;i+=512) assert.equal((await store.locate(absent.slice(i,i+512))).size,0);
+    const missMs = Math.round(performance.now()-probes);
+    const keys = db.prepare('SELECT hash FROM objects ORDER BY hash LIMIT 512').all().map(row=>row.hash);
+    const hits = performance.now();
+    assert.equal((await store.locate(keys)).size,keys.length);
+    console.log(JSON.stringify({reopenMs,miss32768Ms:missMs,hit512Ms:Math.round(performance.now()-hits)}));
   } finally { db.close(); }
 } finally { store?.close(); await rm(root,{recursive:true,force:true}); }
