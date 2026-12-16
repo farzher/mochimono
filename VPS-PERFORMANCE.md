@@ -2,6 +2,27 @@
 
 The local-only Windows Agent was responsive. Hosted browsing and Cloud backups on a one-vCPU VPS behind Caddy were not. The library had about 93,600 file intents and 23.6 GB of data. Mochimono, Nextcloud, and swap shared the same virtual disk (`/dev/sda`); the Mochimono data directory was on the ext4 root partition (`/dev/sda4`).
 
+## Dec 16 UTC — negotiated original ingestion v1 (cfcc1a3)
+
+**Rebuild the Windows Agent with `npm run release:agent` from cfcc1a3 or later.** The hosted server advertises `originalBatch:1` on authenticated publication/presence checks. Legacy clients and servers retain individual PUTs. Deployed ~03:02:45 UTC; server rollback `/opt/mochimono.rollback-49655df`. No database migration, pack reader, unpack queue or changes to existing file paths.
+
+- One Agent request at a time: up to 32 distinct small originals, ≤128 KiB each and ≤2 MiB including framing. `PUT /api/objects/batch-v1` carries repeated binary SHA-256, uint32 BE length and payload. Larger or isolated files keep streaming. The Agent keeps the existing deduplication step and only confirms returned successes. On a lost response it probes uncertain hashes before retry. A rejected group can fall back to single PUTs to isolate an individual problem.
+- Per-library body cap and one group in flight. Verify the entire body before installation. Serialize with existing single-key operations, reserve quota per destination, share one FULL intent commit and one FULL accounting commit. Flush every private temp before atomic rename, sync all affected directories and reconcile partial failures. Recheck catalog visibility and commit the group's activation and integrity records in one FULL catalog transaction. Nothing depends on a future background task to make acknowledged bytes recoverable. Interrupted, unacknowledged work can be retried; filesystem renames are **not** all-or-none.
+- Opted-in publication and grouped commits can return after the FULL WAL commit, while the existing PASSIVE checkpoint runs. The next bounded body can cross the network and be verified; the next install waits for the flush, as does a following publication. This moves a wait, it doesn't eliminate the disk cost. Browse projection remains derived background work. Logs: `Original batch:` gives confirmed/requested, wire bytes, receive/wait/install/catalog ms per request. `Ingest checkpoint:` reports the separate flush. Don't add overlapped times or count grouped files twice: `Original PUTs in 30s` covers singles only.
+
+Private real-disk benchmark: `TMPDIR=/root /opt/mochimono/runtime/node scripts/benchmark-original-batch.js --seed`. Synthetic 50k inactive object/source rows, **not** a production-sized active catalog or ledger. Same growing library, 192 new 34 KiB originals per round, authenticated worker HTTP over local socket; time from publish request through last confirmation. Four single PUTs in flight versus one group. Storage checked after each round outside timed section.
+
+| Mode in order | Publication ms | Upload incl. remaining wait ms | Total ms |
+| --- | ---: | ---: | ---: |
+| Single | 145 | 7,717 | 7,862 |
+| Group | 52 | 3,260 | 3,312 |
+| Group | 77 | 3,277 | 3,354 |
+| Single | 1,728 | 4,642 | 6,370 |
+
+About 2.1× by combined elapsed time. Group checkpoints took 1,644/1,698 ms; first installations waited 1,619/1,672 ms. A previous grouped trial waiting before responding instead took 4,033/3,656 ms total; variable I/O means no isolated scheduling speedup proven. A separate packed-file microbenchmark skipped real catalog, accounting and restore semantics and is **not** a throughput prediction.
+
+Both Linux releases built. A disposable loopback test of the built Agent sync and server worker completed 191 small originals plus one 200,000 B streaming original (6,849,856 B) in 2.891 s, exact byte readback for all 192. No Caddy, WAN, Windows filesystem or production library in that test. Release Node passed hosted-mirror, hosted-io, ledger-crash and agent-backup, including aborted/corrupt groups, quota rejection, replay and concurrent replacements, SIGKILL during mixed group/single installs, partial failure reconciliation, and lost grouped and single acknowledgements. **No live Windows fast-path measurement yet.**
+
 ## Dec 16 UTC — verified temp sync and hosted ledger cache (49655df)
 
 Count only completed timer reports. Elapsed = last report timestamp minus first report timestamp plus 30 s, **including inter-report silence**. The first timer start is estimated; delayed callbacks, unreported tails and reconnect time outside the reports are not measured. Rates below are for small originals, not WAN capacity. Agent build not established by the server logs.
