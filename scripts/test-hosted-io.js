@@ -133,6 +133,19 @@ try {
   const sources = [a, Buffer.from('pending')].map((body, i) => ({ hash:digest(body), size:body.length,
     filename:`${i}.jpg`, path:`${i}.jpg`, mime:'image/jpeg' }));
   const batch = { sources, hashes:sources.map(s => s.hash), importId };
+  // Lose a connection partway through each body, then retry the same work.
+  async function interrupt(path, method, body) {
+    const req = request({ socketPath, path, method, agent:false, headers:{ authorization:`Bearer ${token}`,
+      'content-length':body.length, 'x-mochimono-mime':'image/jpeg' } });
+    req.on('error', () => {});
+    await new Promise(resolve => req.write(body.subarray(0, body.length - 1), resolve));
+    await delay(50);
+    req.destroy();
+    await delay(50);
+  }
+  await interrupt('/api/sources/publish', 'POST', Buffer.from(JSON.stringify(batch)));
+  await interrupt(`/api/objects/${sources[1].hash}`, 'PUT', Buffer.from('pending'));
+  assert.equal((await stats()).storedMediaBytes, 976);
   const published = await post('/api/sources/publish', batch);
   assert.equal(published.savedPaths, 2);
   assert.deepEqual(published.known, [hash]);
@@ -142,6 +155,11 @@ try {
   assert.equal(imports[0].files, 1);
   assert.equal(imports[0].referencedBytes, a.length);
   assert.equal((await send(`/api/media-metadata/${sources[1].hash}`, 'POST', Buffer.from('{}'))).status, 404);
+  const bulk = Array.from({ length:200 }, (_, i) => ({ ...sources[1], hash:digest(`bulk-${i}`),
+    filename:`bulk-${i}.jpg`, path:`bulk-${i}.jpg` }));
+  const publishBulk = () => post('/api/sources/publish', { importId, sources:bulk, hashes:bulk.map(s => s.hash) });
+  assert.equal((await publishBulk()).savedPaths, bulk.length);
+  assert.equal((await publishBulk()).savedPaths, 0);
   // Fill the last 48 bytes concurrently. Replacements and retries after a
   // lost acknowledgement must not double-charge even with grouped commits.
   const tiny = Array.from({ length:16 }, (_, i) => Buffer.alloc(3, i));

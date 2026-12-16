@@ -3,6 +3,7 @@ import { mkdir, chmod, statfs } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { openAccounts, browserCookie } from './production-accounts.js';
 import { libraryWorkers } from './production-libraries.js';
+import { buffer } from 'node:stream/consumers';
 import { json, readJson } from './lib/server-http.js';
 import { serveWeb } from './lib/server-web.js';
 
@@ -92,7 +93,7 @@ function hostedStorage(account) {
     freeBytes:disk.diskFreeBytes == null || (quotaBytes && quotaFreeBytes == null) ? null : Math.min(disk.diskFreeBytes, quotaFreeBytes ?? Infinity) };
 }
 
-function proxy(req, res, url, worker, confirmedPurge, timing, privateRevalidation) {
+function proxy(req, res, url, worker, confirmedPurge, timing, privateRevalidation, metadata) {
   const headers = endToEnd(req.headers);
   // Preserve message framing independently of Connection's hop-by-hop list.
   if (req.headers['content-length'] !== undefined) headers['content-length'] = req.headers['content-length'];
@@ -148,7 +149,8 @@ function proxy(req, res, url, worker, confirmedPurge, timing, privateRevalidatio
   });
   req.on('error', () => upstream.destroy());
   res.once('close', () => { upstream.destroy(); worker.release(); });
-  req.pipe(upstream);
+  if (metadata) upstream.end(metadata);
+  else req.pipe(upstream);
 }
 
 // Outlast Caddy's default two-minute upstream keep-alive window.
@@ -245,10 +247,15 @@ const server = http.createServer({ headersTimeout:15_000, requestTimeout:30 * 60
           ? `, first body ${timing.firstBodyAt ? timing.firstBodyAt - timing.headersAt + ' ms' : 'not received'}` : '';
         console.warn(`Library ${req.method} ${timing.uploadId || timedPath}: ${res.writableFinished ? `HTTP ${res.statusCode}` : 'client disconnected'} after ${elapsed} ms (acquire ${acquire} ms${upstream}${firstBody})`);
       });
+      // Finish small fixed-length metadata bodies before opening the one-shot
+      // socket. Send headers and body together; never replay a failed POST.
+      const metadata = req.method === 'POST' && timedPath === '/api/media-metadata/:hash' &&
+        Number(req.headers['content-length']) <= 16384 ? await buffer(req) : null;
+      if (res.destroyed) return;
       const worker = await libraries.acquire(() => accounts.assertCurrent(account), { events, media });
       if (timing) timing.acquiredAt = Date.now();
       if (res.destroyed) { worker.release(); return; }
-      try { proxy(req, res, url, worker, purge, timing, privateRevalidation); }
+      try { proxy(req, res, url, worker, purge, timing, privateRevalidation, metadata); }
       catch (error) { worker.release(); throw error; }
       return;
     }

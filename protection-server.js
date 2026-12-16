@@ -720,6 +720,22 @@ const publishObject = db.prepare(`INSERT INTO objects(hash,size,mime,state,creat
   WHERE objects.state!='active' AND (objects.state!='deleted' OR objects.size!=excluded.size OR objects.mime!=excluded.mime)`);
 const stageOriginal = db.prepare('INSERT OR IGNORE INTO pending_originals(hash) VALUES(?)');
 const publishSource = sourceUpsert(db);
+// A bulk insert has to seek several unrelated B-trees before changing any
+// pages. Fault the destination leaves into the OS cache on the reader, not
+// while holding the HTTP thread and the write transaction. No decisions or
+// returned values depend on these hints. Skip unchanged source paths.
+const warmPublication = db.prepare(`WITH incoming AS MATERIALIZED (
+    SELECT json_extract(value,'$[0]') AS hash, json_extract(value,'$[1]') AS size,
+      json_extract(value,'$[2]') AS name, json_extract(value,'$[3]') AS path FROM json_each(?)
+  ) SELECT sum(
+    EXISTS(SELECT 1 FROM sources WHERE object_hash=i.hash) +
+    EXISTS(SELECT 1 FROM sources WHERE import_id=? AND object_hash=i.hash) +
+    EXISTS(SELECT 1 FROM sources WHERE filename=i.name) +
+    EXISTS(SELECT 1 FROM sources WHERE original_path=i.path) +
+    EXISTS(SELECT 1 FROM objects INDEXED BY objects_browse_size WHERE size=i.size AND hash=i.hash) +
+    EXISTS(SELECT 1 FROM pending_originals WHERE hash=i.hash)
+  ) FROM incoming i LEFT JOIN sources s ON s.import_id=? AND s.original_path=i.path
+  WHERE s.object_hash IS NOT i.hash OR s.filename IS NOT i.name`);
 
 async function checkCloudObjects(req, res, publish, verifyStorage) {
   const started = Date.now();
@@ -758,6 +774,12 @@ async function checkCloudObjects(req, res, publish, verifyStorage) {
   // Never publish using stale suppression or presence decisions. The library
   // owns the sole catalog writer; if it wrote while the reader was working,
   // recheck on that connection immediately before the existing transaction.
+  if (publish && sources.length >= 32 && process.env.MOCHIMONO_LIBRARY_ID) {
+    const keys = sources.map(s => [s.hash, s.size, s.filename, s.path]);
+    await catalogRows(warmPublication, [JSON.stringify(keys), importId, importId]);
+    if (res.destroyed) return;
+    if (!db.prepare('SELECT 1 FROM imports WHERE id=?').get(importId)) return bad('Valid importId is required');
+  }
   const changes = publish && db.prepare('SELECT total_changes() AS n');
   const before = publish && changes.get().n;
   let rows = await catalogRows(query, args);
@@ -768,9 +790,11 @@ async function checkCloudObjects(req, res, publish, verifyStorage) {
   }
   const ignored = new Set(rows.filter(row => row.suppressed).map(row => row.hash));
   let savedPaths = 0;
+  let commitMs = 0, checkpointMs = 0;
   if (publish && sources.some(source => !ignored.has(source.hash))) {
     const timestamp = now();
-    publishCatalog(() => {
+    const writing = Date.now();
+    const checkpoint = publishCatalog(() => {
       for (const { hash, published, suppressed } of rows) {
         if (suppressed || published || !records.has(hash)) continue;
         const { size, mime } = records.get(hash);
@@ -781,6 +805,9 @@ async function checkCloudObjects(req, res, publish, verifyStorage) {
         savedPaths += Number(publishSource.run(source.hash, importId, source.path, source.filename, source.mtime || null, timestamp).changes);
       }
     });
+    commitMs = Date.now() - writing;
+    await checkpoint;
+    checkpointMs = Date.now() - writing - commitMs;
   }
   const checked = rows.filter(row => hashes.has(row.hash) && !row.suppressed);
   if (verifyStorage) {
@@ -800,7 +827,7 @@ async function checkCloudObjects(req, res, publish, verifyStorage) {
     }));
   }
   if (res.destroyed) return;
-  if (Date.now() - started >= (publish ? 1000 : 5000)) console.warn(`Cloud ${publish ? 'publish' : verifyStorage ? 'storage check' : 'presence'} (${rows.length} hashes): ${Date.now() - started} ms`);
+  if (Date.now() - started >= (publish ? 1000 : 5000)) console.warn(`Cloud ${publish ? 'publish' : verifyStorage ? 'storage check' : 'presence'} (${rows.length} hashes): ${Date.now() - started} ms${publish ? ` (writer ${commitMs} ms, checkpoint ${checkpointMs} ms)` : ''}`);
   json(res, 200, { known:checked.filter(row => row.available).map(row => row.hash),
     missing:checked.filter(row => !row.available).map(row => row.hash), ignored:[...ignored],
     unpublished:checked.filter(row => !row.published && !records?.has(row.hash)).map(row => row.hash),
