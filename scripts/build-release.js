@@ -66,6 +66,7 @@ const serverFiles = new Set([
   'lib/server-http.js', 'lib/server-quota.js', 'lib/server-stats.js', 'lib/server-thumbnail-worker.js', 'lib/server-web.js',
   'lib/hosted-cache.js', 'lib/original-batch.js', 'lib/server-io.js', 'lib/server-io-worker.js', 'lib/server-ledger.js',
   'lib/storage-identity.js', 'lib/store.js',
+  'lib/pack-store.js', 'lib/pack-overlay.js', 'lib/pack-catalog.js', 'lib/pack-http.js', 'lib/pack-wire.js',
   'web/admin.html', 'web/admin.css', 'web/admin.js', 'web/hosted-outline.js', 'web/local-date.js', 'web/search-query.js',
   'deploy/mochimono.env.example', 'deploy/mochimono.service', 'deploy/nginx.conf'
 ]);
