@@ -3,7 +3,7 @@ import { pipeline } from 'node:stream/promises';
 import { constants as zlib, createGzip, gzip } from 'node:zlib';
 import { promisify } from 'node:util';
 import { setImmediate as yieldToRequests } from 'node:timers/promises';
-import { db, json } from './lib/server-context.js';
+import { db, json, yieldToBrowse } from './lib/server-context.js';
 import { catalogVisible, originalStored as stored } from './lib/db.js';
 import { THUMB_VERSION } from './thumbnail-server.js';
 import { backedUp, backupLifecycle } from './protection-server.js';
@@ -154,8 +154,12 @@ function invalid(message) { return Object.assign(new Error(message), { status:40
 
 const hostedEnabled = Boolean(process.env.MOCHIMONO_LIBRARY_ID);
 const mirrorPage = 320;
+// A cold random lookup can take hundreds of ms. Bound the synchronous
+// work (including visibility checks), not just the response size.
+const mirrorSlice = 4;
+const mirrorBudgetMs = 750;
 let journal;
-const snapshot = db.prepare(`SELECT hash FROM objects WHERE ${visible} AND hash>? ORDER BY hash LIMIT ${mirrorPage + 1}`);
+const snapshot = db.prepare(`SELECT hash FROM objects WHERE ${visible} AND hash>? ORDER BY hash LIMIT ${mirrorSlice + 1}`);
 const mirrorSources = db.prepare(`SELECT MIN(id) AS id, source_name AS sourceName, group_concat(id) AS ids
   FROM imports GROUP BY source_name ORDER BY source_name COLLATE NOCASE, source_name`);
 const mirrorFields = db.prepare(`SELECT j.value AS hash,
@@ -227,7 +231,7 @@ function mirrorCards(hashes) {
   });
 }
 
-function mirror(req, res, params) {
+async function mirror(req, res, params) {
   const { epoch:mirrorEpoch, head:changeHead, floor:changeFloor, changes } = hostedJournal();
   const epoch = params.get('epoch');
   const head = changeHead.get()?.seq || 0;
@@ -236,22 +240,43 @@ function mirror(req, res, params) {
   if (epoch && (epoch !== mirrorEpoch || !Number.isSafeInteger(since) || since > head || since < (changeFloor.get()?.seq || 1) - 1)) {
     return json(res, 200, { reset:true });
   }
+  const deadline = performance.now() + mirrorBudgetMs;
+  const files = [];
   if (!epoch || after) {
     if (after && !validHash(after)) throw invalid('Invalid snapshot cursor');
-    const rows = snapshot.all(after || '');
-    const more = rows.length > mirrorPage;
-    if (more) rows.pop();
-    return mirrorJson(req, res, { epoch:mirrorEpoch, seq:epoch ? since : head, after:more ? rows.at(-1).hash : null,
-      files:mirrorCards(rows.map(row => row.hash)) });
+    // Keep the initial journal watermark across yields. Concurrent changes
+    // (including inserts behind the cursor) are replayed after the snapshot.
+    let cursor = after || '';
+    for (let scanned = 0; scanned < mirrorPage; scanned += mirrorSlice) {
+      await yieldToBrowse(res);
+      if (res.destroyed) return;
+      const rows = snapshot.all(cursor);
+      const more = rows.length > mirrorSlice;
+      if (more) rows.pop();
+      files.push(...mirrorCards(rows.map(row => row.hash)));
+      cursor = more ? rows.at(-1).hash : null;
+      if (!more || performance.now() >= deadline) break;
+    }
+    return mirrorJson(req, res, { epoch:mirrorEpoch, seq:epoch ? since : head, after:cursor, files });
   }
   const rows = changes.all(since);
-  const more = rows.length > mirrorPage;
-  if (more) rows.pop();
-  const hashes = new Set(rows.map(row => row.hash));
-  const sourcesChanged = hashes.delete('');
-  const files = mirrorCards([...hashes]);
-  for (const file of files) hashes.delete(file.hash);
-  return mirrorJson(req, res, { epoch:mirrorEpoch, seq:rows.at(-1)?.seq ?? since, after:null, ready:!more, files, deleted:[...hashes],
+  const seen = new Set(), deleted = new Set();
+  let consumed = 0;
+  while (consumed < Math.min(rows.length, mirrorPage)) {
+    await yieldToBrowse(res);
+    if (res.destroyed) return;
+    const hashes = [];
+    for (const { hash } of rows.slice(consumed, consumed + mirrorSlice)) {
+      consumed++;
+      if (hash && !seen.has(hash)) { hashes.push(hash); deleted.add(hash); }
+      seen.add(hash);
+    }
+    for (const file of mirrorCards(hashes)) { files.push(file); deleted.delete(file.hash); }
+    if (performance.now() >= deadline) break;
+  }
+  const more = consumed < rows.length;
+  const sourcesChanged = seen.has('');
+  return mirrorJson(req, res, { epoch:mirrorEpoch, seq:rows[consumed - 1]?.seq ?? since, after:null, ready:!more, files, deleted:[...deleted],
     ...(sourcesChanged || (!more && params.has('sources')) ? { imports:mirrorSources.all() } : {}) });
 }
 

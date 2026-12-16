@@ -2,6 +2,30 @@
 
 The local-only Windows Agent was responsive. Hosted browsing and Cloud backups on a one-vCPU VPS behind Caddy were not. The library had about 93,600 file intents and 23.6 GB of data. Mochimono, Nextcloud, and swap shared the same virtual disk (`/dev/sda`); the Mochimono data directory was on the ext4 root partition (`/dev/sda4`).
 
+## Dec 16 UTC — reproduced the blocking reads on the VPS
+
+**The first grid and the background browser mirror are separate problems.** On the Dec 11 21:26 release, `/api/browse` completed in 94.979 s (Dec 15 20:51) and 90.712 s (Dec 16 00:27). The latter acquired the worker in 1 ms, got headers in 184 ms and first body in 2.101 s. The UI waits for the whole outline. At 00:27:56 the mirror disconnected after 25.006 s without headers; at 00:28:25 the library reported a 53.519 s event-loop stall. The mirror is not the cause of the preceding 91 s open.
+
+Read-only `sqlite3` replay of the deployed SQL, outside the service cgroup, no HTTP, no global cache flush. `fincore` initially showed zero resident pages for both main database files. The 341 MiB browse index was complete at the catalog head (57966). Times are individual samples, not percentiles:
+
+| Operation | Wall time | Physical reads charged to process |
+| --- | ---: | ---: |
+| First mirror page: visible hashes | 13.263 s | 1.29 MiB |
+| 320 packed cards by hash | 42.957 s | 11.32 MiB |
+| Source paths, tags and groups | 13.525 s | 1.57 MiB |
+| Same page after warming | 0.079 s | 0 MiB |
+| Full Newest scan, sensitive hidden, no type filter, after first page and 192-row probe | 64.853 s | 77.52 MiB |
+| Warm scan + level-1 gzip NDJSON (79,237 cards) | 0.496 s | 0 MiB |
+| Precomputed 6.35 MiB gzip, sequential read + inflate after evicting only the test file | 0.258 s | 6.35 MiB |
+
+During the replay `sda` did 70–124 reads/s of ~4 KiB at 8–14 ms average read latency, 94–95% busy. The mirror seeks via the hash index into date-ordered cards and separately gathers catalog fields. All three queries run on the same JS thread as health, previews and PUT handling. A client timeout does not interrupt SQLite. No competing application or specific provider IOPS cap is needed to explain the reproduction. Warming the entire index sequentially cost 31.4 s; keeping both it and the 296 MiB catalog resident is a poor fit for a 448 MiB service memory.high / 576 MiB memory.max, before WAL and process memory. No service cgroup high/max/OOM events at inspection.
+
+**Source patch, not deployed:** `browse-server.js` now yields between four-hash mirror slices, returns a resumable partial page after a soft 750 ms budget, and stops between slices on disconnect. Retains the 320-row ceiling and initial journal watermark. Synthetic 329-object snapshot/delta test passed, including concurrent insertion/deletion, forced budget expiry and reset. This is a responsiveness guard, not a hard timeout or a fast full sync: even four untouched hashes took 0.32–2.39 s with the browse index warm. For sustained speed, materialize mirror fields together in hash order and isolate blocking reads from the request loop.
+
+**Highest-value next change:** build a private, sequential compressed opening response off the request thread. Publish atomically only for a complete snapshot. Validate library, catalog epoch, sequence, format, sort, type and sensitivity before serving after normal auth; fall back on any mismatch. The replay above is a prototype measurement, not a deployed cache or browser load time. At 10 Mbit/s even 6.35 MiB needs ~5.3 s on the wire. If changing storage, prioritize low-latency SSD/NVMe for the catalog, projections, WALs, ledger and previews; large originals can remain on bulk storage if durable installs stay on one filesystem.
+
+**Uploads:** 437 complete phase records in `syslog.1` (older builds, selected logged PUTs, not all traffic). Receive/hash/write accounted for over half the measured phases in 388. Median receive/hash/write 7.075 s, durable install 57 ms, catalog/reply 1 ms; p95 durable install ~6.3 s. Five ~423 MB PUTs took 120–218 s in receive/hash/write (~16–28 Mbit/s each). Five separate 4 MiB temporary-file SHA-256 + buffered writes on the same filesystem took 17–34 ms plus 11–186 ms fsync outside backup load. Not a network or full install benchmark. Compare Agent source-read timings, gateway body arrival and worker drain/flush under real backup load with browsing off/on. Keep verification and durability. No service restart, live backup, or catalog mutation for this investigation.
+
 ## Dec 11, 16:19 trace — VPS redeploy
 
 - 103 thumbnail requests returned WebPs, 10 ended without headers, and two were still pending when recording stopped. Median time to headers was 51 ms, but bursts waited up to 7.8 s. Completed bodies took a median of about 4.5 ms after headers. The slowest burst acquired the worker in 0 ms and mostly spent about 7.2 s upstream before a 1–2 ms thumbnail lookup. The original that completed also waited 1.8 s for headers. Earlier browse and viewer requests ended without headers. This is not evidence of missing previews or slow image transfer. The browser capture cannot identify which server task or host resource was responsible.
