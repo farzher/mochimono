@@ -2,6 +2,20 @@
 
 The local-only Windows Agent was responsive. Hosted browsing and Cloud backups on a one-vCPU VPS behind Caddy were not. The library had about 93,600 file intents and 23.6 GB of data. Mochimono, Nextcloud, and swap shared the same virtual disk (`/dev/sda`); the Mochimono data directory was on the ext4 root partition (`/dev/sda4`).
 
+## Dec 16 UTC — isolated tests of the hosted I/O changes
+
+The default hosted grid is Newest / **Media** / sensitive hidden (18,872 cards), not the 79,237-card **All** query in the original probe below. These are local Unix-socket measurements, not end-to-end browser or Internet timings.
+
+- On a private SQLite backup of the VPS browse projection, the new grid handler returned the whole 1.46 MiB compressed Media outline in 30 ms after requesting eviction of just the cache file and 18 ms on repeat. Cold construction is still expensive: two builds took 136 s and 46 s under different storage/cache conditions. A simple concurrent HTTP ping in the same process measured p95 2.5 and 3.2 ms, max 16 ms. The first run used an earlier cache header; the second included sequence-based incremental updates. No full-library cold-build speedup is claimed.
+- Eight synthetic 4 MiB original PUTs, two at once through a private library server on this VPS, took 3.69 s total (8.66 MiB/s). The ledger recorded exactly 33,554,432 bytes. Of 128 concurrent authenticated `/api/health` calls, p95 was 7.2 ms, maximum 456 ms. Durable install still took 23–2090 ms per PUT. This excludes WAN, Caddy, the production gateway and Agent. It is not a before/after throughput comparison.
+- `node scripts/test-hosted-io.js` exercises real HTTP handlers with a disposable library: compressed hits and uncached equivalence, sensitivity changes, preview GET/304, presence and explicit checks, digest mismatch, concurrent reservations, replacement, restart and recovery of an interrupted install. `node scripts/test-hosted-mirror.js` covers resumable snapshots and journal paging. Use the release Node runtime.
+
+### What changed
+
+- Hosted scans, projection maintenance, mirror lookups, thumbnail reads, backup preflight reads and durable quota accounting use lazy per-library workers. The HTTP thread still owns reservations, authorization, catalog mutations and small state checks. Uploads keep SHA-256, durable installation, and FULL ledger synchronization. A lost writer fails closed rather than reinitializing under active uploads. Monitor service memory and disk queues under combined real traffic: additional workers cost memory and still share the device.
+- A complete default projection schedules background precomputation after 15 quiet seconds. Ordinary compressed Media/All responses also populate a bounded set of private `grid-*.gzcache` files, atomically replaced. These are derived files, not part of a catalog restore. The header binds the format, epoch, journal sequence and filter SQL/arguments. A gap of at most 128 retained events can be merged from the current projection without rescanning every card; an exact generation is required for a cache hit. Missing/noncurrent projections, other filters and large changes may still be expensive. Browser access checks are unchanged.
+- The grid layout worker supplies month starts to the timeline, and the active browser session keeps up to 512 revisioned preview blobs (8 MiB) for revisits. A cold viewport still needs the actual image files. Confirm browser paint, scrolling, and Agent throughput in a live trace after deployment.
+
 ## Dec 16 UTC — reproduced the blocking reads on the VPS
 
 **The first grid and the background browser mirror are separate problems.** On the Dec 11 21:26 release, `/api/browse` completed in 94.979 s (Dec 15 20:51) and 90.712 s (Dec 16 00:27). The latter acquired the worker in 1 ms, got headers in 184 ms and first body in 2.101 s. The UI waits for the whole outline. At 00:27:56 the mirror disconnected after 25.006 s without headers; at 00:28:25 the library reported a 53.519 s event-loop stall. The mirror is not the cause of the preceding 91 s open.
