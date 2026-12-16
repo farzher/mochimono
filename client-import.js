@@ -1,6 +1,8 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { createReadStream, createWriteStream } from 'node:fs';
-import { mkdir, rm, stat } from 'node:fs/promises';
+import { mkdir, readFile, rm, stat } from 'node:fs/promises';
+import { preparePack } from './lib/pack-agent.js';
+import { packLimits, probeRoute } from './lib/pack-wire.js';
 import { basename, join } from 'node:path';
 import { Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
@@ -103,21 +105,41 @@ async function importFile(req, res, url) {
     await pipeline(req, meter, createWriteStream(temp, { flags: 'wx' }));
     const hash = digest.digest('hex');
     const source = { hash, path:relative, filename:name, mtime };
-    const checked = session.oneTime
-      ? await api('/api/objects/check', { method:'POST', body:{ hashes:[hash] } })
-      : await api('/api/sources/publish', { method:'POST', body:{ importId:session.importId,
-        sources:[{ ...source, mime, size }], hashes:[hash] } });
-    const missing = (checked.missing || []).includes(hash);
-    const ignored = (checked.ignored || []).includes(hash);
-    let previous = [];
-    let metadata;
-    let previewReady;
-
-    if (session.oneTime && !missing) {
-      try { previous = (await api(`/api/files/${hash}/details`)).sources || []; } catch {}
+    let previous = [], metadata, previewReady, missing, ignored, checked;
+    const packed = size <= packLimits.file;
+    if (packed) {
+      const send = async (route,method,body)=>{
+        const res = await api(route,{method,body,signal:AbortSignal.timeout(120000)});
+        const bytes = Buffer.from(await res.arrayBuffer());
+        if (route === probeRoute) {
+          if (bytes.length !== 1) throw Error('Invalid probe');
+          ignored = bytes[0] === 2;
+          missing = bytes[0] === 0;
+          if (ignored) throw Object.assign(Error('Ignored'),{code:'IGNORED'});
+          if (session.oneTime && !missing) {
+            try { previous = (await api(`/api/files/${hash}/details`)).sources || []; } catch {}
+          }
+        }
+        return bytes;
+      };
+      try {
+        const commit = await preparePack(session.importId,[{...source,mime,size}],send,
+          async (_,dst)=>(await readFile(temp)).copy(dst));
+        await commit();
+      } catch (error) { if (error.code !== 'IGNORED') throw error; }
+    } else {
+      checked = session.oneTime
+        ? await api('/api/objects/check', { method:'POST', body:{ hashes:[hash] } })
+        : await api('/api/sources/publish', { method:'POST', body:{ importId:session.importId,
+          sources:[{ ...source, mime, size }], hashes:[hash] } });
+      missing = (checked.missing || []).includes(hash);
+      ignored = (checked.ignored || []).includes(hash);
+      if (session.oneTime && !missing) {
+        try { previous = (await api(`/api/files/${hash}/details`)).sources || []; } catch {}
+      }
     }
 
-    if (missing && !ignored) {
+    if (!packed && missing && !ignored) {
       await api(`/api/objects/${hash}`, {
         method: 'PUT',
         headers: { 'content-length': String(size), 'x-mochimono-mime': mime },
@@ -126,7 +148,7 @@ async function importFile(req, res, url) {
     }
 
     if (!ignored) {
-      if (session.oneTime) await api('/api/sources', {
+      if (!packed && session.oneTime) await api('/api/sources', {
         method:'POST', body:{ importId:session.importId, sources:[source] }
       });
       if (missing && /^(?:image|video)\//.test(mime)) {
@@ -147,7 +169,7 @@ async function importFile(req, res, url) {
     }
 
     const date = sourceTimeline({ originalPath:relative, rootPath:session.rootPath, mtime, createdAt:new Date().toISOString(), capturedAt:metadata?.capturedAt, embeddedSource:metadata?.source });
-    return json(res, 200, { hash, name, path:relative, size, mime, mtime, date, existing:!missing, ignored, serverStored:!ignored && (missing || session.oneTime || checked.cloudStored.includes(hash)), previous, previewReady });
+    return json(res, 200, { hash, name, path:relative, size, mime, mtime, date, existing:!missing, ignored, serverStored:!ignored && (packed || missing || session.oneTime || checked.cloudStored.includes(hash)), previous, previewReady });
   } finally {
     await rm(temp, { force: true }).catch(() => {});
   }

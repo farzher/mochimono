@@ -20,7 +20,7 @@ export async function libraryWorkers(dataDir, limit) {
     const worker = { socket, token, quota:account.quotaBytes, active:0, streams:0, stopping:false, lastUsed:Date.now() };
     const child = fork(entry, [], { execArgv:['--max-old-space-size=128'], env:{
       PATH:process.env.PATH || '/usr/bin:/bin',
-      MOCHIMONO_DATA:join(dataDir, 'libraries', account.id),
+      MOCHIMONO_DATA:join(dataDir, 'libraries-v5', account.id),
       MOCHIMONO_LIBRARY_SOCKET:socket, MOCHIMONO_LIBRARY_ID:account.id,
       MOCHIMONO_LIBRARY_QUOTA:String(account.quotaBytes), MOCHIMONO_TOKEN:token,
       MOCHIMONO_SCRUB_DAYS:process.env.MOCHIMONO_SCRUB_DAYS ?? '0',

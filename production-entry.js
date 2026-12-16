@@ -1,5 +1,6 @@
 import http from 'node:http';
-import { mkdir, chmod, statfs } from 'node:fs/promises';
+import { mkdir, chmod, statfs, lstat, readFile, writeFile } from 'node:fs/promises';
+import { syncDirectory } from './lib/durable-file.js';
 import { join, resolve } from 'node:path';
 import { openAccounts, browserCookie } from './production-accounts.js';
 import { libraryWorkers } from './production-libraries.js';
@@ -19,6 +20,16 @@ const maxWorkers = Number(process.env.MOCHIMONO_LIBRARY_WORKERS || 2);
 if (!Number.isSafeInteger(port) || port < 1 || port > 65535 || !Number.isSafeInteger(maxWorkers) || maxWorkers < 1 || maxWorkers > 16) throw new Error('Invalid port or library worker limit');
 await mkdir(root, { recursive:true });
 await chmod(root, 0o700);
+const libraryRoot = join(root,'libraries-v5');
+const marker = join(libraryRoot,'.format');
+const exists = path=>lstat(path).catch(error=>{ if (error.code !== 'ENOENT') throw error; });
+if (!await exists(libraryRoot)) {
+  if (await exists(join(root,'libraries')) || await exists(join(root,'accounts.sqlite'))) throw Error('Verified pack migration required');
+  await mkdir(libraryRoot,{mode:0o700});
+  await writeFile(marker,'pack5',{flag:'wx',mode:0o600,flush:true});
+  await syncDirectory(libraryRoot); await syncDirectory(root);
+}
+if (await readFile(marker,'utf8') !== 'pack5') throw Error('Invalid library generation');
 const accounts = await openAccounts(root);
 const libraries = await libraryWorkers(root, maxWorkers);
 const handleFriendSignaling = process.env.MOCHIMONO_FRIEND_SIGNALING === '1'
@@ -73,7 +84,7 @@ function hostedStorage(account) {
     }).finally(() => { sample.usageWork = null; });
   }
   if (!sample.diskWork && now >= (sample.nextDisk || 0)) {
-    sample.diskWork = statfs(join(root, 'libraries', account.id)).then(disk => {
+    sample.diskWork = statfs(join(libraryRoot, account.id)).then(disk => {
       sample.disk = { diskCapacityBytes:Number(disk.blocks) * Number(disk.bsize),
         diskFreeBytes:Number(disk.bavail) * Number(disk.bsize), diskSampledAt:Date.now() };
       sample.nextDisk = Date.now() + 30_000;
