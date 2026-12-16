@@ -774,9 +774,12 @@ async function checkCloudObjects(body, res, publish, verifyStorage) {
   // Never publish using stale suppression or presence decisions. The library
   // owns the sole catalog writer; if it wrote while the reader was working,
   // recheck on that connection immediately before the existing transaction.
+  let warmMs = 0;
   if (publish && sources.length >= 32 && process.env.MOCHIMONO_LIBRARY_ID) {
     const keys = sources.map(s => [s.hash, s.size, s.filename, s.path]);
+    const warming = Date.now();
     await catalogRows(warmPublication, [JSON.stringify(keys), importId, importId]);
+    warmMs = Date.now() - warming;
     if (res.destroyed) return;
     if (!db.prepare('SELECT 1 FROM imports WHERE id=?').get(importId)) return bad('Valid importId is required');
   }
@@ -827,7 +830,7 @@ async function checkCloudObjects(body, res, publish, verifyStorage) {
     }));
   }
   if (res.destroyed) return;
-  if (Date.now() - started >= (publish ? 1000 : 5000)) console.warn(`Cloud ${publish ? 'publish' : verifyStorage ? 'storage check' : 'presence'} (${rows.length} hashes): ${Date.now() - started} ms${publish ? ` (writer ${commitMs} ms, checkpoint ${checkpointMs} ms)` : ''}`);
+  if (Date.now() - started >= (publish ? 1000 : 5000)) console.warn(`Cloud ${publish ? 'publish' : verifyStorage ? 'storage check' : 'presence'} (${rows.length} hashes): ${Date.now() - started} ms${publish ? ` (writer ${commitMs} ms, checkpoint ${checkpointMs} ms, prewarm ${warmMs} ms)` : ''}`);
   json(res, 200, { known:checked.filter(row => row.available).map(row => row.hash),
     missing:checked.filter(row => !row.available).map(row => row.hash), ignored:[...ignored],
     unpublished:checked.filter(row => !row.published && !records?.has(row.hash)).map(row => row.hash),

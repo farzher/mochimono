@@ -7,7 +7,7 @@ import { mkdtemp, rm, mkdir, writeFile, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { DatabaseSync } from 'node:sqlite';
-import { installFile } from '../lib/durable-file.js';
+import { installSyncedFile, syncTempFile } from '../lib/durable-file.js';
 
 const child = process.argv[2] === 'interrupt' && process.send;
 const root = child ? (await once(process, 'message'))[0] : await mkdtemp(join(tmpdir(), 'mochi-crash-'));
@@ -22,12 +22,12 @@ async function put(i) {
     reservation.add(data.length);
     await writeFile(tmp, data);
     await reservation.install(async () => {
-      if (!child || i % 2 === 0) await installFile(tmp, path(i));
+      if (!child || i % 2 === 0) await installSyncedFile(tmp, path(i));
       if (child) {
         process.send('held');
         await new Promise(() => {});
       }
-    });
+    }, () => syncTempFile(tmp));
   } finally { reservation.release(); }
 }
 const batch = () => Promise.all(Array.from({ length:8 }, (_, i) => put(i)));
@@ -55,6 +55,16 @@ if (child) {
     assert.equal(quotaStats().storedMediaBytes, 64);
     assert.equal(pending(), 0);
     await mkdir(join(root, 'tmp'));
+    // A failed temp barrier must not replace an existing copy or strand
+    // its parallel intent. A subsequent install of the same key must work.
+    const retry = await reserveMedia(Buffer.alloc(16), path(0));
+    try {
+      retry.add(16);
+      await assert.rejects(retry.install(() => assert.fail('unexpected rename'),
+        () => syncTempFile(join(root, 'tmp', 'missing'))), { code:'ENOENT' });
+      assert.equal(pending(), 0);
+      assert.equal(quotaStats().storedMediaBytes, 64);
+    } finally { retry.release(); }
     await batch();
     assert.equal(quotaStats().storedMediaBytes, 128);
     assert.equal(pending(), 0);
