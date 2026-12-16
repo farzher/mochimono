@@ -2,6 +2,29 @@
 
 The local-only Windows Agent was responsive. Hosted browsing and Cloud backups on a one-vCPU VPS behind Caddy were not. The library had about 93,600 file intents and 23.6 GB of data. Mochimono, Nextcloud, and swap shared the same virtual disk (`/dev/sda`); the Mochimono data directory was on the ext4 root partition (`/dev/sda4`).
 
+## Dec 16 UTC — isolated packed ingestion, NOT deployed (dcc93bd)
+
+No live backup appeared in the initial five-minute journal sample. Git was current at 8043e54. No production writes, migration, restart or change to rollback releases. **Do not rebuild Windows for packs yet.** See [PACK-INGEST.md](PACK-INGEST.md) for the tested boundary, format, unresolved integration work and exact next gates. The live worker and Agent still use v1. No production throughput claim.
+
+Use `export TMPDIR=/root; N=/opt/mochimono/runtime/node`. Benchmarks create and remove private disposable subdirectories, not production libraries. No cache flush. Short raw baseline (`$N scripts/benchmark-sequential.js`): 256 MiB each with 256 KiB writes including final datasync: 115.91 MiB/s (one sync), 112.53 MiB/s (4 MiB intervals), 79.33 MiB/s (4 MiB intervals + SHA-256). With SHA, median/p95/max datasync 9.53/182.54/303.73 ms. Not a guarantee of long-run disk performance.
+
+`$N scripts/benchmark-pack.js` uses one growing disposable library, generated data and synthetic source paths, producer digest preparation plus server digest verification, append, durable receipts, rollover and backpressure from syncs. Starts empty; **no preexisting active catalog**. Reopens and samples readback between rounds, then projects everything into `openCatalog` with empty suppression tables. Latest format 5 run:
+
+| KiB | files / groups | durable ms | files/s | MiB/s | append p50/p95/max ms | process writes / payload | max loop lag ms |
+|---|---:|---:|---:|---:|---:|---:|---:|
+|34|18432 / 96|10058|1833|60.85|58/211/365|1.02|221|
+|6|40960 / 80|9455|4332|25.38|101/235/390|1.08|336|
+|64|8192 / 64|7480|1095|68.45|62/261/571|1.01|486|
+|1024|256 / 32|3270|78|78.28|51/148/473|1.00|477|
+
+1,620 MiB / 67,840 originals: 30.263 s summed durable phases, plus 26.398 s projection and final checkpoints (3 windows, 311 MiB process writes). Excludes deliberate reopen/sample gaps and setup. Not time to fully browsable library: no browse, thumbnail or metadata jobs. `/proc/self/io` write_bytes, not device counters. Peak RSS via time 235408 KiB. Close + reopen while pending 498/179/280/196 ms. Projected reopen 90 ms; 32,768 random misses 46 ms, 512 hits 29 ms (warm OS caches). Not a service memory or cold-disk test.
+
+Earlier comparable storage runs: per-object indexing **inside** the receipt made 34 KiB take 51.123 s and 6 KiB write amplification 2.11. Deferring exact locations to a bounded RAM overlay backed by durable extent lists took 10.009 s and 1.08 respectively. Replaying 8 groups/window initially cost **151.581 s / 1080 MiB** writes. Coalescing by metadata bytes with a bounded idle writer cache reduced that to 22.252 s / 279 MiB before adding the maintenance index and cold filter. Disk contention varies; these are single observations.
+
+Build with `$N scripts/build-release.js server` and `$N scripts/build-release.js agent`, then `$N scripts/benchmark-pack-http.js`. Built Agent transport helper and server handler in one process over authenticated Unix HTTP using the real bearer check, synthetic admission and generated buffers. Latest: 6,144 × 34 KiB in **6.534 s** durable (940/s, 31.22 logical MiB/s, 31.40 request-body MiB/s excluding headers), commit p50/p95/max 142/708/1036 ms. Projection + checkpoint another 1.739 s, excluding intervening duplicate/readback/failure probes. Other runs 23.77–48.40 MiB/s. Not the actual scanner, production router, WAN, Caddy or fully indexed library. No direct comparison to v1 production rates.
+
+Passed using production Node: `scripts/test-pack-{store,errors,catalog,filter,maintenance}.js` individually, both release builds, built HTTP harness and `scripts/test-{hosted-mirror,hosted-io,ledger-crash,agent-backup}.js`. Existing suites cover unchanged production paths. SIGKILL is not a physical power-cut test. Still needed: combined quota/ACL and mutation ordering, real immediate restore and all consumers, safe activation/rollback gate, live scheduling, large and mixed workloads, sustained multi-device proxy/Agent measurements including full indexing. No live deployment until proven.
+
 ## Dec 16 UTC — negotiated original ingestion v1 (cfcc1a3)
 
 **Rebuild the Windows Agent with `npm run release:agent` from cfcc1a3 or later.** The hosted server advertises `originalBatch:1` on authenticated publication/presence checks. Legacy clients and servers retain individual PUTs. Deployed ~03:02:45 UTC; server rollback `/opt/mochimono.rollback-49655df`. No database migration, pack reader, unpack queue or changes to existing file paths.
