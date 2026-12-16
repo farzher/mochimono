@@ -30,7 +30,7 @@ const body = req => readJson(req, 8192);
 const hopHeaders = ['connection','keep-alive','proxy-connection','proxy-authenticate','proxy-authorization','upgrade','trailer','transfer-encoding','te'];
 const watchLatency = new Set(['/api/health', '/api/objects/check', '/api/objects/presence', '/api/sources', '/api/sources/publish', '/api/imports',
   '/api/browse', '/api/browse/folders', '/api/browse/sources', '/api/browse/file/:hash', '/api/browse/mirror',
-  '/api/objects/batch-v1', '/api/catalog', '/api/catalog/version', '/api/catalog/export', '/api/thumbs/check', '/api/thumbs/:hash', '/api/objects/:hash',
+  '/api/ingest/probe', '/api/ingest/commit', '/api/catalog', '/api/catalog/version', '/api/catalog/export', '/api/thumbs/check', '/api/thumbs/:hash', '/api/objects/:hash',
   '/api/media-metadata/missing', '/api/thumbs/missing', '/api/import-roots', '/api/folder-tree',
   '/api/protection/summary', '/api/protection/storage-map', '/api/protection/plan']);
 function endToEnd(headers) {

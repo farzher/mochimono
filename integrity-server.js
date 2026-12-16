@@ -1,9 +1,7 @@
 import { createHash } from 'node:crypto';
-import { createReadStream } from 'node:fs';
-import { stat } from 'node:fs/promises';
 import { DATA_DIR, db, json, now, thumbnailReadsBusy, yieldToBrowse } from './lib/server-context.js';
 import { setImmediate as yieldToRequests } from 'node:timers/promises';
-import { objectPath, validHash, writeVerifiedObject } from './lib/store.js';
+import { originalInfo, originalStream, validHash, writeVerifiedObject } from './lib/store.js';
 import { handleCompressionServer } from './compression-server.js';
 import { handleRemoteRenditionServer } from './rendition-remote-server.js';
 import { handleSourceScopeServer } from './source-scope-server.js';
@@ -25,9 +23,9 @@ function setMeta(key, value) {
   `).run(key, String(value ?? ''));
 }
 
-async function hashFile(path, automatic) {
+async function hashFile(hash, automatic) {
   const digest = createHash('sha256');
-  for await (const chunk of createReadStream(path)) {
+  for await (const chunk of await originalStream(hash)) {
     while (automatic && thumbnailReadsBusy()) await yieldToBrowse();
     digest.update(chunk);
   }
@@ -54,13 +52,15 @@ function recordResult(hash, status, error = '') {
 }
 
 async function checkObject(row, automatic) {
-  const path = objectPath(DATA_DIR, row.hash);
   let info;
-  try { info = await stat(path); }
-  catch { return { status: 'missing', error: 'Object file is missing' }; }
+  try { info = await originalInfo(row.hash); }
+  catch (error) {
+    if (error.code !== 'ENOENT') throw error;
+    return { status: 'missing', error: 'Object file is missing' };
+  }
   if (!info.isFile()) return { status: 'missing', error: 'Object path is not a file' };
   if (Number(info.size) !== Number(row.size)) return { status: 'corrupt', error: `Size mismatch: expected ${row.size}, got ${info.size}` };
-  const actual = await hashFile(path, automatic);
+  const actual = await hashFile(row.hash, automatic);
   if (actual !== row.hash) return { status: 'corrupt', error: `SHA-256 mismatch: got ${actual}` };
   return { status: 'healthy', error: '' };
 }

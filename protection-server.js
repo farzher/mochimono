@@ -1,7 +1,6 @@
 import { db, json, now, readJson, DATA_DIR, catalogVersion, thumbnailReadsBusy, yieldToBrowse as yieldToRequests } from './lib/server-context.js';
-import { objectPath, removeObject } from './lib/store.js';
-import { stat } from 'node:fs/promises';
-import { catalogRows, deferIngestFlush, duringPublication, publishCatalog } from './lib/server-io.js';
+import { originalInfo, removeObject } from './lib/store.js';
+import { catalogRows, duringPublication, publishCatalog } from './lib/server-io.js';
 import { cleanupThumbnail, THUMB_VERSION } from './thumbnail-server.js';
 import { hasBackup, isBackup } from './lib/backup-health.js';
 import { catalogVisible, originalStored, sourceUpsert } from './lib/db.js';
@@ -809,8 +808,7 @@ async function checkCloudObjects(body, res, publish, verifyStorage) {
       }
     });
     commitMs = Date.now() - writing;
-    if (body.originalBatch === 1 && process.env.MOCHIMONO_LIBRARY_ID) deferIngestFlush(checkpoint);
-    else await checkpoint;
+    await checkpoint;
     checkpointMs = Date.now() - writing - commitMs;
   }
   const checked = rows.filter(row => hashes.has(row.hash) && !row.suppressed);
@@ -821,7 +819,7 @@ async function checkCloudObjects(body, res, publish, verifyStorage) {
       while (!res.destroyed && at < candidates.length) {
         const row = candidates[at++];
         try {
-          const file = await stat(objectPath(DATA_DIR, row.hash));
+          const file = await originalInfo(row.hash);
           row.available = file.isFile() && file.size === row.size;
         } catch (error) {
           if (error.code !== 'ENOENT') throw Object.assign(new Error('Could not check server storage'), { status:503, cause:error });
@@ -832,7 +830,7 @@ async function checkCloudObjects(body, res, publish, verifyStorage) {
   }
   if (res.destroyed) return;
   if (Date.now() - started >= (publish ? 1000 : 5000)) console.warn(`Cloud ${publish ? 'publish' : verifyStorage ? 'storage check' : 'presence'} (${rows.length} hashes): ${Date.now() - started} ms${publish ? ` (writer ${commitMs} ms, checkpoint ${checkpointMs} ms, prewarm ${warmMs} ms)` : ''}`);
-  json(res, 200, { ...(process.env.MOCHIMONO_LIBRARY_ID ? { originalBatch:1 } : {}),
+  json(res, 200, {
     known:checked.filter(row => row.available).map(row => row.hash),
     missing:checked.filter(row => !row.available).map(row => row.hash), ignored:[...ignored],
     unpublished:checked.filter(row => !row.published && !records?.has(row.hash)).map(row => row.hash),

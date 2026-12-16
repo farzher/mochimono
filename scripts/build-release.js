@@ -64,7 +64,7 @@ const serverFiles = new Set([
   'production-entry.js', 'production-accounts.js', 'production-libraries.js',
   'lib/account-password.js', 'lib/backup-health.js', 'lib/db.js', 'lib/durable-file.js', 'lib/hosted-changes.js', 'lib/hosted-timeline.js', 'lib/server-context.js',
   'lib/server-http.js', 'lib/server-quota.js', 'lib/server-stats.js', 'lib/server-thumbnail-worker.js', 'lib/server-web.js',
-  'lib/hosted-cache.js', 'lib/original-batch.js', 'lib/server-io.js', 'lib/server-io-worker.js', 'lib/server-ledger.js',
+  'lib/hosted-cache.js', 'lib/pack-library.js', 'lib/server-io.js', 'lib/server-io-worker.js', 'lib/server-ledger.js',
   'lib/storage-identity.js', 'lib/store.js',
   'lib/pack-store.js', 'lib/pack-overlay.js', 'lib/pack-catalog.js', 'lib/pack-http.js', 'lib/pack-wire.js',
   'lib/pack-maintenance.js', 'lib/pack-filter.js',

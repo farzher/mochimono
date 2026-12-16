@@ -10,7 +10,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { gunzipSync } from 'node:zlib';
-import { batchRoute, encodeOriginals } from '../lib/original-batch.js';
+import { commitRoute, frameHeader, probeBody, probeRoute } from '../lib/pack-wire.js';
 
 const root = mkdtempSync(join(tmpdir(), 'mochimono-io-'));
 const socketPath = join(root, 's');
@@ -166,41 +166,54 @@ try {
   const tiny = Array.from({ length:16 }, (_, i) => Buffer.alloc(3, i));
   const group = tiny.map((data, i) => ({ data, hash:digest(data), size:data.length,
     filename:`tiny-${i}`, path:`tiny-${i}`, mime:'application/octet-stream' }));
-  const packet = encodeOriginals(group);
-  const put = body => send(batchRoute, 'PUT', body);
-  assert.equal((await send(batchRoute, 'PUT', packet, { authorization:'Bearer invalid' })).status, 401);
-  assert.equal((await put(packet)).status, 409);
+  const frame = files=>Buffer.concat([frameHeader(importId,files.map(({data,...source})=>source)),
+    ...files.flatMap(({data},i)=>[Buffer.from([0,i]),data])]);
+  const packet = frame(group);
+  const put = body => send(commitRoute, 'PUT', body);
+  assert.equal((await send(commitRoute, 'PUT', packet, { authorization:'Bearer invalid' })).status, 401);
+  assert.equal((await put(frameHeader(importId,group))).status, 409);
   const hashes = group.map(file => file.hash);
-  assert.equal((await post('/api/sources/publish', { importId, sources:group, hashes })).originalBatch, 1);
-  await interrupt(batchRoute, 'PUT', packet);
+  assert.deepEqual((await send(probeRoute,'POST',probeBody(hashes))).data,Buffer.alloc(group.length));
+  await interrupt(commitRoute, 'PUT', packet);
   assert.equal((await put(packet.subarray(0, -1))).status, 400);
   assert.equal((await put(Buffer.concat([packet, packet]))).status, 400);
   const corrupt = Buffer.from(packet);
   corrupt[corrupt.length - 1] ^= 1;
   assert.equal((await put(corrupt)).status, 422);
   assert.equal((await stats()).storedMediaBytes, 976);
-  assert.equal((await put(encodeOriginals([...group, { hash:sources[1].hash, data:Buffer.from('pending') }]))).status, 413);
+  assert.equal((await put(frame([...group, { ...sources[1], data:Buffer.from('pending') }]))).status, 413);
   assert.equal((await stats()).storedMediaBytes, 976);
   for (let round = 0; round < 2; round++) {
     const receipt = await put(packet);
-    assert.equal(receipt.status, 201);
-    assert.deepEqual(JSON.parse(receipt.data), { stored:hashes, removed:[] });
+    assert.equal(receipt.status, 200);
+    assert.ok(receipt.data.readBigUInt64BE() > 0n);
+    assert.deepEqual((await send(probeRoute,'POST',probeBody(hashes))).data,Buffer.alloc(group.length,1));
     assert.equal((await stats()).storedMediaBytes, 1024);
     if (round === 0) {
-      await stop();
+      const exit = once(child,'exit');
+      child.kill('SIGKILL'); await exit;
+      rmSync(socketPath,{force:true});
       await start();
       assert.deepEqual((await post('/api/objects/check', { hashes })).known, hashes);
+      const range = await send(`/api/objects/${hashes[1]}`,'GET',null,{range:'bytes=1-2'});
+      assert.equal(range.status,206);
+      assert.deepEqual(range.data,tiny[1].subarray(1));
       for (const { hash, data } of group) assert.deepEqual((await send(`/api/objects/${hash}`)).data, data);
     }
     const results = await Promise.all([put(packet), ...tiny.map(upload)]);
-    assert.ok(results.every(r => r.status === 201));
+    assert.equal(results[0].status,200);
+    assert.ok(results.slice(1).every(r => r.status === 201));
     assert.equal((await stats()).storedMediaBytes, 1024);
     assert.equal((await upload(Buffer.from('x'))).status, 413);
   }
   await stop();
   const finalLedger = new DatabaseSync(join(root, 'media-usage.sqlite'), { readOnly:true });
   assert.equal(finalLedger.prepare('SELECT count(*) n FROM interrupted').get().n, 0);
-  assert.equal(finalLedger.prepare('SELECT sum(size) n FROM files').get().n, 1024);
+  const receipts = new DatabaseSync(join(root,'packs','receipts.sqlite'),{readOnly:true});
+  const packed = receipts.prepare('SELECT used FROM state').get().used;
+  receipts.close();
+  assert.equal(packed,960);
+  assert.equal(finalLedger.prepare('SELECT sum(size) n FROM files').get().n+packed, 1024);
   finalLedger.close();
   console.log('Hosted cache, reads, quota, grouped uploads, recovery and publication passed');
 } finally {
