@@ -3,7 +3,7 @@ import { pipeline } from 'node:stream/promises';
 import { constants as zlib, createGzip, gzip } from 'node:zlib';
 import { promisify } from 'node:util';
 import { setImmediate as yieldToRequests } from 'node:timers/promises';
-import { db, json } from './lib/server-context.js';
+import { db, json, yieldToBrowse } from './lib/server-context.js';
 import { catalogVisible, originalStored as stored } from './lib/db.js';
 import { THUMB_VERSION } from './thumbnail-server.js';
 import { backedUp, backupLifecycle } from './protection-server.js';
@@ -17,9 +17,9 @@ import { fileRendition } from './rendition-remote-server.js';
 import { sourceTimeline } from './web/local-date.js';
 import { buildSearchText, fileKind, isVisualMedia, normalizeText, queryTerms } from './web/search-query.js';
 import { compareText, packOutline, sqliteLower } from './web/hosted-outline.js';
+import { catalogRows, io } from './lib/server-io.js';
 
 const OUTLINE_SLICE = 64;
-const INDEX_SLICE = 192;
 const OUTLINE_BATCH = 768;
 const gzipBuffer = promisify(gzip);
 const acceptsGzip = req => /(?:^|,)\s*gzip\s*(?:,|$)/i.test(req.headers['accept-encoding'] || '');
@@ -60,13 +60,13 @@ async function* pathPages(res, source, relative, cursor) {
   const range = relative ? [`${relative}0`] : [];
   const seek = relative ? remainingFolderPaths : remainingSourcePaths;
   const next = relative ? sourcePaths : allSourcePaths;
-  for (const { id } of importsForSource.all(source)) {
+  for (const { id } of await catalogRows(importsForSource, [source], 'grid')) {
     if (id < (cursor?.importId ?? 0)) continue;
     let inclusive = id !== cursor?.importId;
     let after = inclusive ? prefix : cursor.path;
     while (!res.destroyed) {
-      const keys = (inclusive ? seek : next).all(id, after, ...range, OUTLINE_SLICE);
-      if (!keys.length) break;
+      const keys = await catalogRows(inclusive ? seek : next, [id, after, ...range, OUTLINE_SLICE], 'grid');
+      if (!keys.length || res.destroyed) break;
       yield { keys, cursor:{ ...keys.at(-1), importId:id } };
       if (keys.length < OUTLINE_SLICE) break;
       after = keys.at(-1).path;
@@ -87,17 +87,18 @@ async function browseFolders(res, source, path) {
     const end = relative.indexOf('/', prefix.length);
     return end > prefix.length ? relative.slice(prefix.length, end) : '';
   };
-  for (const { id } of importsForSource.all(source)) {
+  for (const { id } of await catalogRows(importsForSource, [source], 'grid')) {
     let after = prefix, inclusive = true;
     while (!res.destroyed) {
-      const keys = (inclusive ? seek : next).all(id, after, ...range, OUTLINE_SLICE);
-      if (!keys.length) break;
+      const keys = await catalogRows(inclusive ? seek : next, [id, after, ...range, OUTLINE_SLICE], 'grid');
+      if (!keys.length || res.destroyed) break;
       const candidates = keys.flatMap(({ hash, path }) => {
         const name = child(path);
         return name && !names.has(name) ? [{ hash, name }] : [];
       });
       if (candidates.length) {
-        const visible = new Set(visiblePaths.all(JSON.stringify(candidates.map(row => row.hash))).map(row => row.hash));
+        const rows = await catalogRows(visiblePaths, [JSON.stringify(candidates.map(row => row.hash))], 'grid');
+        const visible = new Set(rows.map(row => row.hash));
         for (const { hash, name } of candidates) if (visible.has(hash)) names.add(name);
       }
       if (keys.length < OUTLINE_SLICE) break;
@@ -131,7 +132,11 @@ const cards = db.prepare(`SELECT o.hash, o.size, o.mime, o.created_at AS created
   WHERE ${catalogVisible('o')} AND (o.state='active' OR EXISTS(SELECT 1 FROM sources WHERE object_hash=o.hash))`);
 
 function cardRows(hashes, includeRoot = false) {
-  const rows = new Map(cards.all(JSON.stringify(hashes)).map(({ source, embeddedSource, ...file }) => {
+  return formatCards(hashes, includeRoot, cards.all(JSON.stringify(hashes)));
+}
+
+function formatCards(hashes, includeRoot, records) {
+  const rows = new Map(records.map(({ source, embeddedSource, ...file }) => {
     const [filename, originalPath, rootPath, mtime] = JSON.parse(source);
     file.filename = filename ?? file.hash;
     file.originalPath = originalPath ?? '';
@@ -154,8 +159,12 @@ function invalid(message) { return Object.assign(new Error(message), { status:40
 
 const hostedEnabled = Boolean(process.env.MOCHIMONO_LIBRARY_ID);
 const mirrorPage = 320;
+// A cold random lookup can take hundreds of ms. Bound the synchronous
+// work (including visibility checks), not just the response size.
+const mirrorSlice = 4;
+const mirrorBudgetMs = 750;
 let journal;
-const snapshot = db.prepare(`SELECT hash FROM objects WHERE ${visible} AND hash>? ORDER BY hash LIMIT ${mirrorPage + 1}`);
+const snapshot = db.prepare(`SELECT hash FROM objects WHERE ${visible} AND hash>? ORDER BY hash LIMIT ${mirrorSlice + 1}`);
 const mirrorSources = db.prepare(`SELECT MIN(id) AS id, source_name AS sourceName, group_concat(id) AS ids
   FROM imports GROUP BY source_name ORDER BY source_name COLLATE NOCASE, source_name`);
 const mirrorFields = db.prepare(`SELECT j.value AS hash,
@@ -193,9 +202,10 @@ const searchFields = db.prepare(`SELECT j.value AS hash,
   FROM json_each(?) j`);
 const sourceKey = name => `n:${encodeURIComponent(name)}`;
 
-function addSearchText(files) {
+async function addSearchText(files, lane = 'grid') {
   if (!files.length) return files;
-  const fields = new Map(searchFields.all(JSON.stringify(files.map(file => file.hash))).map(row => [row.hash, JSON.parse(row.source)]));
+  const rows = await catalogRows(searchFields, [JSON.stringify(files.map(file => file.hash))], lane);
+  const fields = new Map(rows.map(row => [row.hash, JSON.parse(row.source)]));
   return files.map(file => {
     const [searchText, names] = fields.get(file.hash);
     return { ...file, searchText:` ${buildSearchText({ ...file, searchText })} ${names.map(name =>
@@ -203,10 +213,16 @@ function addSearchText(files) {
   });
 }
 
+async function hostedCards(hashes, lane) {
+  if (!hashes.length) return [];
+  const rows = await catalogRows(cards, [JSON.stringify(hashes)], lane);
+  return formatCards(hashes, true, rows).filter(file => !recycleBin.test(`${file.rootPath || ''}/${file.originalPath}`));
+}
+
 let timeline;
 function hostedTimeline() {
-  return timeline ||= openHostedTimeline(hostedJournal(), hashes => hashes.length ?
-    addSearchText(cardRows(hashes, true).filter(file => !recycleBin.test(`${file.rootPath || ''}/${file.originalPath}`))) : []);
+  return timeline ||= openHostedTimeline(hostedJournal(), async hashes =>
+    addSearchText(await hostedCards(hashes, 'index'), 'index'), scheduleGridCache);
 }
 
 export function warmHostedTimeline() {
@@ -215,11 +231,12 @@ export function warmHostedTimeline() {
   catch (error) { console.warn('Hosted timeline unavailable:', error); }
 }
 
-function mirrorCards(hashes) {
+async function mirrorCards(hashes) {
   if (!hashes.length) return [];
-  const files = hostedTimeline().cards(hashes) ?? cardRows(hashes, true).filter(file => !recycleBin.test(`${file.rootPath || ''}/${file.originalPath}`));
+  const files = await hostedTimeline().cards(hashes) ?? await hostedCards(hashes, 'mirror');
   if (!files.length) return [];
-  const fields = new Map(mirrorFields.all(JSON.stringify(files.map(file => file.hash))).map(row => [row.hash, row]));
+  const rows = await catalogRows(mirrorFields, [JSON.stringify(files.map(file => file.hash))], 'mirror');
+  const fields = new Map(rows.map(row => [row.hash, row]));
   return files.map(file => {
     const { source, tags, groups } = fields.get(file.hash);
     const [searchText, paths] = JSON.parse(source);
@@ -227,7 +244,7 @@ function mirrorCards(hashes) {
   });
 }
 
-function mirror(req, res, params) {
+async function mirror(req, res, params) {
   const { epoch:mirrorEpoch, head:changeHead, floor:changeFloor, changes } = hostedJournal();
   const epoch = params.get('epoch');
   const head = changeHead.get()?.seq || 0;
@@ -236,26 +253,49 @@ function mirror(req, res, params) {
   if (epoch && (epoch !== mirrorEpoch || !Number.isSafeInteger(since) || since > head || since < (changeFloor.get()?.seq || 1) - 1)) {
     return json(res, 200, { reset:true });
   }
+  const deadline = performance.now() + mirrorBudgetMs;
+  const files = [];
   if (!epoch || after) {
     if (after && !validHash(after)) throw invalid('Invalid snapshot cursor');
-    const rows = snapshot.all(after || '');
-    const more = rows.length > mirrorPage;
-    if (more) rows.pop();
-    return mirrorJson(req, res, { epoch:mirrorEpoch, seq:epoch ? since : head, after:more ? rows.at(-1).hash : null,
-      files:mirrorCards(rows.map(row => row.hash)) });
+    // Keep the initial journal watermark across yields. Concurrent changes
+    // (including inserts behind the cursor) are replayed after the snapshot.
+    let cursor = after || '';
+    for (let scanned = 0; scanned < mirrorPage; scanned += mirrorSlice) {
+      await yieldToBrowse(res);
+      if (res.destroyed) return;
+      const rows = await catalogRows(snapshot, [cursor], 'mirror');
+      if (res.destroyed) return;
+      const more = rows.length > mirrorSlice;
+      if (more) rows.pop();
+      files.push(...await mirrorCards(rows.map(row => row.hash)));
+      cursor = more ? rows.at(-1).hash : null;
+      if (!more || performance.now() >= deadline) break;
+    }
+    return mirrorJson(req, res, { epoch:mirrorEpoch, seq:epoch ? since : head, after:cursor, files });
   }
   const rows = changes.all(since);
-  const more = rows.length > mirrorPage;
-  if (more) rows.pop();
-  const hashes = new Set(rows.map(row => row.hash));
-  const sourcesChanged = hashes.delete('');
-  const files = mirrorCards([...hashes]);
-  for (const file of files) hashes.delete(file.hash);
-  return mirrorJson(req, res, { epoch:mirrorEpoch, seq:rows.at(-1)?.seq ?? since, after:null, ready:!more, files, deleted:[...hashes],
+  const seen = new Set(), deleted = new Set();
+  let consumed = 0;
+  while (consumed < Math.min(rows.length, mirrorPage)) {
+    await yieldToBrowse(res);
+    if (res.destroyed) return;
+    const hashes = [];
+    for (const { hash } of rows.slice(consumed, consumed + mirrorSlice)) {
+      consumed++;
+      if (hash && !seen.has(hash)) { hashes.push(hash); deleted.add(hash); }
+      seen.add(hash);
+    }
+    for (const file of await mirrorCards(hashes)) { files.push(file); deleted.delete(file.hash); }
+    if (performance.now() >= deadline) break;
+  }
+  const more = consumed < rows.length;
+  const sourcesChanged = seen.has('');
+  return mirrorJson(req, res, { epoch:mirrorEpoch, seq:rows[consumed - 1]?.seq ?? since, after:null, ready:!more, files, deleted:[...deleted],
     ...(sourcesChanged || (!more && params.has('sources')) ? { imports:mirrorSources.all() } : {}) });
 }
 
-async function streamOutline(req, res, batches, started, ordered = false) {
+const fastGzip = () => createGzip({ level:1, flush:zlib.Z_SYNC_FLUSH });
+async function streamOutline(req, res, batches, started, ordered = false, cache = null) {
   const compressed = acceptsGzip(req);
   res.writeHead(200, {
     'content-type':'application/x-ndjson', 'cache-control':'no-store', 'x-accel-buffering':'no',
@@ -267,30 +307,68 @@ async function streamOutline(req, res, batches, started, ordered = false) {
   await yieldToRequests();
   if (res.destroyed) return;
   const stream = Readable.from(batches());
-  if (compressed) await pipeline(stream, createGzip({ level:1, flush:zlib.Z_SYNC_FLUSH }), res);
+  if (compressed && cache) await pipeline(stream, fastGzip(), cache.capture, res);
+  else if (compressed) await pipeline(stream, fastGzip(), res);
   else await pipeline(stream, res);
 }
 
-async function browseIndexed(req, res, params, terms, started) {
-  const indexed = hostedTimeline().read(params, terms);
-  if (!indexed) return false;
+async function* indexedBatches(id, background) {
+  for (;;) {
+    if (background) {
+      await yieldToBrowse();
+      if (!background.current()) throw Object.assign(new Error('Grid changed'), { code:'GRID_CHANGED' });
+    }
+    const { batch, done } = await io('grid', 'next', id);
+    yield `{"rows":[${batch.join(',')}]${done ? ',"done":true' : ''}}\n`;
+    if (done) return;
+  }
+}
+
+let gridTimer;
+function scheduleGridCache() {
+  clearTimeout(gridTimer);
+  gridTimer = setTimeout(() => precomputeGrid().catch(error => {
+    if (error.code !== 'GRID_CHANGED') console.warn('Grid warmup:', error.message);
+  }), 15_000);
+  gridTimer.unref();
+}
+
+export async function precomputeGrid() {
+  const params = new URLSearchParams({ sort:'date-desc', type:'media', sensitive:'hide' });
+  const indexed = await hostedTimeline().read(params, []);
+  if (!indexed || indexed.cache.busy()) return;
+  const hit = await indexed.cache.lookup();
+  if (hit) return hit.file.close();
+  const id = await indexed.open();
+  if (!id) return;
   try {
-    await streamOutline(req, res, async function* () {
-      let batch = [], scanned = 0, sentAt = Date.now();
-      for (const { row } of indexed.rows()) {
-        if (res.destroyed) return;
-        if (row !== null) batch.push(row);
-        if (batch.length >= OUTLINE_BATCH || (scanned % INDEX_SLICE === 0 && Date.now() - sentAt >= 1000)) {
-          yield `{"rows":[${batch.join(',')}]}\n`;
-          batch = [];
-          sentAt = Date.now();
-        }
-        if (++scanned % INDEX_SLICE === 0) await yieldToRequests();
-      }
-      if (!res.destroyed) yield `{"rows":[${batch.join(',')}],"done":true}\n`;
-    }, started, params.get('sort') === 'date-desc');
+    await pipeline(Readable.from(indexedBatches(id, indexed)), fastGzip(), indexed.cache.capture,
+      async chunks => { for await (const _ of chunks) { /* cache only */ } });
+  } finally { await io('grid', 'close', id); }
+}
+
+async function browseIndexed(req, res, params, terms, started) {
+  const indexed = await hostedTimeline().read(params, terms);
+  if (!indexed) return false;
+  const ordered = params.get('sort') === 'date-desc';
+  const hit = indexed.cache && acceptsGzip(req) && await indexed.cache.lookup();
+  if (hit) {
+    try {
+      if (res.destroyed) return true;
+      res.writeHead(200, { 'content-type':'application/x-ndjson', 'cache-control':'no-store',
+        'content-length':hit.size, 'content-encoding':'gzip', vary:'Accept-Encoding',
+        'server-timing':`grid_cache;dur=${Date.now() - started}`,
+        ...(ordered ? { 'x-mochimono-outline-ordered':'1' } : {}) });
+      await pipeline(hit.file.createReadStream({ start:hit.start }), res);
+      return true;
+    } finally { await hit.file.close(); }
+  }
+  const id = await indexed.open();
+  if (!id) return false;
+  try {
+    await streamOutline(req, res, () => indexedBatches(id), started, ordered, indexed.cache);
     return true;
-  } finally { indexed.close(); }
+  } finally { await io('grid', 'close', id); }
 }
 
 async function browse(req, res, params) {
@@ -376,7 +454,7 @@ async function browse(req, res, params) {
     FROM json_each(?) j CROSS JOIN objects o ON o.hash=j.value ${outlineJoins} WHERE ${outlineScope}`) : null;
   const hashOutline = !orderKey && !seed && db.prepare(`SELECT ${outlineFields} FROM objects o ${outlineJoins}
     WHERE o.hash>? AND o.hash<=? AND ${outlineScope} ORDER BY o.hash`);
-  function outlineRows(rows) {
+  async function outlineRows(rows) {
     const matches = [];
     for (const { source, ...row } of rows) {
       const [name, originalPath, rootPath, mtime] = JSON.parse(source);
@@ -385,11 +463,12 @@ async function browse(req, res, params) {
       file.fileDate = date({ ...file, rootPath, mtime }).fileDate;
       matches.push(file);
     }
-    const filtered = terms.length ? addSearchText(matches).filter(file => terms.every(term => file.searchText.includes(term))) : matches;
+    const filtered = terms.length ? (await addSearchText(matches)).filter(file => terms.every(term => file.searchText.includes(term))) : matches;
     return filtered.map(packOutline);
   }
 
   async function* batches() {
+    const query = (statement, ...params) => catalogRows(statement, params, 'grid');
     let cursor = startCursor, batch = [], sentAt = Date.now();
     const paths = seed?.source && pathPages(res, seed.source, seed.relative, cursor);
     while (!res.destroyed) {
@@ -397,13 +476,13 @@ async function browse(req, res, params) {
       const limit = OUTLINE_SLICE;
       const page = paths && (await paths.next()).value;
       if (paths && !page) break;
-      const keys = page ? page.keys : scoped ? scoped.all(...seed.args, after, limit)
-        : orderKey ? (cursor ? tied.all(cursor.key, after, limit) : first.all(limit)) : candidates.all(after, limit);
-      if (orderKey && cursor && keys.length < limit) keys.push(...older.all(cursor.key, limit - keys.length));
+      const keys = page ? page.keys : scoped ? await query(scoped, ...seed.args, after, limit)
+        : orderKey ? await (cursor ? query(tied, cursor.key, after, limit) : query(first, limit)) : await query(candidates, after, limit);
+      if (orderKey && cursor && keys.length < limit) keys.push(...await query(older, cursor.key, limit - keys.length));
       if (!keys.length) break;
       cursor = page?.cursor ?? keys.at(-1);
-      const rows = outline ? outline.all(JSON.stringify([...new Set(keys.map(row => row.hash))]), ...args) : hashOutline.all(after, cursor.hash, ...args);
-      batch.push(...outlineRows(rows));
+      const rows = outline ? await query(outline, JSON.stringify([...new Set(keys.map(row => row.hash))]), ...args) : await query(hashOutline, after, cursor.hash, ...args);
+      batch.push(...await outlineRows(rows));
       if (!paths && keys.length < limit) break;
       // Report scan progress even when a selective filter matches nothing.
       if (batch.length >= OUTLINE_BATCH || Date.now() - sentAt >= 1000) {

@@ -291,8 +291,8 @@ const excludedLibraryPath = file => /(?:^|[\\/])\$recycle\.bin(?:[\\/]|$)/i.test
 
 function normalizeFile(file) {
   if (file.dateSource === 'filesystem.unknown') file = { ...file, fileDate:null, createdAt:null, addedAt:null };
-  const importIds = Array.isArray(file.importIds) ? file.importIds.map(Number).filter(Boolean) : String(file.importIds || '').split(',').map(Number).filter(Boolean);
-  const exactImportIds = Array.isArray(file.exactImportIds) ? file.exactImportIds.map(Number).filter(Boolean) : String(file.exactImportIds || '').split(',').map(Number).filter(Boolean);
+  const importIds = !file.importIds ? [] : (Array.isArray(file.importIds) ? file.importIds : String(file.importIds).split(',')).map(Number).filter(Boolean);
+  const exactImportIds = !file.exactImportIds ? [] : (Array.isArray(file.exactImportIds) ? file.exactImportIds : String(file.exactImportIds).split(',')).map(Number).filter(Boolean);
   const fileDate = new Date((CLIENT ? file.fileDate || file.createdAt : hostedFileDate(file)) || 0);
   const addedDate = new Date(file.addedAt || file.createdAt || 0);
   return rememberFileMetadata({
@@ -947,6 +947,7 @@ async function fetchHostedOutline(params, signal, stream) {
     ordered = response.headers.has('x-mochimono-outline-ordered');
     if (!stream.cursor) files.clear();
     reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
+    let yieldAt = performance.now() + 12;
     for (;;) {
       waitForBytes(30_000);
       const { value, done } = await reader.read();
@@ -959,6 +960,11 @@ async function fetchHostedOutline(params, signal, stream) {
         for (const row of frame.rows) files.set(row[0], unpackOutline(row));
         if (frame.cursor) stream.cursor = frame.cursor;
         if (frame.done) complete = true;
+        if (performance.now() >= yieldAt) {
+          await new Promise(resolve => setTimeout(resolve, 0));
+          signal.throwIfAborted();
+          yieldAt = performance.now() + 12;
+        }
       }
     }
     if (!complete || pending) throw new Error('Incomplete library outline');

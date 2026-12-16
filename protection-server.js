@@ -1,6 +1,7 @@
 import { db, json, now, readJson, DATA_DIR, catalogVersion, thumbnailReadsBusy, yieldToBrowse as yieldToRequests } from './lib/server-context.js';
 import { objectPath, removeObject } from './lib/store.js';
 import { stat } from 'node:fs/promises';
+import { catalogRows } from './lib/server-io.js';
 import { cleanupThumbnail, THUMB_VERSION } from './thumbnail-server.js';
 import { hasBackup, isBackup } from './lib/backup-health.js';
 import { catalogVisible, originalStored, sourceUpsert } from './lib/db.js';
@@ -729,7 +730,7 @@ async function checkCloudObjects(req, res, publish, verifyStorage) {
     if (new Set([...hashes, ...records.keys()]).size > 1000) return bad('At most 1000 distinct hashes per batch');
   }
   // Routine sync trusts the catalog. Restore and explicit checks still probe disk.
-  const rows = db.prepare(`SELECT h.value AS hash${verifyStorage ? ',o.size' : ''},
+  const query = db.prepare(`SELECT h.value AS hash${verifyStorage ? ',o.size' : ''},
     (EXISTS(SELECT 1 FROM ignored_hashes WHERE hash=h.value) OR
      EXISTS(SELECT 1 FROM protection_trash WHERE object_hash=h.value) OR
      EXISTS(SELECT 1 FROM source_deletions WHERE object_hash=h.value)) AS suppressed,
@@ -737,7 +738,19 @@ async function checkCloudObjects(req, res, publish, verifyStorage) {
     ${publish ? ', t.object_hash IS NOT NULL AS previewReady, (' + originalStored + ') AS cloudStored' : ''}
     FROM json_each(?) h LEFT JOIN objects o ON o.hash=h.value
     ${publish ? `LEFT JOIN thumbnails t ON t.object_hash=o.hash AND t.version=${THUMB_VERSION} AND ${catalogVisible('o')}` : ''}
-  `).all(JSON.stringify([...new Set([...hashes, ...(records?.keys() || [])])]));
+  `);
+  const args = [JSON.stringify([...new Set([...hashes, ...(records?.keys() || [])])])];
+  // Never publish using stale suppression or presence decisions. The library
+  // owns the sole catalog writer; if it wrote while the reader was working,
+  // recheck on that connection immediately before the existing transaction.
+  const changes = publish && db.prepare('SELECT total_changes() AS n');
+  const before = publish && changes.get().n;
+  let rows = await catalogRows(query, args);
+  if (res.destroyed) return;
+  if (publish && changes.get().n !== before) {
+    if (!db.prepare('SELECT 1 FROM imports WHERE id=?').get(importId)) return bad('Valid importId is required');
+    rows = query.all(...args);
+  }
   const ignored = new Set(rows.filter(row => row.suppressed).map(row => row.hash));
   let savedPaths = 0;
   if (publish && sources.some(source => !ignored.has(source.hash))) {
@@ -760,7 +773,7 @@ async function checkCloudObjects(req, res, publish, verifyStorage) {
   if (verifyStorage) {
     let at = 0;
     const candidates = checked.filter(row => row.available);
-    await Promise.all(Array.from({ length:Math.min(4, candidates.length) }, async () => {
+    await Promise.all(Array.from({ length:Math.min(thumbnailReadsBusy() ? 1 : 3, candidates.length) }, async () => {
       while (!res.destroyed && at < candidates.length) {
         const row = candidates[at++];
         try {

@@ -1,0 +1,124 @@
+// Private synthetic library, real HTTP handlers and worker threads, no live data.
+import assert from 'node:assert/strict';
+import { fork } from 'node:child_process';
+import { once } from 'node:events';
+import { createHash, randomUUID } from 'node:crypto';
+import { mkdtempSync, rmSync, readdirSync, writeFileSync } from 'node:fs';
+import { DatabaseSync } from 'node:sqlite';
+import { request } from 'node:http';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
+import { gunzipSync } from 'node:zlib';
+
+const root = mkdtempSync(join(tmpdir(), 'mochimono-io-'));
+const socketPath = join(root, 's');
+const token = randomUUID();
+const digest = body => createHash('sha256').update(body).digest('hex');
+const grid = '/api/browse?sort=date-desc&type=media&sensitive=hide';
+let child;
+async function start() {
+  child = fork(new URL('../server.js', import.meta.url), [], { env:{ ...process.env,
+    MOCHIMONO_DATA:root, MOCHIMONO_LIBRARY_SOCKET:socketPath, MOCHIMONO_TOKEN:token,
+    MOCHIMONO_LIBRARY_ID:'test', MOCHIMONO_LIBRARY_QUOTA:'1024', MOCHIMONO_THUMB_FFMPEG:'', MOCHIMONO_SCRUB_DAYS:'0'
+  }});
+  await once(child, 'message', { signal:AbortSignal.timeout(20000) });
+}
+async function stop() {
+  if (!child?.connected) return;
+  const exit = once(child, 'exit');
+  child.disconnect();
+  await exit;
+}
+async function send(path, method = 'GET', body = null, headers = {}) {
+  const req = request({ socketPath, path, method, agent:false, headers:{ authorization:`Bearer ${token}`,
+    'accept-encoding':'gzip', ...(body ? { 'content-length':body.length } : {}), ...headers } });
+  const response = once(req, 'response');
+  req.end(body);
+  const [res] = await response;
+  const chunks = [];
+  for await (const chunk of res) chunks.push(chunk);
+  const bytes = Buffer.concat(chunks);
+  const data = res.headers['content-encoding'] === 'gzip' ? gunzipSync(bytes) : bytes;
+  return { status:res.statusCode, headers:res.headers, data, timing:res.headers['server-timing'] || '' };
+}
+function rows(result) {
+  assert.equal(result.status, 200);
+  const lines = result.data.toString().trim().split('\n').map(JSON.parse);
+  assert.equal(lines.at(-1).done, true);
+  return lines.flatMap(line => line.rows);
+}
+const upload = body => send(`/api/objects/${digest(body)}`, 'PUT', body, { 'x-mochimono-mime':'image/jpeg' });
+try {
+  await start();
+  const a = Buffer.alloc(256, 1), b = Buffer.alloc(256, 2);
+  const hash = digest(a);
+  assert.equal((await upload(a)).status, 201);
+  assert.equal((await upload(a)).status, 201);
+  assert.equal((await send(`/api/objects/${hash}`, 'PUT', b)).status, 422);
+  const check = Buffer.from(JSON.stringify({ hashes:[hash, digest(b)] }));
+  for (const path of ['presence','check']) {
+    const result = JSON.parse((await send(`/api/objects/${path}`, 'POST', check)).data);
+    assert.deepEqual(result.known, [hash]);
+    assert.deepEqual(result.missing, [digest(b)]);
+  }
+  const preview = Buffer.from('RIFF0000WEBPpreview');
+  const thumb = `/api/thumbs/${hash}`;
+  assert.equal((await send(thumb, 'PUT', preview, { 'content-type':'image/webp', 'x-mochimono-width':1, 'x-mochimono-height':1 })).status, 201);
+  const image = await send(thumb);
+  assert.deepEqual(image.data, preview);
+  assert.equal((await send(thumb, 'GET', null, { 'if-none-match':image.headers.etag })).status, 304);
+  const stats = async () => JSON.parse((await send('/api/stats')).data);
+  assert.equal((await stats()).storedMediaBytes, a.length + preview.length);
+  await delay(2300);
+  const cold = await send(grid);
+  assert.equal(rows(cold).length, 1);
+  assert.equal(rows(cold)[0][0], hash);
+  const hit = await send(grid);
+  assert.match(hit.timing, /grid_cache/);
+  assert.deepEqual(rows(hit), rows(cold));
+  assert.equal(rows(await send(grid.replace('media', 'video'))).length, 0);
+  assert.equal(rows(await send(grid + '&q=not-a-match')).length, 0);
+  assert.equal(rows(await send(grid, 'GET', null, { 'accept-encoding':'identity' })).length, 1);
+  assert.equal((await upload(b)).status, 201);
+  const fresh = await send(grid);
+  assert.match(fresh.timing, /grid_cache/);
+  assert.equal(rows(fresh).length, 2);
+  assert.deepEqual(rows(fresh), rows(await send(grid, 'GET', null, { 'accept-encoding':'identity' })));
+  assert.deepEqual(rows(await send(grid)), rows(fresh));
+  const tags = JSON.parse((await send('/api/tags')).data).tags;
+  const sensitive = tags.find(tag => tag.name.toLowerCase() === 'sensitive');
+  const selection = Buffer.from(JSON.stringify({ hashes:[hash] }));
+  assert.equal((await send(`/api/tags/${sensitive.id}/members`, 'POST', selection)).status, 200);
+  const hidden = await send(grid);
+  assert.match(hidden.timing, /grid_cache/);
+  assert.deepEqual(rows(hidden).map(row => row[0]), [digest(b)]);
+  assert.equal(rows(await send(grid.replace('hide', 'show'))).length, 2);
+  assert.equal((await send(`/api/tags/${sensitive.id}/remove`, 'POST', selection)).status, 200);
+  assert.deepEqual(rows(await send(grid)), rows(fresh));
+  const concurrent = await Promise.all([3,4].map(i => upload(Buffer.alloc(400,i))));
+  assert.deepEqual(concurrent.map(r => r.status).sort(), [201,413]);
+  assert.equal((await stats()).storedMediaBytes, 912 + preview.length);
+  await stop();
+  await start();
+  await stats();
+  await delay(500);
+  assert.equal((await stats()).storedMediaBytes, 912 + preview.length);
+  assert.equal((await upload(Buffer.alloc(200))).status, 413);
+  assert.equal(rows(await send(grid)).length, 3);
+  assert.ok(!readdirSync(root).some(name => name.endsWith('.part')));
+  // Simulate losing power after an install but before the ledger commit.
+  await stop();
+  const ledger = new DatabaseSync(join(root, 'media-usage.sqlite'));
+  const key = ledger.prepare("SELECT path FROM files WHERE kind='previewBytes'").get().path;
+  ledger.prepare('INSERT INTO interrupted VALUES(?)').run(key);
+  ledger.close();
+  writeFileSync(join(root, key), Buffer.alloc(64));
+  await start();
+  assert.equal((await upload(Buffer.alloc(60))).status, 413);
+  assert.equal((await stats()).storedMediaBytes, 912 + 64);
+  console.log('Hosted cache, invalidation, thumbnails, checks, uploads, concurrent quota and restart passed');
+} finally {
+  await stop();
+  rmSync(root, { recursive:true, force:true });
+}
