@@ -120,7 +120,7 @@ try {
   assert.equal(summary.sources[0].files, 250);
   assert.equal(summary.files, 1);
   assert.equal(summary.protectedFiles, 1);
-  const { catalogFlushBusy, commitUploadCatalog, duringPublication, publishCatalog } = await import('../lib/server-io.js');
+  const { catalogFlushBusy, commitUploadCatalog, deferIngestFlush, pendingIngestFlush, duringPublication, publishCatalog } = await import('../lib/server-io.js');
   const syncMode = () => db.prepare('PRAGMA synchronous').get().synchronous;
   const normal = syncMode();
   assert.throws(() => publishCatalog(() => {
@@ -147,6 +147,14 @@ try {
   await next;
   assert.equal(started, true);
   assert.equal(catalogFlushBusy(), false);
+  const full = publishCatalog(() => { assert.equal(syncMode(), 2); insert.run(hash(1000)); });
+  assert.ok(full instanceof Promise);
+  deferIngestFlush(full);
+  assert.equal(pendingIngestFlush(), full);
+  assert.equal(db.isTransaction, false);
+  assert.equal(syncMode(), normal);
+  await duringPublication(() => {});
+  assert.equal(pendingIngestFlush(), null);
   const wal = db.prepare('PRAGMA wal_checkpoint(NOOP)').get();
   assert.equal(wal.log, wal.checkpointed);
   console.log('Hosted mirror, discovery, Agent catalog, protection reports and WAL checkpoint passed');

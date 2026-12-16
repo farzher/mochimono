@@ -1,7 +1,7 @@
 import { db, json, now, readJson, DATA_DIR, catalogVersion, thumbnailReadsBusy, yieldToBrowse as yieldToRequests } from './lib/server-context.js';
 import { objectPath, removeObject } from './lib/store.js';
 import { stat } from 'node:fs/promises';
-import { catalogRows, duringPublication, publishCatalog } from './lib/server-io.js';
+import { catalogRows, deferIngestFlush, duringPublication, publishCatalog } from './lib/server-io.js';
 import { cleanupThumbnail, THUMB_VERSION } from './thumbnail-server.js';
 import { hasBackup, isBackup } from './lib/backup-health.js';
 import { catalogVisible, originalStored, sourceUpsert } from './lib/db.js';
@@ -809,7 +809,8 @@ async function checkCloudObjects(body, res, publish, verifyStorage) {
       }
     });
     commitMs = Date.now() - writing;
-    await checkpoint;
+    if (body.originalBatch === 1 && process.env.MOCHIMONO_LIBRARY_ID) deferIngestFlush(checkpoint);
+    else await checkpoint;
     checkpointMs = Date.now() - writing - commitMs;
   }
   const checked = rows.filter(row => hashes.has(row.hash) && !row.suppressed);
@@ -831,7 +832,8 @@ async function checkCloudObjects(body, res, publish, verifyStorage) {
   }
   if (res.destroyed) return;
   if (Date.now() - started >= (publish ? 1000 : 5000)) console.warn(`Cloud ${publish ? 'publish' : verifyStorage ? 'storage check' : 'presence'} (${rows.length} hashes): ${Date.now() - started} ms${publish ? ` (writer ${commitMs} ms, checkpoint ${checkpointMs} ms, prewarm ${warmMs} ms)` : ''}`);
-  json(res, 200, { known:checked.filter(row => row.available).map(row => row.hash),
+  json(res, 200, { ...(process.env.MOCHIMONO_LIBRARY_ID ? { originalBatch:1 } : {}),
+    known:checked.filter(row => row.available).map(row => row.hash),
     missing:checked.filter(row => !row.available).map(row => row.hash), ignored:[...ignored],
     unpublished:checked.filter(row => !row.published && !records?.has(row.hash)).map(row => row.hash),
     ...(publish ? { savedPaths, cloudStored:checked.filter(row => row.cloudStored).map(row => row.hash),

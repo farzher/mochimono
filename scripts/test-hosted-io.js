@@ -10,6 +10,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { gunzipSync } from 'node:zlib';
+import { batchRoute, encodeOriginals } from '../lib/original-batch.js';
 
 const root = mkdtempSync(join(tmpdir(), 'mochimono-io-'));
 const socketPath = join(root, 's');
@@ -163,8 +164,35 @@ try {
   // Fill the last 48 bytes concurrently. Replacements and retries after a
   // lost acknowledgement must not double-charge even with grouped commits.
   const tiny = Array.from({ length:16 }, (_, i) => Buffer.alloc(3, i));
+  const group = tiny.map((data, i) => ({ data, hash:digest(data), size:data.length,
+    filename:`tiny-${i}`, path:`tiny-${i}`, mime:'application/octet-stream' }));
+  const packet = encodeOriginals(group);
+  const put = body => send(batchRoute, 'PUT', body);
+  assert.equal((await send(batchRoute, 'PUT', packet, { authorization:'Bearer invalid' })).status, 401);
+  assert.equal((await put(packet)).status, 409);
+  const hashes = group.map(file => file.hash);
+  assert.equal((await post('/api/sources/publish', { importId, sources:group, hashes })).originalBatch, 1);
+  await interrupt(batchRoute, 'PUT', packet);
+  assert.equal((await put(packet.subarray(0, -1))).status, 400);
+  assert.equal((await put(Buffer.concat([packet, packet]))).status, 400);
+  const corrupt = Buffer.from(packet);
+  corrupt[corrupt.length - 1] ^= 1;
+  assert.equal((await put(corrupt)).status, 422);
+  assert.equal((await stats()).storedMediaBytes, 976);
+  assert.equal((await put(encodeOriginals([...group, { hash:sources[1].hash, data:Buffer.from('pending') }]))).status, 413);
+  assert.equal((await stats()).storedMediaBytes, 976);
   for (let round = 0; round < 2; round++) {
-    const results = await Promise.all(tiny.map(upload));
+    const receipt = await put(packet);
+    assert.equal(receipt.status, 201);
+    assert.deepEqual(JSON.parse(receipt.data), { stored:hashes, removed:[] });
+    assert.equal((await stats()).storedMediaBytes, 1024);
+    if (round === 0) {
+      await stop();
+      await start();
+      assert.deepEqual((await post('/api/objects/check', { hashes })).known, hashes);
+      for (const { hash, data } of group) assert.deepEqual((await send(`/api/objects/${hash}`)).data, data);
+    }
+    const results = await Promise.all([put(packet), ...tiny.map(upload)]);
     assert.ok(results.every(r => r.status === 201));
     assert.equal((await stats()).storedMediaBytes, 1024);
     assert.equal((await upload(Buffer.from('x'))).status, 413);

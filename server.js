@@ -5,7 +5,8 @@ import http from 'node:http';
 import { monitorEventLoopDelay } from 'node:perf_hooks';
 import { pipeline } from 'node:stream/promises';
 import { backupCatalog, catalogVisible, originalStored, sourceUpsert } from './lib/db.js';
-import { objectPath, readObject, removeObject, validHash, writeVerifiedObject } from './lib/store.js';
+import { batchBytes, batchRoute, decodeOriginals } from './lib/original-batch.js';
+import { objectPath, readObject, removeObject, validHash, writeOriginalGroup, writeVerifiedObject } from './lib/store.js';
 import { DATA_DIR, TOKEN, db, json, now, readJson, requireAuth, prioritizeBrowseRead } from './lib/server-context.js';
 import { handleServerAuth } from './server-auth.js';
 import { initializeQuota } from './lib/server-quota.js';
@@ -15,7 +16,7 @@ import { handleThumbnails, cleanupThumbnail, THUMB_VERSION } from './thumbnail-s
 import { handleCollections } from './collections-server.js';
 import { handleBackupPolicy, getDrive } from './backup-policy-server.js';
 import { backedUp } from './protection-server.js';
-import { catalogRows, commitUploadCatalog } from './lib/server-io.js';
+import { catalogRows, commitUploadCatalog, deferIngestFlush, pendingIngestFlush, publishCatalog } from './lib/server-io.js';
 import { handleMetadata } from './metadata-server.js';
 import { sourceTimeline } from './web/local-date.js';
 import { handleIntegrity } from './integrity-server.js';
@@ -65,6 +66,73 @@ const markVerified = db.prepare(`
   INSERT INTO object_integrity(hash, status, checked_at, verified_at, error) VALUES(?, 'healthy', ?, ?, NULL)
   ON CONFLICT(hash) DO UPDATE SET status='healthy', checked_at=excluded.checked_at, verified_at=excluded.verified_at, error=NULL
 `);
+
+const batchTarget = db.prepare(`SELECT size FROM objects WHERE hash=? AND ${catalogVisible()}`);
+const activateOriginal = db.prepare("UPDATE objects SET state='active' WHERE hash=?");
+let batchBusy = false;
+async function receiveOriginalGroup(req, res) {
+  const size = Number(req.headers['content-length']);
+  if (batchBusy || !Number.isSafeInteger(size) || size <= 0 || size > batchBytes) {
+    req.resume();
+    return batchBusy ? json(res, 503, { error:'Ingest busy' }, { 'retry-after':'2' }) :
+      json(res, size > batchBytes ? 413 : 400, { error:'Invalid ingest length' });
+  }
+  batchBusy = true;
+  activeUploads++;
+  const started = Date.now();
+  try {
+    const body = Buffer.alloc(size);
+    let at = 0;
+    for await (const chunk of req) at += chunk.copy(body, at);
+    if (!req.complete || at !== size) return json(res, 400, { error:'Incomplete ingest' });
+    const files = decodeOriginals(body);
+    const received = Date.now();
+    await pendingIngestFlush();
+    if (res.destroyed) return;
+    const ready = Date.now();
+    await initializeQuota();
+    const stored = [], removed = [];
+    let installed;
+    await writeOriginalGroup(files, () => {
+      for (const { hash, data } of files) {
+        if (batchTarget.get(hash)?.size !== data.length) {
+          throw Object.assign(new Error('Catalog changed'), { status:409 });
+        }
+      }
+    }, () => {
+      installed = Date.now();
+      const timestamp = now();
+      // Recheck visibility after all filesystem awaits. As on a single PUT,
+      // concurrent trash wins. Only report durable, still-published originals.
+      const checkpoint = publishCatalog(() => {
+        for (const { hash, data } of files) {
+          if (batchTarget.get(hash)?.size === data.length) {
+            activateOriginal.run(hash);
+            stored.push(hash);
+          } else {
+            removed.push(hash);
+            if (!inTrash.get(hash)) continue;
+            db.prepare('UPDATE objects SET size=? WHERE hash=?').run(data.length, hash);
+          }
+          forgetPending.run(hash);
+          markVerified.run(hash, timestamp, timestamp);
+        }
+      });
+      deferIngestFlush(checkpoint);
+    });
+    console.info(`Original batch: ${stored.length}/${files.length} confirmed, ${size} wire bytes; ms receive=${received-started} wait=${ready-received} install=${installed-ready} catalog=${Date.now()-installed}`);
+    return json(res, 201, { stored, removed });
+  } catch (error) {
+    if (res.destroyed) return;
+    if (error.status) return json(res, error.status, { error:error.message, code:error.code });
+    if (['ENOSPC','EDQUOT'].includes(error.code)) return json(res, 507, { error:'Server storage is full' });
+    throw error;
+  } finally {
+    batchBusy = false;
+    activeUploads--;
+    lastUploadAt = Date.now();
+  }
+}
 
 if (!TOKEN) {
   console.error('MOCHIMONO_TOKEN is required.');
@@ -264,6 +332,7 @@ async function handleCoreApi(req, res, url) {
     const trace = /^[a-f0-9-]{36}$/.test(uploadId || '');
     activeUploads++;
     try {
+      if (pendingIngestFlush()) await pendingIngestFlush();
       const stored = await writeVerifiedObject({ root:DATA_DIR, hash, input:req, timing });
       const mime = String(req.headers['x-mochimono-mime'] || 'application/octet-stream').slice(0, 200);
       const timestamp = now();
@@ -503,6 +572,9 @@ const server = http.createServer({ requestTimeout:30 * 60_000 }, async (req, res
       const thumbnail = read && /^\/api\/thumbs\/[a-f0-9]{64}$/.test(url.pathname);
       if (read && (thumbnail || url.pathname === '/api/browse' || /^\/api\/(?:objects|browse\/file|representations)\/[a-f0-9]{64}(?:\/|$)/.test(url.pathname))) {
         prioritizeBrowseRead(res, thumbnail);
+      }
+      if (process.env.MOCHIMONO_LIBRARY_ID && req.method === 'PUT' && url.pathname === batchRoute) {
+        return await receiveOriginalGroup(req, res);
       }
       // Wait before acquiring a media upload lock; existing previews remain readable.
       if (req.method === 'PUT' && /^\/api\/(?:objects|thumbs|integrity\/repair|renditions\/[a-f0-9]{64}\/upload)\/[a-f0-9]{64}$/.test(url.pathname)) await initializeQuota();

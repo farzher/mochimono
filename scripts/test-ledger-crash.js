@@ -12,7 +12,7 @@ import { installSyncedFile, syncTempFile } from '../lib/durable-file.js';
 const child = process.argv[2] === 'interrupt' && process.send;
 const root = child ? (await once(process, 'message'))[0] : await mkdtemp(join(tmpdir(), 'mochi-crash-'));
 Object.assign(process.env, { MOCHIMONO_DATA:root, MOCHIMONO_LIBRARY_ID:'test', MOCHIMONO_LIBRARY_QUOTA:'128' });
-const { initializeQuota, reserveMedia, quotaStats } = await import('../lib/server-quota.js');
+const { initializeQuota, reserveMedia, installMediaGroup, quotaStats } = await import('../lib/server-quota.js');
 const path = i => join(root, 'objects', `test${i}`);
 async function put(i) {
   const data = Buffer.alloc(16, i);
@@ -36,18 +36,30 @@ if (child) {
   await mkdir(join(root, 'objects'));
   await mkdir(join(root, 'tmp'));
   const keepAlive = setInterval(() => {}, 1000);
-  await batch();
+  // Crash four single PUTs and a group of four together, with half of
+  // each installed. All eight durable intents must survive for recovery.
+  const files = Array.from({ length:4 }, (_, i) => ({ path:path(i), data:Buffer.alloc(16, i), temp:join(root, 'tmp', `test${i}`) }));
+  const group = installMediaGroup(files,
+    () => Promise.all(files.map(file => writeFile(file.temp, file.data, { flush:true }))),
+    async () => {
+      for (const [i, file] of files.entries()) {
+        if (i % 2 === 0) await installSyncedFile(file.temp, file.path);
+      }
+      process.send('held');
+      await new Promise(() => {});
+    });
+  await Promise.all([group, ...[4,5,6,7].map(put)]);
   clearInterval(keepAlive);
 } else {
   const writer = fork(new URL(import.meta.url), ['interrupt']);
   let held = 0;
   const timeout = setTimeout(() => writer.kill('SIGKILL'), 20000);
-  writer.on('message', () => { if (++held === 8) writer.kill('SIGKILL'); });
+  writer.on('message', message => { if (message === 'held' && ++held === 5) writer.kill('SIGKILL'); });
   try {
     writer.send(root);
     const [, signal] = await once(writer, 'exit');
     assert.equal(signal, 'SIGKILL');
-    assert.equal(held, 8);
+    assert.equal(held, 5);
     const db = new DatabaseSync(join(root, 'media-usage.sqlite'), { readOnly:true });
     const pending = () => db.prepare('SELECT count(*) n FROM interrupted').get().n;
     assert.equal(pending(), 8);
@@ -65,6 +77,14 @@ if (child) {
       assert.equal(pending(), 0);
       assert.equal(quotaStats().storedMediaBytes, 64);
     } finally { retry.release(); }
+    const pair = [1,3].map(i => ({ path:path(i), data:Buffer.alloc(16, i) }));
+    await assert.rejects(installMediaGroup(pair, async () => {}, async () => {
+      await writeFile(pair[0].path, pair[0].data, { flush:true });
+      throw new Error('simulated second rename failure');
+    }), /second rename/);
+    assert.equal(quotaStats().storedMediaBytes, 80);
+    assert.equal(quotaStats().quotaFreeBytes, 48);
+    assert.equal(pending(), 0);
     await batch();
     assert.equal(quotaStats().storedMediaBytes, 128);
     assert.equal(pending(), 0);
