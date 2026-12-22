@@ -1,4 +1,5 @@
-import { copyAge, copyCard } from './file-info.js';
+import { bytes, copyAge, copyCard } from './file-info.js';
+import { previewUrl } from './preview-url.js';
 
 const viewer = document.querySelector('#viewer');
 const viewerOpen = document.querySelector('#viewer-open');
@@ -168,6 +169,131 @@ async function trash(hashes, ignore, source) {
     else window.mochimonoSelection?.clear?.();
   } catch (error) { alert(error.message); }
 }
+
+const trashDialog = document.createElement('dialog');
+trashDialog.className = 'library-ignored-dialog trash-dialog';
+trashDialog.setAttribute('aria-labelledby', 'trash-title');
+trashDialog.innerHTML = `
+  <header class="dialog-head"><div><h3 id="trash-title">Trash</h3><small data-total></small></div>
+    <form method="dialog"><button class="icon" aria-label="Close">×</button></form>
+  </header>
+  <div class="trash-tools">
+    <label><input type="checkbox"> <span>Select all</span></label>
+    <button data-prev aria-label="Previous page">‹</button><small data-page></small><button data-next aria-label="Next page">›</button>
+  </div>
+  <div class="trash-list"></div>
+  <p role="status"></p>
+  <div class="dialog-actions">
+    <button data-empty class="danger-text">Empty Trash</button>
+    <button data-restore>Restore</button>
+    <button data-delete class="danger-text">Delete forever</button>
+  </div>`;
+document.body.append(trashDialog);
+const list = trashDialog.querySelector('.trash-list');
+const status = trashDialog.querySelector('[role="status"]');
+const selectAll = trashDialog.querySelector('.trash-tools input');
+const previous = trashDialog.querySelector('[data-prev]');
+const next = trashDialog.querySelector('[data-next]');
+const empty = trashDialog.querySelector('[data-empty]');
+const restore = trashDialog.querySelector('[data-restore]');
+const remove = trashDialog.querySelector('[data-delete]');
+const pageSize = 100;
+let files = [];
+let page = 0;
+let busy = false;
+
+function updateSelection() {
+  const count = list.querySelectorAll(':checked').length;
+  selectAll.checked = count > 0 && count === list.childElementCount;
+  selectAll.indeterminate = count > 0 && !selectAll.checked;
+  selectAll.nextElementSibling.textContent = count ? `${count} selected` : files.length > pageSize ? 'Select page' : 'Select all';
+  restore.disabled = remove.disabled = !count;
+  empty.disabled = !!count;
+}
+
+function renderTrash() {
+  const pages = Math.ceil(files.length / pageSize);
+  page = Math.max(0, Math.min(page, pages - 1));
+  const size = files.reduce((sum, file) => sum + file.size, 0);
+  trashDialog.querySelector('[data-total]').textContent = files.length ? `${files.length.toLocaleString()} ${files.length === 1 ? 'file' : 'files'} · ${bytes(size)}` : '';
+  trashDialog.querySelector('.trash-tools').hidden = trashDialog.querySelector('.dialog-actions').hidden = !files.length;
+  previous.hidden = next.hidden = pages <= 1;
+  previous.disabled = !page;
+  next.disabled = page + 1 >= pages;
+  trashDialog.querySelector('[data-page]').textContent = pages > 1 ? `${page + 1} / ${pages}` : '';
+  const rows = files.slice(page * pageSize, (page + 1) * pageSize);
+  list.innerHTML = rows.map(file => {
+    const preview = file.previewRevision ? `<img loading="lazy" alt="" src="${esc(previewUrl(file.hash, file.previewRevision))}">` : '';
+    const type = file.mime?.split('/')[0] || 'file';
+    return `<label><input type="checkbox" value="${file.hash}">
+      <span class="trash-preview">${esc(type)}${preview}</span>
+      <span class="trash-name"><strong title="${esc(file.filename)}">${esc(file.filename)}</strong>
+        <small>${bytes(file.size)} · ${new Date(file.trashedAt).toLocaleDateString()}${file.ignored ? ' · Ignored' : ''}</small>
+      </span></label>`;
+  }).join('');
+  list.scrollTop = 0;
+  status.textContent = files.length ? '' : 'Trash is empty.';
+  updateSelection();
+}
+
+list.addEventListener('error', event => { if (event.target.matches('img')) event.target.remove(); }, true);
+list.onchange = updateSelection;
+selectAll.onchange = () => {
+  for (const box of list.querySelectorAll('input')) box.checked = selectAll.checked;
+  updateSelection();
+};
+previous.onclick = () => { page--; renderTrash(); };
+next.onclick = () => { page++; renderTrash(); };
+
+async function loadTrash() {
+  files = [];
+  renderTrash();
+  status.textContent = 'Loading…';
+  const result = await jsonRequest('/api/protection/trash', { cache:'no-store' });
+  files = result.files;
+  renderTrash();
+}
+
+document.querySelector('#openTrash').onclick = async event => {
+  const menu = event.currentTarget.closest('details');
+  menu.open = false;
+  menu.querySelector('summary').focus();
+  trashDialog.showModal();
+  if (busy) return;
+  page = 0;
+  busy = true;
+  try { await loadTrash(); }
+  catch (error) { status.textContent = error.message; }
+  finally { busy = false; }
+};
+
+async function changeTrash(action, all = false) {
+  if (busy) return;
+  const hashes = all ? files.map(file => file.hash) : [...list.querySelectorAll(':checked')].map(box => box.value);
+  if (!hashes.length) return;
+  const count = `${hashes.length.toLocaleString()} ${hashes.length === 1 ? 'file' : 'files'}`;
+  if (action === 'purge' && !confirm(`Permanently delete ${all ? 'all ' : ''}${count} from Trash?\n\nManaged copies, including backups, will be deleted. Source files will stay in place and won’t be imported again. This can’t be undone.`)) return;
+  busy = true;
+  trashDialog.querySelector('.trash-tools').inert = list.inert = trashDialog.querySelector('.dialog-actions').inert = true;
+  try {
+    for (let i = 0; i < hashes.length; i += 500) {
+      status.textContent = `${action === 'purge' ? 'Deleting' : 'Restoring'} ${count}…`;
+      await jsonRequest(`/api/protection/${action}`, { method:'POST', body:JSON.stringify({ hashes:hashes.slice(i, i + 500), confirm:action === 'purge' ? 'DELETE' : undefined }) });
+    }
+    await loadTrash();
+  } catch (error) {
+    await loadTrash().catch(() => {});
+    status.textContent = error.message;
+  } finally {
+    busy = false;
+    trashDialog.querySelector('.trash-tools').inert = list.inert = trashDialog.querySelector('.dialog-actions').inert = false;
+    window.mochimonoLibrary?.refresh?.().catch(console.warn);
+    window.mochimonoLocations?.refresh?.();
+  }
+}
+restore.onclick = () => changeTrash('restore');
+remove.onclick = () => changeTrash('purge');
+empty.onclick = () => changeTrash('purge', true);
 
 function interceptDelete(event) {
   const target = event.target.closest?.('#delete,#delete-ignore,#selectionDelete,#selectionIgnore');

@@ -181,12 +181,12 @@ async function pollProgress(folders) {
         phase = 'Hashing content';
         metric = `${Number(p.hashed || 0).toLocaleString()} hashed`;
       } else if (working.previewWarming || working.previewQueueActive || working.previewQueueBackground) {
-        phase = working.previewPhase === 'waiting' ? 'Waiting to retry thumbnails' : 'Preparing thumbnails';
+        phase = working.previewPhase === 'waiting' ? 'Waiting to retry thumbnails' : 'Local thumbnails';
         const total = Number(working.previewTotal) || 0;
         const ready = Number(working.previewReady) || 0;
         metric = working.previewTotalKnown && total > 0
           ? `${Math.min(ready, total).toLocaleString()} / ${total.toLocaleString()} ready`
-          : `${Number(working.previewGenerated || 0).toLocaleString()} generated`;
+          : working.previewTotalKnown ? '' : 'Counting media…';
       } else {
         phase = 'Content hashes pending';
         metric = `${Number(working.hashPending || 0).toLocaleString()} remaining`;

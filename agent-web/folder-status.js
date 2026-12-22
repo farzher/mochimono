@@ -119,14 +119,13 @@ export function folderThumbnailProgress(folder) {
   const checking = ['checking', 'discovering'].includes(folder.previewPhase) && !active && !queued;
   const label = offline ? 'Drive offline' : retrying ? 'Waiting to retry thumbnails'
     : folder.previewDriveBlocked ? 'Waiting for drive' : folder.previewWaiting ? 'Waiting for idle'
-    : checking ? 'Checking thumbnails' : 'Generating thumbnails';
+    : checking ? 'Checking local thumbnails' : 'Local thumbnails';
   const total = folder.previewTotalKnown ? Number(folder.previewTotal) || 0 : 0;
   const verified = Number(folder.previewReady ?? folder.previewProcessed) || 0;
   const ready = total ? Math.min(verified, total) : verified;
-  const generated = Number(folder.previewGenerated) || 0;
   const failed = Number(folder.previewFailed) || 0;
   const detail = total ? `${ready.toLocaleString()} / ${total.toLocaleString()}`
-    : ready ? `${ready.toLocaleString()} ready` : generated ? `${generated.toLocaleString()} generated` : '';
+    : folder.previewTotalKnown ? '' : 'Counting media…';
   return { label, detail, failed, total, ready, active, queued, status, waiting:status !== 'running', fraction:total ? ready / total : null };
 }
 

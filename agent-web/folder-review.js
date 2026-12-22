@@ -21,7 +21,7 @@ export async function setFolderGoal(path, scope, goal, backupSchedule) {
     if (source?.protected !== false && source) await backupRequest('/api/folders/browse',{method:'POST',body:{path,scope}});
     else await backupRequest('/api/browse-folders',{method:'POST',body:{path,scope}});
   } else if (source?.protected === false) {
-    await backupRequest('/api/browse-folders',{method:'POST',body:{path,scope}});
+    if (scope !== source.scope) await backupRequest('/api/browse-folders',{method:'POST',body:{path,scope}});
     await backupRequest('/api/browse-folders/protect',{method:'POST',body:{path,backupSchedule}});
   } else await backupRequest('/api/folders',{method:'POST',body:{path,scope,backupSchedule}});
   sourcesChanged();
@@ -41,7 +41,7 @@ const start = dialog.querySelector('[data-review-start]');
 const close = dialog.querySelector('[data-review-close]');
 const error = dialog.querySelector('[data-review-error]');
 
-function notify(text, duration = 3500) {
+export function notify(text, duration = 3500) {
   const toast = document.querySelector('#toast');
   toast.textContent = text;
   toast.classList.add('show');

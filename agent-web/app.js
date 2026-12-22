@@ -103,6 +103,7 @@ function folderRow(folder) {
     </div>
     <div class="source-controls">
       <div><div class="source-status-line"><span class="item-state" data-folder-status>Checking…</span><span class="source-coverage" data-folder-coverage hidden></span></div><div class="progress-bar" data-folder-progress aria-hidden="true" hidden><i></i></div></div>
+      <button type="button" class="action-link" data-folder-stop data-cancel-job hidden>Stop</button>
       <button type="button" class="action-link source-manage" data-source-settings aria-haspopup="dialog" aria-label="Manage ${esc(name)}">Manage</button>
     </div>
   </article>`;
@@ -164,7 +165,7 @@ function progressData(job) {
   if (p.etaSeconds > 0) meta.push(`${duration(p.etaSeconds)} left`);
   const phase = job.cancelRequested ? 'Canceling…' : p.phase || job.phase || (job.status === 'blocked' ? 'Paused' : job.status === 'queued' ? 'Waiting' : 'Working…');
   const title = operation ? `${operation} · ${phase}` : phase;
-  const cancel = job.cancelable === false || job.status !== 'running' ? '' : `<button class="action-link" data-cancel-job ${job.cancelRequested ? 'disabled' : ''}>Cancel</button>`;
+  const cancel = job.cancelable === false || job.status !== 'running' ? '' : `<button class="action-link" data-cancel-job="${esc(job.id)}" ${job.cancelRequested ? 'disabled' : ''}>Stop</button>`;
   const side = cancel || (!indeterminate ? `<span class="inline-progress-percent">${Math.floor(percent)}%</span>` : '');
   return {
     key:JSON.stringify([title, meta, p.current || '', percent, indeterminate, job.cancelRequested, job.cancelable, job.status]),
@@ -232,6 +233,7 @@ new MutationObserver(renderStorageFilesTotal).observe(foldersList, { childList:t
 
 function nativeFolderActivity(stats) {
   if (!stats || stats.available === false) return null;
+  if (stats.cancelRequested) return { label:'Stopping…', waiting:true };
   if (!stats.backupBlock && stats.retryAt > Date.now()) return { label:`Retry in ${duration(Math.max(1, (stats.retryAt - Date.now()) / 1000))}`, detail:stats.lastError, waiting:true };
   if (stats.backupBlock && !stats.progress) return null;
   if (stats.waitingForIdle) return { label:'Waiting for idle', detail:stats.backupBlock, waiting:true };
@@ -323,9 +325,18 @@ function renderBackupTimes(row, stats) {
 function renderFolderStatuses() {
   renderStorageFilesTotal();
   for(const row of $('#folders').querySelectorAll('[data-folder-path]')){
-    const stats=folderStatsByPath.get(String(row.dataset.folderPath||'').replace(/[\\/]+$/,'').toLowerCase());
+    const cached=folderStatsByPath.get(String(row.dataset.folderPath||'').replace(/[\\/]+$/,'').toLowerCase());
+    const stats = cached?.protected === (row.dataset.folderProtected === '1') ? cached : null;
+    if (row.dataset.stoppingBackup) continue;
     if (stats) renderSourceStats(row, stats);
     renderBackupTimes(row, stats);
+    const stop = row.querySelector('[data-folder-stop]');
+    if (stop) {
+      const jobId = stats?.jobId || stats?.previewJobId;
+      stop.hidden = !jobId;
+      stop.dataset.cancelJob = jobId || '';
+      stop.disabled = Boolean(stats?.cancelRequested);
+    }
     if (setFolderActivity(row, nativeFolderActivity(stats))) continue;
     const detail=row.querySelector('[data-folder-coverage]');
     detail.hidden=true;
@@ -411,6 +422,7 @@ function finishedToast(job) {
 function applyState(current) {
   if (!current?.settings) return;
   currentJob = current.job;
+  foldersList.dataset.cloudServer = current.settings.server;
   renderFolders(current.settings.folders || []);
   renderBackupProgress(current.job);
   backgroundActivity(current.job, current.previews);
@@ -583,9 +595,14 @@ $('#folders').addEventListener('click', async event => {
 });
 
 document.addEventListener('click', async event => {
-  if (!event.target.closest('[data-cancel-job]')) return;
-  try { await req('/api/job/cancel', { method:'POST' }); wakeState(); }
-  catch (error) { toast(error.message); }
+  const button = event.target.closest('[data-cancel-job]');
+  if (!button) return;
+  button.disabled = true;
+  try {
+    await req('/api/job/cancel', { method:'POST', body:JSON.stringify({ id:button.dataset.cancelJob }) });
+    wakeState();
+    refreshFolderStats();
+  } catch (error) { button.disabled = false; toast(error.message); }
 });
 
 $('#addBackup').onclick = async () => {

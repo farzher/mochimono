@@ -55,7 +55,7 @@ if (windowsAgent) {
 await rm(out, { recursive:true, force:true });
 await mkdir(out, { recursive:true });
 
-const agentFiles = new Set(['agent-entry.js', 'agent.js', 'client-gateway.js', 'client-import.js']);
+const agentFiles = new Set(['agent-entry.js', 'agent.js', 'client-gateway.js', 'client-import.js', 'lib/folder-journal.js', 'lib/ntfs-journal.cs']);
 const serverFiles = new Set([
   'server-entry.js', 'server.js', 'server-auth.js', 'backup-policy-server.js', 'browse-server.js', 'collections-server.js',
   'compression-server.js', 'device-identity-server.js', 'folder-tree-server.js', 'friend-signaling-server.js',
@@ -76,7 +76,7 @@ if (withS3) for (const name of ['client.js','package.json','package-lock.json'])
 const webAsset = /^(?:agent-web|web)\/[^/]+\.(?:js|css|html|ico)$/;
 const tracked = execFileSync('git', ['ls-files', '--cached', '-z'], { cwd:ROOT, encoding:'utf8' });
 const inputs = new Set(tracked.split('\0'));
-if (target === 'server') for (const file of serverFiles) inputs.add(file);
+for (const file of target === 'server' ? serverFiles : agentFiles) inputs.add(file);
 for (const file of inputs) {
   const required = (target === 'agent' ? agentFiles : serverFiles).has(file);
   const asset = webAsset.test(file) && (target === 'agent' || file.startsWith('web/'));

@@ -1,4 +1,4 @@
-import { backupRequest, reviewFolders, setFolderGoal, sourcesChanged } from './folder-review.js';
+import { backupRequest, notify, reviewFolders, setFolderGoal, sourcesChanged } from './folder-review.js';
 import { removeNativeFolder } from './protection-guards.js';
 import { openExclusions } from './source-exclusions.js';
 import { setBackedUpStatus, setFolderStatus } from './folder-status.js';
@@ -24,6 +24,10 @@ dialog.innerHTML = `<div class="dialog-head">
     <div class="source-setting">
       <span id="sourceScopeLabel" class="source-setting-label" data-scope-label>Library includes</span>
       <fieldset class="source-options" name="source-scope" data-source-selection aria-labelledby="sourceScopeLabel"></fieldset>
+    </div>
+    <div class="source-setting" data-destination-setting hidden>
+      <span class="source-setting-label">Back up to</span>
+      <div>Cloud · <bdi data-cloud-server></bdi><p>Files already backed up on a drive skip Cloud upload.</p></div>
     </div>
     <div class="source-setting" data-schedule-setting hidden>
       <span id="sourceScheduleLabel" class="source-setting-label">Automatic backup</span>
@@ -88,6 +92,8 @@ function updateEditor() {
   find('[data-scope-label]').textContent = goal === 'browse' ? 'Library includes' : 'Backup includes';
   save.textContent = starting ? (current.browserId ? 'Start backup' : 'Review backup') : 'Save changes';
   scheduleSetting.hidden = Boolean(current.browserId) || goal === 'browse';
+  find('[data-destination-setting]').hidden = scheduleSetting.hidden;
+  find('[data-cloud-server]').textContent = folders.dataset.cloudServer?.replace(/^https?:\/\//, '') || '';
   const daily = choice(schedule) === 'daily';
   find('[data-source-schedule-detail]').textContent = scheduleSetting.hidden ? ''
     : daily ? 'Backs up once a day while the Agent is running.'
@@ -183,8 +189,27 @@ save.onclick = () => {
     void reviewFolders([path],{goal,scope:selection,backupSchedule});
     return;
   }
+  if (goal === 'browse' && enabled) {
+    if (!confirm('Stop automatic backup? Existing backup copies and original files are kept.')) return;
+    if (!browserId) {
+      dialog.close();
+      row.dataset.stoppingBackup = '1';
+      row.querySelector('[data-source-settings]').disabled = true;
+      row.querySelector('[data-folder-stop]').hidden = true;
+      row.querySelector('[data-folder-coverage]').hidden = true;
+      row.querySelector('[data-folder-progress]').hidden = true;
+      setFolderStatus(row, 'Stopping backup…', 'working');
+      backupRequest('/api/folders/browse',{method:'POST',body:{path,scope:selection}})
+        .catch(failure => notify(failure.message, 8000))
+        .finally(() => {
+          delete row.dataset.stoppingBackup;
+          row.querySelector('[data-source-settings]').disabled = false;
+          sourcesChanged();
+        });
+      return;
+    }
+  }
   void perform(async () => {
-    if (goal === 'browse' && enabled && !confirm('Stop automatic backup? Existing backup copies and original files are kept.')) return false;
     if (goal !== 'browse' && selection === 'media' && oldScope !== 'media' && enabled && !confirm('Exclude documents and other files from backup? Existing copies are kept.')) return false;
     if (browserId) {
       const shell = window.mochimonoBrowserFolderShell;

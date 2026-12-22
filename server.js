@@ -190,8 +190,14 @@ async function handleCoreApi(req, res, url) {
   }
 
   if (req.method === 'POST' && url.pathname === '/api/imports') {
-    const sourceName = String((await readJson(req)).sourceName || '').trim();
+    const body = await readJson(req);
+    const sourceName = String(body.sourceName || '').trim();
     if (!sourceName) return json(res, 400, { error: 'sourceName is required' });
+    if (body.rootPath) {
+      const existing = db.prepare(`SELECT import_id AS id FROM import_roots
+        WHERE device_name = ? AND root_path = ? ORDER BY import_id DESC LIMIT 1`).get(sourceName, body.rootPath);
+      if (existing) return json(res, 200, { id:existing.id, sourceName });
+    }
     const result = db.prepare('INSERT INTO imports(source_name, created_at) VALUES(?, ?)').run(sourceName, now());
     return json(res, 201, { id: Number(result.lastInsertRowid), sourceName });
   }

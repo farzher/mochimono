@@ -31,7 +31,7 @@ function formatDate(value) {
   return date.toLocaleString(undefined, { year: 'numeric', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
 }
 
-function bytes(number) {
+export function bytes(number) {
   const units = ['B', 'KB', 'MB', 'GB', 'TB', 'PB'];
   let value = Number(number) || 0;
   let unit = 0;

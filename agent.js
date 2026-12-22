@@ -9,7 +9,7 @@ import { api, cancelJob, currentJob, DEFAULT_SERVER_URL, DEVICE, json, pathKey, 
 import { backgroundWorkStatus, noteBackgroundActivity } from './lib/background-work.js';
 import { holdWorkFocus, noteWorkRequested } from './lib/work-demand.js';
 import { subscribeLocalCatalogStream } from './lib/local-catalog-events.js';
-import { addFolder, folderFor, folderStats, folderSyncActivityStamp, queueFolderSync, removeFolder, startSyncService } from './lib/agent-sync.js';
+import { addFolder, folderFor, folderStats, folderSyncActivityStamp, queueFolderSync, removeFolder, resetCloudSync, startSyncService, stopFolderSync } from './lib/agent-sync.js';
 import { backupContents, backupDisconnect, backupInit, backupLocations, backupRestore, backupStatus, backupVerify } from './lib/agent-backups.js';
 import { invalidateClientProviders } from './lib/client-provider-cache.js';
 import { pickFolder } from './lib/folder-picker.js';
@@ -389,9 +389,10 @@ async function handleLocalApi(req, res, url) {
     }
     if (body.idleOnly !== undefined) settings.idleOnly = body.idleOnly;
     if (body.lanAccess !== undefined && !HOST_OVERRIDE) settings.lanAccess = body.lanAccess === true;
+    const connectionChanged = settings.server !== previousServer || settings.token !== previousToken;
+    if (connectionChanged) resetCloudSync();
     await persistSettings();
 
-    const connectionChanged = settings.server !== previousServer || settings.token !== previousToken;
     const deviceChanged = settings.device !== previousDevice;
     const lanChanged = !HOST_OVERRIDE && settings.lanAccess !== previousLanAccess;
     if (connectionChanged || deviceChanged) {
@@ -414,6 +415,7 @@ async function handleLocalApi(req, res, url) {
   if (req.method === 'POST' && url.pathname === '/api/auth/revoke-self') {
     if (settings.token) await api('/api/auth/revoke-self', { method:'POST', signal:AbortSignal.timeout(3000) }).catch(() => {});
     settings.token = '';
+    resetCloudSync();
     connectionRevision++;
     deviceIdentityReconciled = false;
     await persistSettings();
@@ -423,8 +425,14 @@ async function handleLocalApi(req, res, url) {
   }
 
   if (req.method === 'POST' && url.pathname === '/api/job/cancel') {
-    if (!cancelJob()) json(res, 409, { error:'No operation is running' });
-    else json(res, 200, { ok:true });
+    const { id } = await readJson(req);
+    const running = currentJob();
+    const browse = settings.browseFolders.length ? await browseFolders() : null;
+    if (!id || (!browse?.stopBrowseJob(id) && !cancelJob(id))) {
+      return json(res, 409, { error:'Task is no longer running' });
+    }
+    if (running?.id === id) await stopFolderSync(running.progress?.path);
+    json(res, 200, { ok:true });
     return true;
   }
 
@@ -483,8 +491,12 @@ async function handleLocalApi(req, res, url) {
     const body = await readJson(req);
     if (!body.path) json(res,400,{ error:'Folder required' });
     else {
-      if (folderFor(body.path)) await removeFolder(body.path,true);
-      const folder = await (await browseFolders(true)).addBrowseFolder(body.path,body.scope || 'all');
+      const browse = await browseFolders(true);
+      const source = folderFor(body.path);
+      if (!source) return json(res,404,{ error:'Backup folder not found' });
+      const folder = source.path;
+      const needsCheck = await removeFolder(folder, body.scope || source.scope);
+      browse.resumeBrowseFolder(folder, needsCheck);
       invalidateClientProviders();
       json(res,200,{ folder });
     }

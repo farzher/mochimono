@@ -677,14 +677,23 @@ async function trashObjects(hashes, ignore) {
   return count;
 }
 
+// A restore must not reactivate an object while its bytes are being removed.
+const purging = new Set();
+
 async function purgeObjects(hashes) {
   const unique = [...new Set((hashes || []).map(String).filter(validHash))];
   let count = 0;
   for (const hash of unique) {
     if (!db.prepare('SELECT 1 FROM protection_trash WHERE object_hash=?').get(hash)) continue;
+    if (purging.has(hash)) continue;
     const drives = db.prepare('SELECT drive_id FROM replicas WHERE object_hash=?').all(hash);
-    await removeObject(DATA_DIR, hash);
-    await cleanupThumbnail(hash).catch(() => {});
+    purging.add(hash);
+    try {
+      await removeObject(DATA_DIR, hash);
+      await cleanupThumbnail(hash).catch(() => {});
+    } finally {
+      purging.delete(hash);
+    }
     const stamp = now();
     try {
       db.exec('BEGIN IMMEDIATE');
@@ -1112,10 +1121,11 @@ export async function handleProtectionServer(req, res, url) {
     const ignoredOnly = url.searchParams.get('ignored') === '1';
     const rows = db.prepare(`
       SELECT t.object_hash AS hash,t.trashed_at AS trashedAt,t.ignored,o.size,o.mime,
+             (SELECT created_at FROM thumbnails WHERE object_hash=o.hash AND version=${THUMB_VERSION}) AS previewRevision,
              COALESCE((SELECT MIN(filename) FROM sources s WHERE s.object_hash=o.hash),o.hash) AS filename
       FROM protection_trash t JOIN objects o ON o.hash=t.object_hash
       ${ignoredOnly ? 'WHERE t.ignored = 1' : ''}
-      ORDER BY t.trashed_at DESC ${ignoredOnly ? '' : 'LIMIT 1000'}
+      ORDER BY t.trashed_at DESC, t.object_hash
     `).all().map(row => ({ ...row, ignored: Boolean(row.ignored) }));
     json(res, 200, { files: rows });
     return true;
@@ -1127,6 +1137,7 @@ export async function handleProtectionServer(req, res, url) {
       db.exec('BEGIN IMMEDIATE');
       for (const hash of hashes) {
         if (!db.prepare('SELECT 1 FROM protection_trash WHERE object_hash=?').get(hash)) continue;
+        if (purging.has(hash)) throw new Error('Permanent deletion is already in progress.');
         // Restoring the catalog cannot make an original that was never uploaded available.
         if (!db.prepare('UPDATE pending_originals SET trashed=0 WHERE hash=?').run(hash).changes) {
           db.prepare("UPDATE objects SET state='active' WHERE hash=?").run(hash);
