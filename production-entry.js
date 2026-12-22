@@ -32,6 +32,15 @@ if (!await exists(libraryRoot)) {
 if (await readFile(marker,'utf8') !== 'pack5') throw Error('Invalid library generation');
 const accounts = await openAccounts(root);
 const libraries = await libraryWorkers(root, maxWorkers);
+// Resume interrupted transfers without waiting for the next browser visit.
+if (process.env.MOCHIMONO_S3_BUCKET) {
+  let slots = maxWorkers;
+  for (const account of accounts.list()) {
+    if (!account.enabled || !await exists(join(libraryRoot,account.id,'catalog.sqlite'))) continue;
+    libraries.acquire(()=>account,{}).then(worker=>worker.release(),()=>console.warn('S3 library startup deferred'));
+    if (!--slots) break;
+  }
+}
 const handleFriendSignaling = process.env.MOCHIMONO_FRIEND_SIGNALING === '1'
   ? (await import('./friend-signaling-server.js')).handleFriendSignaling
   : null;
