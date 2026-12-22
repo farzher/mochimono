@@ -253,7 +253,7 @@ if (host) {
     const uploads=Number(previews.pendingUploads)||0;
     const activeCount=Math.max(0,(Number(previews.active)||0)-scopedActive-uploading);
     const waitingCount=Math.max(0,(Number(previews.urgent)||0)+(Number(previews.queued)||0)-scopedWaiting);
-    if(uploads && !(state?.job?.status==='running' && state.job.progress?.phase==='Preparing previews')){
+    if(uploads){
       const offline=Boolean(previews.cloudWaiting);
       const item={id:'thumbs:upload',source:'preview',kind:'Thumbnail',title:'Cloud',status:offline?'blocked':uploading?'running':'queued',phase:offline?'Cloud offline':'Uploading thumbnails',detail:`${uploads.toLocaleString()} remaining`};
       (uploading?active:queued).push(item);

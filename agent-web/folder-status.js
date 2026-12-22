@@ -100,10 +100,6 @@ export function folderUploadProgress(progress) {
 }
 
 export function cloudFolderActivity(progress) {
-  if (progress?.phase === 'Preparing previews' && progress.total > 0) {
-    return { label:'Preparing previews', fraction:progress.checked / progress.total,
-      detail:`${progress.checked.toLocaleString()} / ${progress.total.toLocaleString()} files` };
-  }
   const files = progress?.backupFiles;
   if (!files?.total || !uploadPhases.has(progress.phase) || progress.coverage) return null;
   const warning = progress.phase.startsWith('Retrying') ? 'Retrying…' : cloudBatchDetail(progress);
@@ -143,10 +139,11 @@ export function setFolderActivity(row, activity) {
   }
   const { label, detail = '', fraction } = activity;
   line.title = detail ? `${label} · ${detail}` : label;
-  setFolderStatus(row, label, 'working');
+  setFolderStatus(row, activity.amount ? 'Uploading' : label, 'working');
   const coverage = row.querySelector('[data-folder-coverage]');
-  if (coverage.textContent !== detail) coverage.textContent = detail;
-  coverage.hidden = !detail;
+  const summary = activity.timing || detail;
+  if (coverage.textContent !== summary) coverage.textContent = summary;
+  coverage.hidden = !summary;
   if (!bar.hidden) {
     bar.classList.toggle('indeterminate', fraction == null);
     bar.firstElementChild.style.width = fraction == null ? '32%' : `${Math.max(0, Math.min(1, fraction)) * 100}%`;

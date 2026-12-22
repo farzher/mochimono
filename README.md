@@ -115,7 +115,7 @@ The library loads stored previews directly from the catalog and checks missing p
 
 ## Hosted performance
 
-See [VPS performance notes](VPS-PERFORMANCE.md) for the December 2026 findings and how to distinguish storage stalls, slow catalog queries, missing previews, and stalled uploads.
+The [historical VPS performance notes](VPS-PERFORMANCE.md) cover the former application server, now used only for S3 storage. They are not a baseline for the current VPS.
 
 ## Storage
 

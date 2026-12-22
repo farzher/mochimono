@@ -13,6 +13,7 @@ Mochimono is in rapid pre-user development. Optimize for quick iteration and a m
 - Prefer the smallest direct implementation that cleanly solves the current problem.
 - Keep the repository cohesive rather than splitting components into separate projects without a concrete need.
 - Keep user-facing UI and wording clean, minimal, and action-oriented. Assume the user already understands how Mochimono works; avoid explanatory, instructional, redundant, or marketing-style copy unless it prevents a mistake or communicates an exceptional state.
+- Folder backups must start thumbnail uploads first for each batch, then upload originals concurrently. Never wait for thumbnails to finish, and never defer them until backup finishes.
 - Runtime integrity behavior that protects stored user data, such as content-hash verification, is part of the product and should not be removed merely to reduce development overhead.
 
 The goal right now is to use Mochimono, learn quickly, and change the design freely as we discover what works.

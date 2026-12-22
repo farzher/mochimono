@@ -125,6 +125,7 @@ body :is(#storagePane .folder-item,.source-settings-health) .item-state.good{col
 body :is(#storagePane .folder-item,.source-settings-health) .item-state.warning{color:var(--amber);background:none}
 body :is(#storagePane .folder-item,.source-settings-health) .item-state.working{color:var(--lilac);background:none}
 :is(#storagePane .folder-item,.source-settings-health) .item-state::before{content:'';width:7px;height:7px;flex:none;border-radius:50%;background:currentColor}
+.source-status-line{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .source-coverage{color:var(--muted);font-size:12px;line-height:1.4}
 .source-coverage::before{content:'\00a0 · ';white-space:pre}
 .source-controls .source-coverage{font-variant-numeric:tabular-nums}

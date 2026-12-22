@@ -1,4 +1,10 @@
-# VPS performance notes — December 2026
+# VPS performance notes
+
+**Current deployment:** The application runs on a new VPS. The former application VPS now serves only as S3 storage. Measure Agent → application VPS uploads separately from application VPS → S3 transfers.
+
+## Historical measurements — December 2026
+
+All results below describe the former application server or local benchmarks. Do not use them to estimate current upload speeds or diagnose bottlenecks on the new VPS.
 
 The local-only Windows Agent was responsive. Hosted browsing and Cloud backups on a one-vCPU VPS behind Caddy were not. The library had about 93,600 file intents and 23.6 GB of data. Mochimono, Nextcloud, and swap shared the same virtual disk (`/dev/sda`); the Mochimono data directory was on the ext4 root partition (`/dev/sda4`).
 

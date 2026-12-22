@@ -98,7 +98,7 @@ The low-resource example also sets `MOCHIMONO_SCRUB_DAYS=0`. That disables sched
 
 ### Nginx
 
-Use the reverse proxy already serving Nextcloud. Add Mochimono as a separate HTTPS hostname, not a path under Nextcloud. For Nginx, adapt `deploy/nginx.conf` as a new site with your hostname and certificate paths; keep the Nextcloud site unchanged. HTTP should redirect to HTTPS, not proxy credentials. Do not expose port `8642` directly. For a first deployment, restrict the new site to a VPN or trusted addresses.
+Use the reverse proxy already serving Nextcloud. Add Mochimono as a separate HTTPS hostname, not a path under Nextcloud. For Nginx, adapt `deploy/nginx.conf` as a new site with your hostname and certificate paths; keep the Nextcloud site unchanged. HTTP should redirect to HTTPS, not proxy credentials. For HTTP/2, keep `http2_body_preread_size 512k;` in the Mochimono HTTPS server block, including on existing installations. This sets the initial per-stream upload window, not the maximum file size. Check `sudo nginx -t` before `sudo systemctl reload nginx`. Do not expose port `8642` directly. For a first deployment, restrict the new site to a VPN or trusted addresses.
 
 The example disables request/response buffering for this site only. Large object uploads and downloads stream through Nginx. Friend Drive rendezvous is disabled by default; opt in with `MOCHIMONO_FRIEND_SIGNALING=1` only if you plan to expose that separate service on the same origin.
 
