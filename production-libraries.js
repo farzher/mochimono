@@ -18,7 +18,7 @@ export async function libraryWorkers(dataDir, limit) {
     const socket = join(sockets, `${account.id}.sock`);
     const token = randomBytes(32).toString('hex');
     const worker = { socket, token, quota:account.quotaBytes, active:0, streams:0, stopping:false, lastUsed:Date.now() };
-    const child = fork(entry, [], { execArgv:['--max-old-space-size=128'], env:{
+    const child = fork(entry, [], { execArgv:[], env:{
       PATH:process.env.PATH || '/usr/bin:/bin',
       MOCHIMONO_DATA:join(dataDir, 'libraries-v5', account.id),
       MOCHIMONO_LIBRARY_SOCKET:socket, MOCHIMONO_LIBRARY_ID:account.id,

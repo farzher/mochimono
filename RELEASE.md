@@ -102,20 +102,17 @@ Use the reverse proxy already serving Nextcloud. Add Mochimono as a separate HTT
 
 The example disables request/response buffering for this site only. Large object uploads and downloads stream through Nginx. Friend Drive rendezvous is disabled by default; opt in with `MOCHIMONO_FRIEND_SIGNALING=1` only if you plan to expose that separate service on the same origin.
 
-### Small VPS resource profile
+### Server resource profile
 
-The supplied systemd unit is aimed at a small 1 GB-class VPS:
-
-- Node old-space capped at 128 MB for the gateway and each library worker; the example runs one active library worker at a time
-- soft service pressure at 256 MB
-- hard service memory ceiling at 384 MB
+- Node uses its default heap sizing for the gateway and workers
+- no service CPU quota or soft memory throttle; 8 GiB hard ceiling for the whole service
+- the example runs one active library worker at a time
 - no image/video processing on the VPS unless the optional thumbnail worker is enabled
 - scheduled full-object scrubbing disabled by default
-- one CPU worth of quota
 - automatic restart on failure
 - persistent writes restricted to `/var/lib/mochimono`
 
-SQLite library catalogs use WAL + `synchronous=NORMAL`, and object/thumbnail bytes stream from disk. The worker limit controls simultaneous active libraries, not the number of accounts. Higher concurrency needs more RAM and I/O capacity; long-running streams can keep a worker busy. Size the service for the memory left after Nextcloud, not the host's total RAM. Before opening the site to the Internet, validate login and session revocation, cross-account isolation, concurrent quota enforcement, backup and restore, and resource usage alongside Nextcloud on the target host.
+SQLite library catalogs use WAL + `synchronous=NORMAL`, and object/thumbnail bytes stream from disk. The worker limit controls simultaneous active libraries, not the number of accounts. Higher concurrency needs more RAM and I/O capacity; long-running streams can keep a worker busy. Adjust MemoryMax to leave room for the OS and other services. Before opening the site to the Internet, validate login and session revocation, cross-account isolation, concurrent quota enforcement, backup and restore, and resource usage alongside Nextcloud on the target host.
 
 ## Pre-release data contract
 
