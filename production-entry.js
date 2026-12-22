@@ -97,7 +97,7 @@ function hostedStorage(account) {
   const diskStale = disk.diskSampledAt != null && now - disk.diskSampledAt > 60_000;
   const sampledHeadroom = sample.usage?.quotaBytes === quotaBytes ? sample.usage?.quotaFreeBytes : undefined;
   const quotaFreeBytes = quotaBytes && storedMediaBytes != null ? Math.max(0, Math.min(quotaBytes - storedMediaBytes, sampledHeadroom ?? Infinity)) : undefined;
-  return { ...disk, quotaBytes, storedMediaBytes, originalBytes, previewBytes, renditionBytes, damagedOriginals,
+  return { ...disk, quotaBytes, storedMediaBytes, originalBytes, previewBytes, renditionBytes, damagedOriginals, s3:sample.usage?.s3,
     usagePending:storedMediaBytes == null && (Boolean(sample.usageWork) || Boolean(sample.usage?.usagePending)),
     diskPending:disk.diskFreeBytes == null && Boolean(sample.diskWork), usageStale, diskStale, quotaFreeBytes,
     capacityBytes:quotaBytes ?? disk.diskCapacityBytes,

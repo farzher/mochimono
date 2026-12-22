@@ -11,6 +11,7 @@ import { originalInfo, originalStream, removeObject, validHash, writeVerifiedObj
 import { DATA_DIR, TOKEN, db, json, now, readJson, requireAuth, prioritizeBrowseRead } from './lib/server-context.js';
 import { handleServerAuth } from './server-auth.js';
 import { initializeQuota } from './lib/server-quota.js';
+import { initializeTier } from './lib/storage-tier.js';
 import { storageStats } from './lib/server-stats.js';
 import { serveWeb } from './lib/server-web.js';
 import { handleThumbnails, cleanupThumbnail, THUMB_VERSION } from './thumbnail-server.js';
@@ -126,10 +127,11 @@ async function serveObject(req, res, hash) {
     'server-timing':`object_lookup;dur=${Date.now() - started}` };
   const range = req.headers.range;
   if (!range) {
+    const source = req.method === 'HEAD' ? null : await originalStream(hash);
+    if (res.destroyed) return source?.destroy();
     res.writeHead(200, { ...headers, 'content-length': info.size });
-    if (req.method === 'HEAD') return res.end();
-    res.flushHeaders();
-    return pipeline(await originalStream(hash), res);
+    if (!source) return res.end();
+    return pipeline(source, res);
   }
 
   const match = /^bytes=(\d*)-(\d*)$/.exec(range);
@@ -148,10 +150,11 @@ async function serveObject(req, res, hash) {
     return res.end();
   }
   end = Math.min(end, info.size - 1);
+  const source = req.method === 'HEAD' ? null : await originalStream(hash, {start,end});
+  if (res.destroyed) return source?.destroy();
   res.writeHead(206, { ...headers, 'content-range': `bytes ${start}-${end}/${info.size}`, 'content-length': end - start + 1 });
-  if (req.method === 'HEAD') return res.end();
-  res.flushHeaders();
-  await pipeline(await originalStream(hash, { start, end }), res);
+  if (!source) return res.end();
+  await pipeline(source, res);
 }
 
 async function handleCoreApi(req, res, url) {
@@ -493,6 +496,8 @@ async function handleCoreApi(req, res, url) {
 }
 
 await initializePacks();
+if (process.env.MOCHIMONO_S3_BUCKET) await initializeQuota();
+await initializeTier(DATA_DIR,db,packs,libraryMutation);
 const server = http.createServer({ requestTimeout:30 * 60_000 }, async (req, res) => {
   try {
     const url = new URL(req.url, `http://${req.headers.host || 'localhost'}`);

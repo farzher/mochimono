@@ -24,6 +24,7 @@ as_root() {
 }
 
 git pull --ff-only
+if [ -f /opt/mochimono/lib/s3/client.js ]; then export MOCHIMONO_BUILD_S3=1; fi
 npm run release:server
 
 as_root systemctl stop mochimono

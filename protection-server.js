@@ -1,5 +1,7 @@
 import { db, json, now, readJson, DATA_DIR, catalogVersion, thumbnailReadsBusy, yieldToBrowse as yieldToRequests } from './lib/server-context.js';
-import { originalInfo, removeObject } from './lib/store.js';
+import { objectPath, originalInfo, removeObject } from './lib/store.js';
+import { backing } from './lib/storage-tier.js';
+import { packs } from './lib/pack-library.js';
 import { catalogRows, duringPublication, publishCatalog } from './lib/server-io.js';
 import { cleanupThumbnail, THUMB_VERSION } from './thumbnail-server.js';
 import { hasBackup, isBackup } from './lib/backup-health.js';
@@ -290,7 +292,8 @@ function backupCopies(hash) {
 function primaryCopy(hash) {
   const integrity = db.prepare('SELECT status,verified_at AS verifiedAt FROM object_integrity WHERE hash=?').get(hash);
   if (integrity && integrity.status !== 'healthy') return null;
-  return { ...primaryLocation(), verified:true, verifiedAt:integrity?.verifiedAt || null, representation:'original' };
+  const s3Verified = backing?.verified(packs.segmentPath(hash) ?? objectPath(DATA_DIR,hash));
+  return { ...primaryLocation(), verified:true, verifiedAt:integrity?.verifiedAt || null, representation:'original', s3Verified };
 }
 
 function protectionState(hash) {

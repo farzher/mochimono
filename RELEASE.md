@@ -22,6 +22,18 @@ No installer or separate Node/npm installation is required on the recipient PC. 
 
 A release should be rebuilt on each target OS/architecture instead of copying `node_modules` between platforms.
 
+## Optional S3 original storage
+
+Build with `MOCHIMONO_BUILD_S3=1 npm run release:server` (or `MOCHIMONO_BUILD_S3=1 ./update`). This includes the locked AWS SDK only in the S3 server build. For a source checkout run `npm ci --prefix lib/s3 --ignore-scripts`. The default server build and Agent do not need the SDK.
+
+Use a private, versioned bucket with HTTPS, path-style addressing, multipart uploads, conditional reads and byte ranges. Supply the `MOCHIMONO_S3_*` settings in `deploy/mochimono.env.example` through the protected service environment. Allow Get/Put/DeleteObject and multipart operations under `mochimono/` only. Expire incomplete multipart uploads, but never auto-expire live original keys. Do not change the bucket, region, endpoint or remove configuration after enabling: the SSD becomes a partial cache. There is no automatic reverse migration.
+
+The library worker streams one upload at a time, including existing inventory. A pack closes at rotation or after one idle minute. Transfers retry from the beginning of the object after interruption, when the library worker is running. Each object is read back and SHA-256 checked before it becomes eligible for eviction. Budget for that return traffic. A conditional HEAD checks the verified ETag and length before SSD eviction. The server keeps a free-space reserve (default 10 GiB); new writes that would exhaust it get HTTP 507. Leave room for concurrent workers, SQLite, thumbnails and the largest import. User quota counts originals even after eviction.
+
+Cold reads stream only the requested range. Full reads up to 128 MiB can refill the cache with spare space. Catalogs, thumbnails and renditions stay local. A storage outage can interrupt cold reads but not local ones. `/api/stats` includes `s3.pending`, `lastUpload`, `lastError` and `checkpoint` (timestamps in ms). The primary copy in protection detail has `s3Verified`. A local receipt is not S3 confirmation; the two tiers count as **one** storage location.
+
+When idle and caught up, the worker attempts a daily metadata checkpoint under `mochimono/<library-generation>/metadata/<date>/<id>/`. Only `complete.json` marks a set complete; it lists keys, lengths and SHA-256 digests for the catalog, receipts, logical media ledger and tier index. Set retention for metadata and noncurrent versions together. Old checkpoints can reference since-deleted originals. Preserve version history and keep independent backups, including hosted accounts, previews and renditions. Checkpoints are not a complete server backup or automatic restore.
+
 ## VPS server
 
 By default the VPS is a storage/catalog service. CPU-heavy work belongs to the Agent:

@@ -65,12 +65,14 @@ const serverFiles = new Set([
   'lib/account-password.js', 'lib/backup-health.js', 'lib/db.js', 'lib/durable-file.js', 'lib/hosted-changes.js', 'lib/hosted-timeline.js', 'lib/server-context.js',
   'lib/server-http.js', 'lib/server-quota.js', 'lib/server-stats.js', 'lib/server-thumbnail-worker.js', 'lib/server-web.js',
   'lib/hosted-cache.js', 'lib/pack-library.js', 'lib/server-io.js', 'lib/server-io-worker.js', 'lib/server-ledger.js',
-  'lib/storage-identity.js', 'lib/store.js',
+  'lib/storage-identity.js', 'lib/store.js', 'lib/storage-tier.js',
   'lib/pack-store.js', 'lib/pack-overlay.js', 'lib/pack-catalog.js', 'lib/pack-http.js', 'lib/pack-wire.js',
   'lib/pack-maintenance.js', 'lib/pack-filter.js',
   'web/admin.html', 'web/admin.css', 'web/admin.js', 'web/hosted-outline.js', 'web/local-date.js', 'web/search-query.js',
   'deploy/mochimono.env.example', 'deploy/mochimono.service', 'deploy/nginx.conf'
 ]);
+const withS3 = target === 'server' && process.env.MOCHIMONO_BUILD_S3 === '1';
+if (withS3) for (const name of ['client.js','package.json','package-lock.json']) serverFiles.add(`lib/s3/${name}`);
 const webAsset = /^(?:agent-web|web)\/[^/]+\.(?:js|css|html|ico)$/;
 const tracked = execFileSync('git', ['ls-files', '--cached', '-z'], { cwd:ROOT, encoding:'utf8' });
 const inputs = new Set(tracked.split('\0'));
@@ -128,7 +130,8 @@ if (target === 'agent') {
   await run('npm', ['ci','--omit=dev','--no-audit','--no-fund'], out);
   await rm(join(out, 'package-lock.json'));
 } else {
-  console.log('Server uses Node built-ins only; no npm runtime dependencies to install.');
+  if (withS3) execFileSync('npm',['ci','--omit=dev','--ignore-scripts','--no-audit','--no-fund'],{cwd:join(out,'lib/s3'),stdio:'inherit'});
+  else console.log('Server uses Node built-ins only; no npm runtime dependencies to install.');
 }
 await writeFile(join(out, 'package.json'), `${JSON.stringify(releasePackage, null, 2)}\n`);
 
@@ -157,7 +160,7 @@ await writeFile(join(out, 'RELEASE.txt'), [
   `Built with ${process.version} for ${process.platform}-${process.arch}.`,
   target === 'agent'
     ? `Start with ${process.platform === 'win32' ? 'Mochimono.exe' : './mochimono'}. Keep all files together. User data is stored in the normal Mochimono config location.`
-    : 'This directory includes its Node runtime and has no npm runtime dependencies. Configure deploy/mochimono.env.example and run behind an HTTPS reverse proxy.'
+    : `This directory includes its Node runtime${withS3 ? ' and S3 client' : ''}. Configure deploy/mochimono.env.example and run behind an HTTPS reverse proxy.`
 ].join('\n') + '\n');
 
 console.log(`Release ready: ${out}`);

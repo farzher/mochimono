@@ -24,7 +24,8 @@ export async function libraryWorkers(dataDir, limit) {
       MOCHIMONO_LIBRARY_SOCKET:socket, MOCHIMONO_LIBRARY_ID:account.id,
       MOCHIMONO_LIBRARY_QUOTA:String(account.quotaBytes), MOCHIMONO_TOKEN:token,
       MOCHIMONO_SCRUB_DAYS:process.env.MOCHIMONO_SCRUB_DAYS ?? '0',
-      MOCHIMONO_THUMB_FFMPEG:process.env.MOCHIMONO_THUMB_FFMPEG || ''
+      MOCHIMONO_THUMB_FFMPEG:process.env.MOCHIMONO_THUMB_FFMPEG || '',
+      ...Object.fromEntries(Object.entries(process.env).filter(([key])=>key.startsWith('MOCHIMONO_S3_')))
     } });
     worker.done = new Promise(resolve => child.once('close', async (code, signal) => {
       if (!worker.stopping) console.error(`Library ${account.id} worker exited unexpectedly (${signal || `exit ${code}`})`);
