@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { createReadStream, createWriteStream } from 'node:fs';
 import { mkdir, readFile, rm, stat } from 'node:fs/promises';
+import { backupTransfer } from './lib/backup-transfer.js';
 import { preparePack } from './lib/pack-agent.js';
 import { packLimits, probeRoute } from './lib/pack-wire.js';
 import { basename, join } from 'node:path';
@@ -64,13 +65,16 @@ async function startImport(req, res) {
     }
   }
 
-  sessions.set(id, { importId, localOnly, oneTime:body.oneTime === true, createdAt:Date.now(), label, rootPath });
+  const transfer = body.browser && !localOnly ? backupTransfer() : null;
+  sessions.set(id, { importId, transfer, localOnly, oneTime:body.oneTime === true, createdAt:Date.now(), label, rootPath });
   return json(res, 200, { session:id, importId, scope, localOnly });
 }
 
 async function importFile(req, res, url) {
   const session = sessions.get(String(url.searchParams.get('session') || ''));
   if (!session) return json(res, 410, { error: 'Import session expired' });
+  session.createdAt = Date.now();
+  const { transfer } = session;
   const relative = cleanRelative(url.searchParams.get('path'));
   const name = basename(relative);
   const mtime = String(url.searchParams.get('mtime') || '') || new Date().toISOString();
@@ -93,6 +97,7 @@ async function importFile(req, res, url) {
 
   await mkdir(TMP_DIR, { recursive: true });
   const temp = join(TMP_DIR, `drop-${process.pid}-${Date.now()}-${randomUUID()}`);
+  const record = { size:0 };
   const meter = new Transform({
     transform(chunk, encoding, callback) {
       digest.update(chunk);
@@ -125,7 +130,12 @@ async function importFile(req, res, url) {
       try {
         const commit = await preparePack(session.importId,[{...source,mime,size}],send,
           async (_,dst)=>(await readFile(temp)).copy(dst));
+        if (missing && transfer) {
+          record.size = size;
+          transfer.plan([record], false);
+        }
         await commit();
+        if (missing) transfer?.finish(record, true);
       } catch (error) { if (error.code !== 'IGNORED') throw error; }
     } else {
       checked = session.oneTime
@@ -140,11 +150,22 @@ async function importFile(req, res, url) {
     }
 
     if (!packed && missing && !ignored) {
+      record.size = size;
+      transfer?.plan([record], false);
+      transfer?.start(record, name);
+      async function* original() {
+        let sent = 0;
+        for await (const chunk of createReadStream(temp, { highWaterMark:256 * 1024 })) {
+          transfer.sent(record, sent += chunk.length);
+          yield chunk;
+        }
+      }
       await api(`/api/objects/${hash}`, {
         method: 'PUT',
         headers: { 'content-length': String(size), 'x-mochimono-mime': mime },
-        body: createReadStream(temp)
+        body: transfer ? original() : createReadStream(temp)
       });
+      transfer?.finish(record, true);
     }
 
     if (!ignored) {
@@ -169,8 +190,9 @@ async function importFile(req, res, url) {
     }
 
     const date = sourceTimeline({ originalPath:relative, rootPath:session.rootPath, mtime, createdAt:new Date().toISOString(), capturedAt:metadata?.capturedAt, embeddedSource:metadata?.source });
-    return json(res, 200, { hash, name, path:relative, size, mime, mtime, date, existing:!missing, ignored, serverStored:!ignored && (packed || missing || session.oneTime || checked.cloudStored.includes(hash)), previous, previewReady });
+    return json(res, 200, { hash, name, path:relative, size, mime, mtime, date, upload:transfer?.snapshot().upload, existing:!missing, ignored, serverStored:!ignored && (packed || missing || session.oneTime || checked.cloudStored.includes(hash)), previous, previewReady });
   } finally {
+    transfer?.abandon(record);
     await rm(temp, { force: true }).catch(() => {});
   }
 }
@@ -294,6 +316,11 @@ export async function handleClientImport(req, res, url) {
   }
   if (req.method === 'PUT' && url.pathname === '/api/client/import/file') {
     await importFile(req, res, url);
+    return true;
+  }
+  if (req.method === 'GET' && url.pathname === '/api/client/import/progress') {
+    const session = sessions.get(url.searchParams.get('session'));
+    json(res, 200, { upload:session?.transfer?.snapshot().upload });
     return true;
   }
   if (req.method === 'POST' && url.pathname === '/api/client/import/finish') {

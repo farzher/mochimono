@@ -1,5 +1,5 @@
 import { openConnection } from './client-shell.js';
-import { folderUploadProgress } from './folder-status.js';
+import { cloudFolderActivity } from './folder-status.js';
 
 const storagePane = document.querySelector('#storagePane');
 const sourceSection = document.querySelector('.storage-folders-section');
@@ -16,7 +16,7 @@ if (storagePane && sourceSection && backupSection) {
   let cloudStatusFailed = false;
   let nextUsageAt = 0, usageFailedAt = 0, locationsRequested = false, locationError;
   const cloudDetails = new Map();
-  let transferJob;
+  let transfer;
   let backups = [];
   let friendBackups = [];
   let shares = [];
@@ -118,12 +118,6 @@ if (storagePane && sourceSection && backupSection) {
     let value = Math.max(0, Number(number) || 0), unit = 0;
     while (value >= 1000 && unit < units.length - 1) { value /= 1000; unit++; }
     return `${value < 10 && unit ? value.toFixed(1) : Math.round(value)} ${units[unit]}`;
-  }
-  function duration(seconds) {
-    seconds = Math.round(seconds);
-    const minutes = Math.floor(seconds / 60);
-    if (!minutes) return `${seconds}s`;
-    return minutes < 60 ? `${minutes}m` : `${Math.floor(minutes / 60)}h ${minutes % 60}m`;
   }
   function age(value) {
     const time = new Date(value || 0).getTime();
@@ -234,7 +228,6 @@ if (storagePane && sourceSection && backupSection) {
         </span>
         <span class="managed-upload-track" data-transfer-meter aria-hidden="true"><i></i></span>
         <span class="managed-upload-note" data-transfer-note></span>
-        <span class="managed-upload-source" data-transfer-source></span>
       </span>` : ''}
       <span class="managed-storage-footer"><span class="managed-storage-status">${!warning || location.online ? `<span class="${location.online ? 'online' : 'offline'}">${status}</span>` : ''}${warnings.map(warning => `<span class="warning">${warning}</span>`).join('')}</span><span class="storage-chevron" aria-hidden="true">›</span></span>
     </button>`;
@@ -242,17 +235,12 @@ if (storagePane && sourceSection && backupSection) {
   function renderCloudTransfer() {
     const node = list.querySelector('[data-cloud-transfer]');
     if (!node) return;
-    const progress = transferJob?.status === 'running' ? transferJob.progress : null;
-    const transfer = folderUploadProgress(progress, bytes, duration);
-    node.hidden = !transfer;
+    node.hidden = !transfer?.amount;
     if (node.hidden) return;
-    for (const [field, text] of [['label', transfer.label], ['detail', transfer.files],
-      ['note', [transfer.amount, transfer.timing].filter(Boolean).join(' · ')],
-      ['source', [transfer.pending, transfer.source].filter(Boolean).join(' · ')]]) {
+    for (const [field, text] of [['label', transfer.label], ['detail', transfer.timing], ['note', transfer.amount]]) {
       const element = node.querySelector(`[data-transfer-${field}]`);
       if (element.textContent !== text) element.textContent = text;
     }
-    node.toggleAttribute('data-moving', Boolean(transfer.moving));
     node.toggleAttribute('data-indeterminate', transfer.fraction == null);
     const meter = node.querySelector('[data-transfer-meter]');
     if (transfer.fraction != null) meter.style.setProperty('--transfer-progress', `${transfer.fraction * 100}%`);
@@ -687,7 +675,9 @@ if (storagePane && sourceSection && backupSection) {
     const settings = event.detail?.state?.settings;
     const connectionChanged = settings && (settings.server !== localSettings?.server || settings.hasToken !== localSettings?.hasToken);
     if (settings) localSettings = settings;
-    transferJob = event.detail?.state?.job;
+    const job = event.detail?.state?.job;
+    const cloud = job?.status === 'running' && cloudFolderActivity(job.progress);
+    transfer = cloud?.amount ? cloud : event.detail.active.find(item => item.transfer)?.transfer;
     if (storagePane.hidden) return;
     if (connectionChanged && (settings.server !== cloudState?.settings?.server || settings.hasToken !== cloudState?.settings?.hasToken)) {
       cloudState = null;

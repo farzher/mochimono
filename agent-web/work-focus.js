@@ -14,6 +14,9 @@ function connect() {
   focused = nextFocus;
   stream = new EventSource(`/api/activity/events${focused ? '?focused=1' : ''}`);
   stream.addEventListener('change', () => window.dispatchEvent(new Event('mochimono:activity-refresh')));
+  stream.addEventListener('progress', event => {
+    window.dispatchEvent(new CustomEvent('mochimono:job-progress', { detail:JSON.parse(event.data) }));
+  });
   for (const type of ['catalog', 'previews']) stream.addEventListener(type, event => {
     document.querySelector('#filesFrame')?.contentWindow?.postMessage({ type:`mochimono-local-${type}`, data:event.data }, location.origin);
   });

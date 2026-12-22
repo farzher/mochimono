@@ -274,7 +274,7 @@ function backupJob(location, job) {
 }
 
 function renderFolders(folders) {
-  const key = JSON.stringify(folders.map(folder => [folder.path, folder.importId, folder.protected !== false]));
+  const key = JSON.stringify(folders.map(folder => [folder.path, folder.protected !== false]));
   if (key !== foldersRenderKey) {
     foldersRenderKey = key;
     for (const node of $('#folders').querySelectorAll(':scope > :not([data-browser-folder], #showFolderAdd)')) node.remove();
@@ -283,6 +283,7 @@ function renderFolders(folders) {
   for (const row of $('#folders').querySelectorAll('[data-folder-path]')) {
     const folder = folders.find(item => samePath(item.path, row.dataset.folderPath));
     if (!folder) continue;
+    row.dataset.folderImportId = Number(folder.importId) || 0;
     row.dataset.sourceScope = folder.scope === 'media' ? 'media' : 'all';
     row.dataset.backupSchedule = folder.backupSchedule || '';
     row.dataset.nextBackupAt = folder.nextBackupAt || '';
@@ -326,9 +327,14 @@ function renderFolderStatuses() {
   renderStorageFilesTotal();
   for(const row of $('#folders').querySelectorAll('[data-folder-path]')){
     const cached=folderStatsByPath.get(String(row.dataset.folderPath||'').replace(/[\\/]+$/,'').toLowerCase());
-    const stats = cached?.protected === (row.dataset.folderProtected === '1') ? cached : null;
+    let stats = cached?.protected === (row.dataset.folderProtected === '1') ? cached : null;
+    // Folder inventory refreshes much less often than the live job.
+    if (currentJob?.status === 'running' && samePath(currentJob.progress?.path, row.dataset.folderPath)) {
+      stats = { ...stats, progress:currentJob.progress, jobId:currentJob.id, cancelRequested:currentJob.cancelRequested,
+        waitingForIdle:false, retryAt:null, backupBlock:currentJob.progress.backupBlock };
+    }
     if (row.dataset.stoppingBackup) continue;
-    if (stats) renderSourceStats(row, stats);
+    if (stats?.files != null) renderSourceStats(row, stats);
     renderBackupTimes(row, stats);
     const stop = row.querySelector('[data-folder-stop]');
     if (stop) {

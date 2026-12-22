@@ -240,6 +240,10 @@ async function replaceManifest(id, rows) {
     tx.onerror = () => { db.close(); reject(tx.error); };
     tx.onabort = () => { db.close(); reject(tx.error || new Error('Could not save browser folder manifest')); };
   });
+  pruneLocations(id, rows);
+}
+
+function pruneLocations(id, rows) {
   const paths = new Map(rows.map(row => [row.path,row.hash]));
   for (const [hash,entries] of fileLocations) {
     const live = entries.filter(entry => entry.source.id !== id || paths.get(entry.row.path) === hash);
@@ -373,6 +377,21 @@ async function* filesUnder(handle, prefix = '', ignored = []) {
   }
 }
 
+async function* scanFiles(source, signal) {
+  let batch = [];
+  const read = async item => ({ ...item, file:await item.handle.getFile() });
+  for await (const item of filesUnder(source.handle, '', source.ignored || [])) {
+    signal.throwIfAborted();
+    if (source.scope !== 'all' && !mediaFile(null, item.path)) continue;
+    batch.push(item);
+    if (batch.length === 8) {
+      yield* await Promise.all(batch.map(read));
+      batch = [];
+    }
+  }
+  yield* await Promise.all(batch.map(read));
+}
+
 function libraryFile(row, source) {
   const rootPath = source.rootPath || source.name;
   const { ms, source:dateSource } = localDisplayDate(row.path, Number(row.lastModified), 0, null, rootPath);
@@ -480,12 +499,12 @@ async function syncSource(id, { userGesture = false, forceUpload = false } = {})
 
     // Discover and publish first. Local folders never send originals to localhost
     // just to identify them, and neither uploads nor image decoding gate access.
-    for await (const item of filesUnder(source.handle, '', source.ignored || [])) {
+    for await (const item of scanFiles(source, signal)) {
       signal.throwIfAborted();
-      if (source.scope !== 'all' && !mediaFile(null, item.path)) continue;
-      const file = await item.handle.getFile();
+      const { file } = item;
       const path = cleanRelative(item.path);
       const old = previous.get(path);
+      previous.delete(path);
       const same = old?.hash && Number(old.size) === file.size && Number(old.lastModified) === file.lastModified;
       const row = same ? { ...old } : {
         path, size:file.size, lastModified:file.lastModified,
@@ -507,8 +526,14 @@ async function syncSource(id, { userGesture = false, forceUpload = false } = {})
       progress({ scanned, transferred, skipped, current:path });
     }
     await flush();
-    changed ||= next.length !== previous.size;
-    if (changed) await replaceManifest(source.id, next);
+    // Changed rows were already written in batches. Delete only paths no longer present.
+    if (previous.size) {
+      changed = true;
+      await transaction([FILES], 'readwrite', ({ files }) => {
+        for (const path of previous.keys()) files.delete(`${source.id}\u0000${path}`);
+      });
+    }
+    if (changed) pruneLocations(source.id, next);
     let previewFiles = [];
     const cloudDirty = source.cloud && (changed || source.cloudDirty);
     const cloudDue = forceUpload || Date.now() - (Date.parse(source.lastCloudChecked) || 0) >= CLOUD_RECHECK_MS;
@@ -565,40 +590,58 @@ async function syncSource(id, { userGesture = false, forceUpload = false } = {})
         }
       }
       if (pendingUploads.length) started ??= await start();
-      let cursor = 0, nextModeCheck = Date.now() + 5000;
-      let uploadError = null;
-      await Promise.all(Array.from({ length:Math.min(1, pendingUploads.length) }, async () => {
-        while (cursor < pendingUploads.length && !uploadError) {
-          const { handle, row } = pendingUploads[cursor++];
-          try {
-            signal.throwIfAborted();
-            if (!forceUpload && Date.now() >= nextModeCheck) {
-              const currentMode = await request('/api/client/protection/settings', { signal });
-              if (currentMode.background === 'paused') throw new Error('Automatic backup paused');
-              nextModeCheck = Date.now() + 5000;
-            }
-            if (!await sourceById(source.id)) throw new Error('Folder removed');
-            const file = await handle.getFile();
-            if (file.size !== row.size || file.lastModified !== row.lastModified) throw new Error(`File changed: ${row.path}`);
-            progress({ phase:'uploading', scanned, transferred, total:pendingUploads.length, current:row.path }, transferred === 0);
-            const params = new URLSearchParams({ session:started.session, path:row.path,
-              mtime:new Date(file.lastModified || Date.now()).toISOString() });
-            const data = await request(`/api/client/import/file?${params}`, {
-              method:'PUT', headers:{ 'x-mochimono-file-mime':row.mime }, body:file, signal
-            });
-            if (row.hash !== data.hash) row.replacesHash = row.hash;
-            row.hash = data.hash;
-            row.contentHashReady = true;
-            row.cloudSynced = data.ignored !== true;
-            row.serverStored = data.serverStored;
-            await saveManifestBatch(source.id, [row]);
-            await publishSource(source, [row]);
-            transferred++;
-            progress({ phase:'uploading', scanned, transferred, total:pendingUploads.length, current:row.path });
-          } catch (error) { uploadError ||= error; }
+      let nextModeCheck = Date.now() + 5000;
+      let remainingBytes = pendingUploads.reduce((sum, { row }) => sum + row.size, 0);
+      let sentBytes = 0;
+      const reportUpload = (snapshot, force = false) => {
+        const total = sentBytes + remainingBytes;
+        const upload = { displayBytes:sentBytes, ...snapshot, estimatedBytes:total, totalBytes:remainingBytes ? null : total };
+        progress({ phase:'uploading', scanned, transferred, total:pendingUploads.length, upload }, force);
+      };
+      if (pendingUploads.length) reportUpload(null, true);
+      for (const { handle, row } of pendingUploads) {
+        signal.throwIfAborted();
+        if (!forceUpload && Date.now() >= nextModeCheck) {
+          const currentMode = await request('/api/client/protection/settings', { signal });
+          if (currentMode.background === 'paused') throw new Error('Automatic backup paused');
+          nextModeCheck = Date.now() + 5000;
         }
-      }));
-      if (uploadError) throw uploadError;
+        if (!await sourceById(source.id)) throw new Error('Folder removed');
+        const file = await handle.getFile();
+        if (file.size !== row.size || file.lastModified !== row.lastModified) throw new Error(`File changed: ${row.path}`);
+        const params = new URLSearchParams({ session:started.session, path:row.path,
+          mtime:new Date(file.lastModified || Date.now()).toISOString() });
+        // The browser PUT only stages the file locally. Measure the agent's Cloud stream.
+        const poll = new AbortController();
+        const sample = async () => {
+          try {
+            const { upload } = await request(`/api/client/import/progress?session=${encodeURIComponent(started.session)}`, { signal:poll.signal });
+            if (upload && !poll.signal.aborted) reportUpload(upload);
+          } catch {}
+          if (!poll.signal.aborted) timer = setTimeout(sample, 600);
+        };
+        let timer = setTimeout(sample, 600);
+        let data;
+        try {
+          data = await request(`/api/client/import/file?${params}`, {
+            method:'PUT', headers:{ 'x-mochimono-file-mime':row.mime }, body:file, signal
+          });
+        } finally {
+          clearTimeout(timer);
+          poll.abort();
+        }
+        remainingBytes -= row.size;
+        sentBytes = data.upload?.sentBytes || 0;
+        if (row.hash !== data.hash) row.replacesHash = row.hash;
+        row.hash = data.hash;
+        row.contentHashReady = true;
+        row.cloudSynced = data.ignored !== true;
+        row.serverStored = data.serverStored;
+        await saveManifestBatch(source.id, [row]);
+        await publishSource(source, [row]);
+        transferred++;
+        reportUpload(data.upload, transferred === pendingUploads.length);
+      }
       if (started) await request(`/api/client/import/finish?session=${encodeURIComponent(started.session)}`, { method:'POST', signal });
       previewFiles = [...pendingUploads, ...newlyLinked];
     }

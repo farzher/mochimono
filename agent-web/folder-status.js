@@ -30,10 +30,11 @@ export function setRelativeTime(node, value) {
   if (node.textContent !== text) node.textContent = text;
 }
 
-export function browserFolderProgress({ state, phase, scanned, transferred, total }) {
+export function browserFolderProgress({ state, phase, scanned, transferred, total, upload }) {
   if (state === 'queued') return { label:'Queued', detail:'' };
   if (phase === 'checking-backup') return { label:'Checking backup', detail:'' };
   if (phase === 'linking-backup') return { label:'Linking existing copies', detail:'' };
+  if (phase === 'uploading' && upload) return folderUploadProgress({ upload });
   if (phase === 'uploading' || phase === 'saving-previews') {
     const label = phase === 'uploading' ? 'Uploading originals' : 'Saving previews';
     return {
@@ -70,42 +71,46 @@ export function cloudBatchDetail(progress) {
   return waitingForServer(progress) ? 'Waiting for server' : '';
 }
 
-export function cloudFolderActivity(progress) {
-  const files = progress?.backupFiles;
-  if (!files?.total) return null;
-  const { phase } = progress;
-  if (!['Uploading to Cloud', 'Retrying upload', 'Checking Cloud copies', 'Retrying Cloud check', 'Saving Cloud changes', 'Retrying Cloud changes'].includes(phase) && !(phase === 'Hashing' && progress.upload)) return null;
-  const label = phase === 'Uploading to Cloud' ? 'Uploading originals' : phase;
-  return { label, fraction:files.known ? files.done / files.total : null,
-    detail:[fileCount(files), cloudBatchDetail(progress)].filter(Boolean).join(' · ') };
+const uploadPhases = new Set(['Uploading to Cloud', 'Retrying upload', 'Checking Cloud copies',
+  'Retrying Cloud check', 'Saving Cloud changes', 'Retrying Cloud changes', 'Hashing']);
+
+function transferSize(bytes) {
+  if (!bytes) return '0 MB';
+  const units = ['B', 'KB', 'MB', 'GB', 'TB', 'PB'];
+  let unit = 0;
+  while (bytes >= 1000 && unit < units.length - 1) { bytes /= 1000; unit++; }
+  return `${bytes.toFixed(unit >= 3 ? 2 : unit ? 1 : 0)} ${units[unit]}`;
 }
 
-function fileCount(files) {
-  return files.known ? `${files.done.toLocaleString()} / ${files.total.toLocaleString()} files` :
-    `${files.done.toLocaleString()} files backed up`;
-}
-
-export function folderUploadProgress(progress, bytes, duration) {
-  const upload = progress?.upload;
-  if (!upload) return null;
-  const { doneBytes, sentBytes, totalBytes, speedBps, etaSeconds, lastByteAt, stalledOn, current, concurrent } = upload;
+export function folderUploadProgress(progress) {
+  if (!progress?.upload) return null;
+  const { displayBytes:sentBytes, totalBytes, estimatedBytes, speedBps, lastByteAt } = progress.upload;
+  const warning = progress.upload.stalledOn === 'idle' ? 'Waiting for idle'
+    : progress.phase?.startsWith('Retrying') ? 'Retrying…' : cloudBatchDetail(progress);
+  const total = totalBytes ?? estimatedBytes;
+  const amount = total > 0
+    ? `${transferSize(sentBytes)} / ${totalBytes == null ? '≈' : ''}${transferSize(total)}`
+    : `${transferSize(sentBytes)} sent`;
+  const rate = Date.now() - lastByteAt < 8000 ? speedBps : 0;
   const files = progress.backupFiles;
-  const age = (Date.now() - lastByteAt) / 1000;
-  const confirming = stalledOn === 'response' && (sentBytes === totalBytes || age >= 2);
-  const label = confirming ? 'Confirming' : progress.phase === 'Uploading to Cloud' ? 'Uploading' : progress.phase;
-  // The bar always tracks confirmed paths. Byte totals become known later;
-  // switching units at that point would move the bar backwards for videos.
-  const fraction = files.known && files.total ? files.done / files.total : null;
-  const amount = `${bytes(doneBytes)}${totalBytes == null ? '' : ` / ${bytes(totalBytes)}`} confirmed`;
-  const warning = cloudBatchDetail(progress) || ({ idle:'Waiting for idle', source:'Waiting for source drive',
-    request:'Waiting on upload stream' }[stalledOn]);
-  const moving = concurrent > 0 && age < 2 && !warning;
-  const rate = speedBps > 0 ? `${bytes(speedBps)}/s` : '';
-  const eta = moving && !confirming && etaSeconds >= 10 ? `~${duration(etaSeconds)} left` : '';
-  const pending = sentBytes > doneBytes ? `${bytes(sentBytes - doneBytes)} sent, awaiting confirmation` : '';
-  const source = concurrent > 1 ? `${concurrent} uploads` : current;
-  return { label, amount, files:fileCount(files), moving, fraction, source, pending,
-    timing:[rate, eta, warning].filter(Boolean).join(' · ') };
+  const fraction = total > 0 ? Math.min(1, sentBytes / total) : files?.known && files.total ? files.done / files.total : null;
+  const timing = warning || `${transferSize(rate)}/s`;
+  return { label:'Uploading originals', detail:`${amount} · ${timing}`, amount, timing,
+    fraction };
+}
+
+export function cloudFolderActivity(progress) {
+  if (progress?.phase === 'Preparing previews' && progress.total > 0) {
+    return { label:'Preparing previews', fraction:progress.checked / progress.total,
+      detail:`${progress.checked.toLocaleString()} / ${progress.total.toLocaleString()} files` };
+  }
+  const files = progress?.backupFiles;
+  if (!files?.total || !uploadPhases.has(progress.phase) || progress.coverage) return null;
+  const warning = progress.phase.startsWith('Retrying') ? 'Retrying…' : cloudBatchDetail(progress);
+  if (progress.upload) return folderUploadProgress(progress);
+  if (progress.phase === 'Hashing') return null;
+  return { label:'Checking backups', fraction:files.known ? files.done / files.total : null,
+    detail:warning || (files.known ? `${files.done.toLocaleString()} / ${files.total.toLocaleString()} files` : '') };
 }
 
 export function folderThumbnailProgress(folder) {
@@ -116,16 +121,15 @@ export function folderThumbnailProgress(folder) {
   const offline = folder.available === false || folder.previewPhase === 'unavailable';
   const retrying = folder.previewPhase === 'waiting';
   const status = offline || retrying ? 'blocked' : folder.previewWaiting || folder.previewDriveBlocked ? 'queued' : 'running';
-  const checking = ['checking', 'discovering'].includes(folder.previewPhase) && !active && !queued;
   const label = offline ? 'Drive offline' : retrying ? 'Waiting to retry thumbnails'
     : folder.previewDriveBlocked ? 'Waiting for drive' : folder.previewWaiting ? 'Waiting for idle'
-    : checking ? 'Checking local thumbnails' : 'Local thumbnails';
+    : 'Preparing previews';
   const total = folder.previewTotalKnown ? Number(folder.previewTotal) || 0 : 0;
   const verified = Number(folder.previewReady ?? folder.previewProcessed) || 0;
   const ready = total ? Math.min(verified, total) : verified;
   const failed = Number(folder.previewFailed) || 0;
   const detail = total ? `${ready.toLocaleString()} / ${total.toLocaleString()}`
-    : folder.previewTotalKnown ? '' : 'Counting media…';
+    : ready ? `${ready.toLocaleString()} ready` : folder.previewTotalKnown ? '' : 'Counting media…';
   return { label, detail, failed, total, ready, active, queued, status, waiting:status !== 'running', fraction:total ? ready / total : null };
 }
 

@@ -266,17 +266,28 @@ let activityTimer = null;
 let activitySampling = false;
 let lastActivityStamp = '';
 let lastActivityPing = 0;
+let lastInventorySample = 0;
+let lastProgress;
 
 async function sampleActivity() {
   if (activitySampling || !activityListeners.size) return;
   activitySampling = true;
   try {
     const job = currentJob();
+    // The job publishes immutable progress snapshots. Stream only the latest one;
+    // don't rebuild settings, history and folder inventory for every byte update.
+    if (job?.status === 'running' && job.progress && job.progress !== lastProgress) {
+      lastProgress = job.progress;
+      const data = JSON.stringify({ id:job.id, progress:job.progress });
+      for (const send of activityListeners) send(`event: progress\ndata: ${data}\n\n`);
+    }
+    if (Date.now() - lastInventorySample < 1400) return;
+    lastInventorySample = Date.now();
     const remote = thumbnailAgentStatus();
     const local = (await providerThumbs()).providerThumbnailQueueStatus();
     const browse = settings.browseFolders.length ? (await browseFolders()).browseActivityStamp() : [];
     const background = backgroundWorkStatus();
-    const stamp = JSON.stringify([job?.id, job?.status, job?.progress?.updatedAt, job?.queue?.map(item => item.id),
+    const stamp = JSON.stringify([job?.id, job?.status, job?.cancelRequested, job?.background, job?.queue?.map(item => item.id),
       remote.active, remote.pendingUploads, remote.urgent, remote.queued, remote.cloudWaiting,
       local.active, local.urgent, local.background,
       background.mode, background.allowed, browse, folderSyncActivityStamp(), settings.server, Boolean(settings.token),
@@ -304,7 +315,7 @@ function streamActivity(res, focused) {
   };
   const unsubscribe = subscribeLocalCatalogStream(send);
   activityListeners.add(send);
-  activityTimer ||= setInterval(sampleActivity, 1500);
+  activityTimer ||= setInterval(sampleActivity, 500);
   activityTimer.unref();
   res.once('close', () => {
     activityListeners.delete(send);

@@ -144,19 +144,30 @@ function render(localState, stats) {
     : unchecked.length ? 'Backup pending'
     : 'Backups up to date';
   const cloudTone = !hasBackupFolders ? '' : cloudTitle === 'Backups up to date' ? 'good' : 'needs';
-  const strip = (title, tone) => `<div class="backup-status-strip ${tone}"><strong>${esc(title)}</strong>${coverageDetail ? `<p>${esc(coverageDetail)}</p>` : ''}</div>`;
+  function showStatus(title, tone) {
+    update(health, '<div class="backup-status-strip"><strong></strong><p></p><progress max="1" aria-label="Upload progress"></progress></div>');
+    const strip = health.firstElementChild;
+    strip.className = `backup-status-strip ${tone}`;
+    const [heading, detail, bar] = strip.children;
+    if (heading.textContent !== title) heading.textContent = title;
+    if (detail.textContent !== coverageDetail) detail.textContent = coverageDetail;
+    detail.hidden = !coverageDetail;
+    bar.hidden = !activity?.amount;
+    if (activity?.fraction != null) bar.value = activity.fraction;
+    else bar.removeAttribute('value');
+  }
   if (!showCoverage) {
     section.hidden = health.hidden = false;
     counts.hidden = toggle.hidden = true;
     setDetailsOpen(false);
-    update(health, strip(working ? workingTitle : cloudTitle, working ? 'working' : cloudTone));
+    showStatus(working ? workingTitle : cloudTitle, working ? 'working' : cloudTone);
     window.dispatchEvent(new CustomEvent('mochimono:backup-state', {detail:model}));
     return;
   }
   if (!summary) {
     const loading = coverage?.summaryPending;
     health.hidden = false;
-    update(health, strip(working ? workingTitle : loading ? 'Loading protection details…' : cloudTitle, working || loading ? 'working' : cloudTone));
+    showStatus(working ? workingTitle : loading ? 'Loading protection details…' : cloudTitle, working || loading ? 'working' : cloudTone);
     const details = [coverage?.summaryError && failureDetails('Protection summary unavailable',coverage.summaryError),
       model.coverageError && failureDetails('Protection check did not finish',model.coverageError)].filter(Boolean);
     counts.hidden = true;
@@ -184,7 +195,7 @@ function render(localState, stats) {
   const tone = working ? 'working' : unchecked.length || coveragePending || model.coverageError ? 'needs'
     : needsAttention || paused ? 'needs' : total ? 'good' : '';
   health.hidden = !title;
-  update(health, title ? `<div class="backup-status-strip ${tone}"><strong>${esc(title)}</strong>${coverageDetail ? `<p>${esc(coverageDetail)}</p>` : ''}</div>` : '');
+  showStatus(title, tone);
   counts.hidden = !total || Boolean(unchecked.length) || coveragePending;
   update(counts, [
     fileCount(met, 'backed up', 'protected', { total }),
