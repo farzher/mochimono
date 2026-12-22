@@ -501,7 +501,7 @@ async function handleCoreApi(req, res, url) {
   json(res, 404, { error: 'Not found' });
 }
 
-await initializePacks();
+await initializePacks(THUMB_VERSION);
 if (process.env.MOCHIMONO_S3_BUCKET) await initializeQuota();
 await initializeTier(DATA_DIR,db,packs,libraryMutation);
 const server = http.createServer({ requestTimeout:30 * 60_000 }, async (req, res) => {
@@ -522,7 +522,7 @@ const server = http.createServer({ requestTimeout:30 * 60_000 }, async (req, res
       if (req.url === commitRoute || req.url === probeRoute) {
         activeUploads++;
         try {
-          if (!await libraryMutation(()=>ingest(req,res))) json(res,405,{error:'Invalid ingest method'});
+          if (!await ingest(req,res)) json(res,405,{error:'Invalid ingest method'});
           return;
         } finally { activeUploads--; lastUploadAt = Date.now(); }
       }
