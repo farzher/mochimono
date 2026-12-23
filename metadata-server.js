@@ -242,7 +242,6 @@ export async function handleMetadata(req, res, url) {
   const isRoute = url.pathname === '/api/catalog' ||
     url.pathname === '/api/catalog/version' ||
     url.pathname === '/api/file-dates' ||
-    url.pathname === '/api/import-roots' ||
     url.pathname.startsWith('/api/media-metadata') ||
     url.pathname.startsWith('/api/provenance/') ||
     Boolean(detailsMatch) ||
@@ -271,31 +270,6 @@ export async function handleMetadata(req, res, url) {
   }
   if (req.method === 'POST' && url.pathname === '/api/file-dates') {
     json(res, 200, { dates: dateRows(cleanHashes(await readJson(req, 512 * 1024))) });
-    return true;
-  }
-  if (req.method === 'POST' && url.pathname === '/api/import-roots') {
-    const body = await readJson(req, 128 * 1024);
-    if (!Array.isArray(body.roots) || body.roots.length > 100) throw Object.assign(new Error('roots must be an array of at most 100 entries'), { status: 400 });
-    const upsert = db.prepare(`
-      INSERT INTO import_roots(import_id, device_name, root_path, updated_at) VALUES(?, ?, ?, ?)
-      ON CONFLICT(import_id) DO UPDATE SET device_name=excluded.device_name, root_path=excluded.root_path, updated_at=excluded.updated_at
-      WHERE import_roots.device_name IS NOT excluded.device_name OR import_roots.root_path IS NOT excluded.root_path
-    `);
-    const timestamp = now();
-    let changed = 0;
-    try {
-      db.exec('BEGIN IMMEDIATE');
-      for (const item of body.roots) {
-        const importId = Number(item.importId);
-        if (!Number.isInteger(importId) || importId < 1 || !db.prepare('SELECT 1 FROM imports WHERE id = ?').get(importId)) continue;
-        changed += Number(upsert.run(importId, String(item.deviceName || '').slice(0, 200), String(item.rootPath || '').slice(0, 2000), timestamp).changes || 0);
-      }
-      db.exec('COMMIT');
-    } catch (error) {
-      try { db.exec('ROLLBACK'); } catch {}
-      throw error;
-    }
-    json(res, 200, { ok: true, count: changed });
     return true;
   }
   if (req.method === 'GET' && url.pathname === '/api/media-metadata/missing') {

@@ -1,26 +1,19 @@
-let canceled = false;
-const children = new Set();
-const HASH_RE = /^[a-f0-9]{64}$/;
+import { baseMap } from './experimental-base-map.js';
+import { colorMap, loadColors } from './experimental-color-map.js';
+
 const FAMILY_WORKER = './ai-family-engine-worker.js';
 const FLOW_WORKER = './ai-global-sort-worker-v6.js';
-const BASE_LAYOUT_WORKER = './experimental-layout-worker-v1.js';
 const REV = 'shared-family-v1';
 
 const post = (type, payload = {}) => self.postMessage({ type, ...payload });
-const abort = () => { if (canceled) throw new DOMException('Aborted', 'AbortError'); };
 
 function callWorker(path, message, prefix = '') {
   return new Promise((resolve, reject) => {
     const url = new URL(path, import.meta.url);
     url.searchParams.set('v', REV);
     const worker = new Worker(url, { type:'module' });
-    children.add(worker);
-    let done = false;
     const finish = (fn, value) => {
-      if (done) return;
-      done = true;
-      children.delete(worker);
-      try { worker.terminate(); } catch {}
+      worker.terminate();
       fn(value);
     };
     worker.onerror = event => finish(reject, new Error(event.message || 'Experimental child worker failed'));
@@ -56,57 +49,31 @@ function groupsFromIds(ids, count) {
   return [...grouped.values()].filter(group => group.length > 1);
 }
 
-function basePositions(order, count) {
-  const positions = new Int32Array(count);
-  positions.fill(1e9);
-  for (let position = 0; position < order.length; position++) {
-    const index = Number(order[position]);
-    if (index >= 0 && index < count) positions[index] = position;
+
+function orderedIndexes(media, order) {
+  const byHash = new Map(media.map((item,index) => [item.hash,index]));
+  const indexes = [];
+  const seen = new Uint8Array(media.length);
+  for (const hash of order) {
+    const index = byHash.get(hash);
+    if (index == null || seen[index]) continue;
+    indexes.push(index);
+    seen[index] = 1;
   }
-  for (let index = 0; index < count; index++) if (positions[index] === 1e9) positions[index] = order.length + index;
-  return positions;
+  for (let index = 0; index < media.length; index++) if (!seen[index]) indexes.push(index);
+  return indexes;
 }
 
-function consolidateGrid(result, familyResult, media) {
-  const original = Array.from(result?.order || [], Number);
-  if (original.length !== media.length) return result;
-  const groups = groupsFromIds(familyResult?.familyIds, media.length);
-  if (!groups.length) return { ...result, detail:`${result.detail || 'Experimental grid'} · shared families ready` };
-  const positions = basePositions(original, media.length);
-  const groupOf = new Int32Array(media.length); groupOf.fill(-1);
-  groups.forEach((group, id) => group.forEach(index => { groupOf[index] = id; }));
-  const seen = new Uint8Array(groups.length);
-  const output = [];
-  for (const item of original) {
-    const id = groupOf[item];
-    if (id < 0) { output.push(item); continue; }
-    if (seen[id]) continue;
-    seen[id] = 1;
-    output.push(...groups[id].slice().sort((a, b) => positions[a] - positions[b] || a - b));
+function familyQuilt(media, {familyIds, order}) {
+  const groups = new Map(), singles = [];
+  for (const index of orderedIndexes(media, order)) {
+    const id = familyIds[index];
+    if (id < 0) singles.push(index);
+    else {
+      if (!groups.has(id)) groups.set(id, []);
+      groups.get(id).push(index);
+    }
   }
-  return {
-    ...result,
-    order:Uint32Array.from(output),
-    detail:`${result.detail || 'Experimental grid'} · ${groups.length.toLocaleString()} shared families locked`
-  };
-}
-
-function familyQuilt(media, familyResult) {
-  const groups = groupsFromIds(familyResult?.familyIds, media.length);
-  const byHash = new Map(media.map((item, index) => [String(item.hash), index]));
-  const positions = new Int32Array(media.length); positions.fill(1e9);
-  const familyOrder = Array.isArray(familyResult?.order) ? familyResult.order : [];
-  for (let position = 0; position < familyOrder.length; position++) {
-    const index = byHash.get(String(familyOrder[position]));
-    if (index != null) positions[index] = position;
-  }
-  for (let index = 0; index < media.length; index++) if (positions[index] === 1e9) positions[index] = familyOrder.length + index;
-
-  for (const group of groups) group.sort((a, b) => positions[a] - positions[b] || a - b);
-  groups.sort((a, b) => positions[a[Math.floor(a.length / 2)]] - positions[b[Math.floor(b.length / 2)]] || b.length - a.length || a[0] - b[0]);
-  const grouped = new Uint8Array(media.length);
-  for (const group of groups) for (const index of group) grouped[index] = 1;
-  const singles = Array.from({ length:media.length }, (_, index) => index).filter(index => !grouped[index]).sort((a, b) => positions[a] - positions[b] || a - b);
 
   const worldW = Math.max(18, Math.ceil(Math.sqrt(media.length * 1.55)));
   const x = new Float32Array(media.length), y = new Float32Array(media.length), renderW = new Float32Array(media.length), renderH = new Float32Array(media.length), labels = [];
@@ -125,7 +92,7 @@ function familyQuilt(media, familyResult) {
     px += width + 1;
     rowH = Math.max(rowH, height);
   };
-  for (const group of groups) place(group, group.length >= 3 ? `Family · ${group.length}` : '');
+  for (const group of groups.values()) place(group, group.length >= 3 ? `Family · ${group.length}` : '');
   if (singles.length) {
     if (px) { px = 0; py += rowH + 1; rowH = 0; }
     const height = Math.ceil(singles.length / worldW);
@@ -138,8 +105,7 @@ function familyQuilt(media, familyResult) {
   }
   return {
     kind:'map', x, y, renderW, renderH, worldW, worldH:Math.max(1, py + rowH + 1), labels,
-    skipDensify:true,
-    detail:`Family Quilt · ${groups.length.toLocaleString()} shared families`
+    detail:`Family Quilt · ${groups.size.toLocaleString()} shared families`
   };
 }
 
@@ -161,24 +127,23 @@ function compactMap(result, familyResult, media) {
 
   let worldW = Math.max(1, Math.ceil(Number(result.worldW) || 1));
   let worldH = Math.max(1, Math.ceil(Number(result.worldH) || 1));
-  const metas = units.map((group, id) => {
+  const metas = units.map((group) => {
     let x = 0, y = 0, count = 0;
     for (const index of group) {
       const px = Number(result.x[index]), py = Number(result.y[index]);
       if (Number.isFinite(px) && Number.isFinite(py) && px >= 0 && py >= 0) { x += px; y += py; count++; }
     }
-    return { id, group, cx:count ? x / count : worldW / 2, cy:count ? y / count : worldH / 2 };
+    return { group, cx:count ? x / count : worldW / 2, cy:count ? y / count : worldH / 2 };
   }).sort((a, b) => b.group.length - a.group.length || a.cy - b.cy || a.cx - b.cx);
 
   const extra = Math.max(8, Math.ceil(Math.sqrt(media.length) * .08));
   worldW += extra; worldH += extra;
   let used = new Uint8Array(worldW * worldH);
-  const xout = new Float32Array(media.length), yout = new Float32Array(media.length);
-  xout.fill(-1); yout.fill(-1);
+
+  const rows = [];
   for (const meta of metas) {
-    abort();
     const size = meta.group.length;
-    const width = Math.max(1, Math.ceil(Math.sqrt(size * 1.3)));
+    const width = size === 1 ? 1 : Math.ceil(Math.sqrt(size * 1.3));
     const height = Math.max(1, Math.ceil(size / width));
     const wantedX = Math.round(meta.cx - width / 2), wantedY = Math.round(meta.cy - height / 2);
     let found = null;
@@ -194,69 +159,89 @@ function compactMap(result, familyResult, media) {
     }
     const [x, y] = found;
     occupy(used, x, y, width, height, worldW);
-    const members = meta.group.slice().sort((a, b) => Number(result.y[a]) - Number(result.y[b]) || Number(result.x[a]) - Number(result.x[b]) || a - b);
-    for (let position = 0; position < members.length; position++) {
-      xout[members[position]] = x + (position % width);
-      yout[members[position]] = y + Math.floor(position / width);
+
+    meta.group.sort((a,b) => result.y[a] - result.y[b] || result.x[a] - result.x[b] || a - b);
+    for (let p = 0; p < size; p++) {
+      const row = rows[y + Math.floor(p / width)] ??= [];
+      row[x + p % width] = meta.group[p];
     }
   }
-  return {
-    ...result,
-    x:xout, y:yout, worldW, worldH, preserveRows:true,
-    detail:`${result.detail || 'Experimental map'} · ${groups.length.toLocaleString()} shared families locked`
-  };
+  const detail = `${result.detail} · ${groups.length.toLocaleString()} shared families locked`;
+  return packRows(rows, media, detail);
 }
 
-async function mosaic(media, columns, familyResult) {
+function packRows(rows, media, detail) {
+  const gap = .018;
+  const ratios = media.map(item => Math.max(1, item.width) / Math.max(1, item.height));
+  const widths = ratios.map(ratio => Math.max(.5, Math.min(2, ratio)));
+  const packed = [];
+  let innerWidth = 12;
+  for (const row of rows) {
+    if (!row) continue;
+    const indexes = row.filter(Number.isInteger);
+    const sum = indexes.reduce((value,index) => value + widths[index], 0);
+    const gaps = gap * (indexes.length - 1);
+    innerWidth = Math.max(innerWidth, sum + gaps);
+    packed.push({indexes, sum, gaps});
+  }
+  const x = new Float32Array(media.length), y = new Float32Array(media.length);
+  const renderW = new Float32Array(media.length), renderH = new Float32Array(media.length);
+  let top = .5;
+  for (const {indexes, sum, gaps} of packed) {
+    const height = Math.min(1.08, (innerWidth - gaps) / sum);
+    let left = .5 + Math.max(0, (innerWidth - sum * height - gaps) / 2);
+    for (const index of indexes) {
+      const boxW = widths[index] * height;
+      x[index] = left + boxW / 2 - .5;
+      y[index] = top + height / 2 - .5;
+      renderW[index] = Math.min(boxW, height * ratios[index]);
+      renderH[index] = Math.min(height, boxW / ratios[index]);
+      left += boxW + gap;
+    }
+    top += height + gap;
+  }
+  return { kind:'map', x, y, renderW, renderH, worldW:innerWidth+1, worldH:top-gap+.5,
+    labels:[], detail:`${detail} · tight aspect packing` };
+}
+
+async function mosaic(media, familyIds) {
   const flow = await callWorker(FLOW_WORKER, { action:'sort', payload:{ mode:'flow', media } }, 'Mosaic · ');
-  abort();
-  const byHash = new Map(media.map((item, index) => [String(item.hash), index]));
-  const order = (flow.order || []).map(hash => byHash.get(String(hash))).filter(Number.isInteger);
-  const seen = new Uint8Array(media.length);
-  for (const index of order) seen[index] = 1;
-  for (let index = 0; index < media.length; index++) if (!seen[index]) order.push(index);
-  return consolidateGrid({ kind:'grid', order:Uint32Array.from(order), detail:`2D Mosaic · ${Math.max(2, Number(columns) || 8)} columns` }, familyResult, media);
+  const groups = new Map(), blocks = [];
+  for (const index of orderedIndexes(media, flow.order)) {
+    const id = familyIds[index];
+    if (id < 0) { blocks.push(index); continue; }
+    if (!groups.has(id)) {
+      const group = [];
+      groups.set(id, group);
+      blocks.push(group);
+    }
+    groups.get(id).push(index);
+  }
+  const detail = groups.size ? `${groups.size.toLocaleString()} shared families locked` : 'shared families ready';
+  return { kind:'grid', order:Uint32Array.from(blocks.flat()), detail };
 }
 
-async function baseMap(payload, familyResult, media) {
-  const base = await callWorker(BASE_LAYOUT_WORKER, { action:'build', payload }, 'Layout · ');
-  abort();
-  return compactMap(base, familyResult, media);
-}
-
-async function build(payload) {
-  const mode = String(payload?.mode || 'mosaic');
-  const media = (Array.isArray(payload?.media) ? payload.media : []).filter(item => HASH_RE.test(String(item?.hash || '')));
-  if (!media.length) return { kind:'grid', order:new Uint32Array(), detail:'No media' };
-  const familyResult = await callWorker(FAMILY_WORKER, { action:'build', payload:{ media } }, 'Families · ');
-  abort();
+async function build({mode, media}) {
+  const families = callWorker(FAMILY_WORKER, { action:'build', payload:{ media } }, 'Families · ');
+  if (mode === 'color-map') {
+    const [colors, result] = await Promise.all([loadColors(media), families]);
+    return colorMap(media, colors, result, groupsFromIds(result.hardIds, media.length));
+  }
+  const result = await families;
   post('progress', { done:media.length, total:media.length, detail:`Building ${mode.replaceAll('-', ' ')} with shared families…`, stage:'layout' });
-  if (mode === 'mosaic') return mosaic(media, payload.columns, familyResult);
-  if (mode === 'family-quilt') return familyQuilt(media, familyResult);
-  if (mode === 'atlas' || mode === 'time-appearance') return baseMap({ ...payload, media }, familyResult, media);
+  if (mode === 'mosaic') return mosaic(media, result.familyIds);
+  if (mode === 'family-quilt') return familyQuilt(media, result);
+  if (mode === 'atlas' || mode === 'time-appearance') return compactMap(await baseMap(mode, media), result, media);
   throw new Error(`Unknown experimental layout: ${mode}`);
 }
 
-self.onmessage = async event => {
-  const data = event.data || {};
-  if (data.action === 'cancel') {
-    canceled = true;
-    for (const worker of children) { try { worker.postMessage({ action:'cancel' }); } catch {} try { worker.terminate(); } catch {} }
-    children.clear();
-    return;
-  }
+self.onmessage = async ({data}) => {
   if (data.action !== 'build') return;
-  canceled = false;
   try {
-    const result = await build(data.payload || {});
-    abort();
-    const transfer = [];
-    for (const key of ['order','x','y','renderW','renderH']) if (result[key]?.buffer) transfer.push(result[key].buffer);
-    self.postMessage({ type:'result', result }, transfer);
+    const result = await build(data.payload);
+    const transfer = result.kind === 'grid' ? [result.order] : [result.x, result.y, result.renderW, result.renderH];
+    self.postMessage({ type:'result', result }, transfer.map(array => array.buffer));
   } catch (error) {
-    post('error', { error:error?.name === 'AbortError' ? 'Canceled' : String(error?.message || error), aborted:error?.name === 'AbortError' });
-  } finally {
-    for (const worker of children) { try { worker.terminate(); } catch {} }
-    children.clear();
+    post('error', { error:String(error.message || error) });
   }
 };

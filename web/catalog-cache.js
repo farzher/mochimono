@@ -1,4 +1,4 @@
-import './startup-geometry.js';
+import { active as viewingMap, waitForClose } from './experimental-performance-guard.js';
 import { fileKind, isVisualMedia } from './search-query.js';
 
 const DB_NAME = 'mochimono-library';
@@ -64,8 +64,7 @@ function mergeGeometry(file) {
   const mime = String(file.mime || '').toLowerCase();
   if (!/^(image|video)\//.test(mime) && !MEDIA_EXTENSIONS.has(String(file.filename || '').toLowerCase().split('.').at(-1))) return file;
   const hash = String(file.hash || '');
-  const startup = window.mochimonoStartupGeometry?.get?.(hash);
-  const geometry = startup?.width && startup?.height ? startup : pendingGeometry.get(hash) || records.get(hash);
+  const geometry = pendingGeometry.get(hash) || records.get(hash);
   return Number(geometry?.width) > 0 && Number(geometry?.height) > 0
     ? { ...file, width:geometry.width, height:geometry.height } : file;
 }
@@ -107,8 +106,22 @@ function load(showOpeningPage) {
   return loadPromise;
 }
 
+let pendingSave;
+
 function save(files, options = {}) {
-  return enqueueWrite(() => saveNow(files, options));
+  if (pendingSave) {
+    pendingSave.files = files;
+    pendingSave.options = options;
+    return pendingSave.promise;
+  }
+  if (!viewingMap) return enqueueWrite(() => saveNow(files, options));
+  const job = pendingSave = { files, options };
+  job.promise = waitForClose().then(() => {
+    if (pendingSave !== job) return;
+    pendingSave = null;
+    return enqueueWrite(() => saveNow(job.files, job.options));
+  });
+  return job.promise;
 }
 
 async function saveNow(files, options) {
@@ -177,7 +190,8 @@ async function saveNow(files, options) {
 
 function scheduleGeometryWrite() {
   if (geometryJob) return;
-  const run = () => {
+  const run = async () => {
+    if (viewingMap) await waitForClose();
     geometryJob = 0;
     enqueueWrite(flushDimensions).catch(() => {});
   };
@@ -216,6 +230,7 @@ function rememberDimensions(hash, width, height) {
 }
 
 function clear() {
+  pendingSave = null;
   if (geometryJob) {
     if ('cancelIdleCallback' in window) cancelIdleCallback(geometryJob);
     else clearTimeout(geometryJob);

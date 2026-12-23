@@ -1,3 +1,4 @@
+import { dimensions, rememberDimensions as recordDimensions } from './geometry-bootstrap.js';
 import { previewUrl } from './preview-url.js';
 import { hostedPreviewBlob } from './hosted-cache.js';
 
@@ -20,7 +21,6 @@ const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
 
 const states = new Map();
 const cardsByHash = new Map();
-const dimensions = new Map();
 const nearby = new Set();
 const observedVisible = new Set();
 let prioritized = new Set();
@@ -94,11 +94,8 @@ function rememberDimensions(hash, width, height) {
   width = Number(width) || 0;
   height = Number(height) || 0;
   if (!hash || width <= 0 || height <= 0) return;
-  const previous = dimensions.get(hash);
-  if (previous?.width === width && previous?.height === height) return;
-  dimensions.set(hash, { width, height });
+  if (!recordDimensions(hash, width, height)) return;
   for (const card of cardsByHash.get(hash) || []) applyDimensions(card, width, height);
-  try { window.mochimonoCatalogCache?.rememberDimensions?.(hash, width, height); } catch {}
 }
 
 function indexCard(card) {

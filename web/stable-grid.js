@@ -1,3 +1,4 @@
+import { clearGeometryRefresh, enrichGeometry } from './geometry-bootstrap.js';
 import { nameRailEntries, nameRailLabel } from './rail-hover.js';
 import { renderBackupBadge } from './backup-badge.js';
 
@@ -858,6 +859,7 @@ function setModel(snapshot) {
 }
 
 function release() {
+  clearGeometryRefresh();
   generation++;
   building = false;
   model = null;
@@ -1080,7 +1082,7 @@ if (typeof ResizeObserver === 'function' && files) {
 }
 
 window.mochimonoStableGrid = {
-  setModel,
+  setModel:snapshot => setModel(enrichGeometry(snapshot)),
   setBaseModel:setModel,
   currentModel:() => model,
   release,

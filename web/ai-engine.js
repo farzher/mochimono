@@ -1,3 +1,5 @@
+import { deferIndex } from './experimental-performance-guard.js';
+
 const WORKER_URL = new URL('./ai-worker.js', import.meta.url);
 const INDEX_WORKER_URL = new URL('./ai-index-worker.js', import.meta.url);
 const TAG_CLASSIFIER_URL = new URL('./ai-tag-classifier-worker.js?v=bridge-v3', import.meta.url);
@@ -300,7 +302,7 @@ const api = {
   clear,
   catalogMedia,
   currentViewMedia,
-  index:(model = 'siglip2', options = {}) => withMedia('index', { model }, options),
+  index:(model = 'siglip2', options = {}) => deferIndex(model, options, () => withMedia('index', { model }, options)),
   similar:(targetHash, model = 'siglip2', options = {}) =>
     withMedia('similar', { targetHash:String(targetHash || ''), model, limit:options.limit || 40 }, options),
   classify:classifyExact,
