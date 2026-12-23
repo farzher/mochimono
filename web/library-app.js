@@ -104,6 +104,10 @@ let catalogPaintTimer = 0;
 let catalogUpdateDepth = 0;
 let catalogNeedsPaint = false;
 const pendingCatalogRemovals = new Set();
+const localAliases = new Map();
+const pendingLocalPaths = new Map();
+const catalogSnapshot = () => pendingCatalogRemovals.size
+  ? catalog.filter(file => !pendingCatalogRemovals.has(file.hash)) : catalog.slice();
 let catalogVersion = '';
 let browseFiles = [];
 let filtered = [];
@@ -249,7 +253,7 @@ function matchesLocation(file) {
 
 const hasRecordedBackup = file => file.protectionState !== 'excluded' && (file.protected === true ||
   file.serverStored === true || file.localBackup === true ||
-  (file.protected == null && file.serverStored !== false && Boolean(file.cloudConfirmedAt)));
+  Boolean(file.cloudConfirmedAt));
 
 function matchesProtection(file) {
   if (!protectionFilter) return true;
@@ -1195,7 +1199,7 @@ async function refreshCatalog(force) {
     catalogVersion = fresh.version;
   } finally { window.mochimonoLibrary.endUpdates(); }
   if (selected) updateViewerNav();
-  if (fresh.version && !window.mochimonoLocalCatalogLoading) window.mochimonoCatalogCache?.save?.(catalog.slice(), { version:fresh.version, imports:fresh.imports }).catch(error => console.warn('Could not save local catalog.', error));
+  if (fresh.version && !window.mochimonoLocalCatalogLoading) window.mochimonoCatalogCache?.save?.(catalogSnapshot(), { version:fresh.version, imports:fresh.imports }).catch(error => console.warn('Could not save local catalog.', error));
   window.dispatchEvent(new CustomEvent('mochimono:catalog-updated', { detail: { version: fresh.version, count: catalog.length } }));
   return true;
 }
@@ -1764,6 +1768,11 @@ window.mochimonoLibrary = {
     }
     applyFilters(true);
   },
+  beginLocalReconciliation() {
+    // A fresh index pass can legitimately invalidate a previously read digest.
+    localAliases.clear();
+    pendingLocalPaths.clear();
+  },
   beginUpdates() { catalogUpdateDepth++; },
   endUpdates() {
     catalogUpdateDepth = Math.max(0, catalogUpdateDepth - 1);
@@ -1795,7 +1804,7 @@ window.mochimonoLibrary = {
     applyFilters(true);
   },
   finishLoading:finishBoot,
-  saveCache(options = {}) { return window.mochimonoCatalogCache?.save?.(catalog.slice(), { version:catalogVersion || 'agent-local', imports, ...options }).catch(error => console.warn('Could not save library cache.', error)); },
+  saveCache(options = {}) { return window.mochimonoCatalogCache?.save?.(catalogSnapshot(), { version:catalogVersion || 'agent-local', imports, ...options }).catch(error => console.warn('Could not save library cache.', error)); },
   setLocationFilter(mode, hashes = null) {
     locationFilter = String(mode || '');
     locationHashes = hashes instanceof Set ? hashes : hashes ? new Set(hashes) : null;
@@ -1817,13 +1826,38 @@ window.mochimonoLibrary = {
     }
   },
   upsert(file) { this.upsertMany(file ? [file] : []); },
-  upsertMany(items, { normalized = false } = {}) {
+  upsertMany(items, { normalized = false, localSeen = null } = {}) {
     if (!items?.length) return;
     if (CLIENT) app.hidden = false;
     const firstBatch = !catalog.length;
     let changed = false;
-    for (const raw of items) {
+    for (let raw of items) {
       if (excludedLibraryPath(raw)) continue;
+      // A page or cached opening row can arrive after the live hash event.
+      if (raw.localManaged) {
+        const canonical = !raw.contentHashReady && localAliases.get(raw.hash);
+        if (canonical && (catalogIndex.has(canonical) || ignoredHashes.has(canonical))) {
+          if (normalized) continue;
+          raw = { ...raw, localId:raw.hash, hash:canonical, contentHashReady:true };
+        } else if (raw.localId && raw.localId !== raw.hash) {
+          localAliases.set(raw.localId, raw.hash);
+        }
+      }
+      // A camera can still be writing when the watcher first sees the file.
+      // Retire only provisional rows, never a content hash shared by other paths.
+      if (raw.localManaged && raw.rootPath && raw.originalPath) {
+        const path = `${raw.rootPath}\0${raw.originalPath}`;
+        const pending = pendingLocalPaths.get(path);
+        if (pending && pending !== raw.hash && catalogIndex.has(pending)) {
+          if (normalized && !raw.contentHashReady) continue;
+          pendingCatalogRemovals.add(pending);
+          changed = true;
+        }
+        if (raw.contentHashReady) pendingLocalPaths.delete(path);
+        else pendingLocalPaths.set(path, raw.hash);
+      }
+      const firstLocal = localSeen && !localSeen.has(raw.hash);
+      localSeen?.add(raw.hash);
       if (ignoredHashes.has(raw.hash)) {
         const previous = raw.replacesHash || raw.localId;
         if (previous && catalogIndex.has(previous)) {
@@ -1838,7 +1872,17 @@ window.mochimonoLibrary = {
       const replacedIndex = replacedHash !== hash ? catalogIndex.get(replacedHash) : undefined;
       const canonicalIndex = catalogIndex.get(hash);
       const index = canonicalIndex ?? replacedIndex;
-      if (canonicalIndex !== undefined && replacedIndex !== undefined && canonicalIndex !== replacedIndex) pendingCatalogRemovals.add(replacedHash);
+      if (canonicalIndex !== undefined && replacedIndex !== undefined && canonicalIndex !== replacedIndex) {
+        pendingCatalogRemovals.add(replacedHash);
+        changed = true;
+        const temporary = catalog[replacedIndex];
+        raw = { ...raw,
+          localRoots:[...(temporary.localRoots || []), temporary.rootPath, ...(raw.localRoots || [])].filter(Boolean),
+          backupIntent:temporary.backupIntent || raw.backupIntent,
+          importIds:[...new Set([...(temporary.importIds || []), ...(raw.importIds || [])])],
+          localPreviewReady:temporary.localPreviewReady || raw.localPreviewReady,
+          previewReady:temporary.localPreviewReady || raw.previewReady || catalog[index].previewReady };
+      }
       if (Number.isInteger(index)) {
         const current = catalog[index];
         if (current.hash === hash && Object.entries(raw).every(([key, value]) => {
@@ -1867,19 +1911,29 @@ window.mochimonoLibrary = {
           incoming.width = current.width;
           incoming.height = current.height;
         }
-        if (current.hash === hash && (current.cloudBacked || typeof current.protected === 'boolean') && incoming.backupIntent === true && !incoming.cloudBacked) {
-          incoming.lifecycle = current.lifecycle;
-          incoming.protectionState = current.protectionState;
-          if (incoming.protected !== true) {
-            incoming.protected = current.protected;
-            if (current.serverStored === true) incoming.serverStored = true;
+        if (current.hash === hash && incoming.localManaged && !incoming.cloudBacked) {
+          // One path without a check says nothing about other copies of this hash.
+          if ((!firstLocal || !('cloudConfirmedAt' in incoming)) && current.cloudConfirmedAt > (incoming.cloudConfirmedAt || 0)) {
+            incoming.cloudConfirmedAt = current.cloudConfirmedAt;
           }
+          if (current.cloudBacked || typeof current.protected === 'boolean' || (current.backupIntent && !incoming.backupIntent)) {
+            incoming.lifecycle = current.lifecycle;
+            incoming.protectionState = current.protectionState;
+          }
+          if (current.backupIntent) incoming.backupIntent = true;
         }
+        if (current.hash === hash && incoming.browserSourceId && !incoming.cloudBacked) {
+          if (current.serverStored === true) incoming.serverStored = true;
+          if (current.protected === true) incoming.protected = true;
+          if (current.backupIntent) incoming.backupIntent = true;
+        }
+        if (!incoming.browserSourceId && incoming.serverStored === false && incoming.protected === false) incoming.cloudConfirmedAt = null;
         const previous = current.hash === hash ? current : { ...current, cloudBacked:false, serverStored:undefined,
           cloudConfirmedAt:null, backupCount:0, localBackup:false, lifecycle:undefined, protectionState:undefined, protected:undefined };
         const localRoots = [...new Set([...(current.localRoots || []), ...(incoming.localRoots || []), current.rootPath, incoming.rootPath].filter(Boolean))];
         const mergedImports = [...new Set([...(current.importIds || []), ...(incoming.importIds || [])])];
-        catalog[index] = normalizeFile({ ...previous, ...incoming, localRoots, importIds:mergedImports,
+        const exactImportIds = [...new Set([...(current.exactImportIds || []), ...(incoming.exactImportIds || [])])];
+        catalog[index] = normalizeFile({ ...previous, ...incoming, localRoots, importIds:mergedImports, exactImportIds,
           searchText:incoming.searchText && current.searchText?.includes(incoming.searchText) ? current.searchText : [current.searchText, incoming.searchText].filter(Boolean).join(' ') });
       } else {
         catalogIndex.set(hash, catalog.length);

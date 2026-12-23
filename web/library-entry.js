@@ -25,13 +25,9 @@ const pathKey = value => String(value || '').replaceAll('\\', '/').replace(/\/+$
 
 function publish(files, source = {}) {
   if (!files?.length) return;
-  for (const file of files) {
-    activeSeen?.add(file.hash);
-    if (file.localId) activeSeen?.add(file.localId);
-  }
   const importIds = source.importId ? [Number(source.importId)] : [];
   window.mochimonoLibrary.upsertMany(files.map(file => ({ ...file, localManaged:true,
-    importIds:file.importIds || importIds, exactImportIds:file.exactImportIds || importIds })));
+    importIds:file.importIds || importIds, exactImportIds:file.exactImportIds || importIds })), { localSeen:activeSeen });
   window.dispatchEvent(new CustomEvent('mochimono:local-catalog-event', { detail:{ files } }));
   updateLibraryLoad({ phase:window.mochimonoLibrary.state().total ? 'Refreshing library' : 'Loading library' });
 }
@@ -68,6 +64,7 @@ async function loadLocalLibrary() {
   const sources = configuredSources.length ? [...configuredSources] : [{ path:'', importId:0 }];
   sources.sort((a, b) => Number(pathKey(b.path) === pathKey(requested)) - Number(pathKey(a.path) === pathKey(requested)));
   // A restored catalog is already visible. Go straight to reconciling its sources.
+  window.mochimonoLibrary.beginLocalReconciliation();
   const initial = restoredCount ? null : await page({ path:requested }, '', FIRST_PAGE);
   if (token !== generation) return;
   if (initial) publish(initial.files);
@@ -226,6 +223,6 @@ if (CLIENT) {
   addEventListener('beforeunload', () => { generation++; clearTimeout(pollTimer); events?.close(); }, { once:true });
   document.addEventListener('visibilitychange', () => {
     if (document.hidden) { clearTimeout(pollTimer); events?.close(); events = null; }
-    else { connectEvents(); void pollProgress(); }
+    else { connectEvents(); void startLoading(); void pollProgress(); }
   });
 }

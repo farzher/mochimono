@@ -10,6 +10,7 @@ function normalizedIds(value) {
 function signature(file) {
   return JSON.stringify([
     String(file?.hash || ''),
+    file?.localId, file?.replacesHash, file?.contentHashReady, file?.backupIntent,
     String(file?.filename || ''),
     Number(file?.size) || 0,
     String(file?.mime || ''),
@@ -54,14 +55,18 @@ function install() {
   const originalUpsertMany = library.upsertMany.bind(library);
   const originalRemove = typeof library.remove === 'function' ? library.remove.bind(library) : null;
 
-  library.upsertMany = items => {
+  library.upsertMany = (items, options) => {
     if (!items?.length) return;
+    // Even unchanged rows must participate in the reconciliation's seen set.
+    if (options?.localSeen) return originalUpsertMany(items, options);
     const accepted = [];
     for (const raw of items) {
       const hash = String(raw?.hash || '');
       if (!hash) continue;
       const nextSignature = signature(raw);
-      if (signatures.get(hash) === nextSignature) {
+      const previous = raw.replacesHash || raw.localId;
+      if (signatures.get(hash) === nextSignature && library.file(hash) &&
+          !(previous && previous !== hash && library.file(previous))) {
         metrics.skipped++;
         continue;
       }
@@ -78,7 +83,7 @@ function install() {
       // searchText must not erase this memory of the last full corpus.
       accepted.push(repeatedSearch ? { ...raw, searchText:'' } : raw);
     }
-    if (accepted.length) return originalUpsertMany(accepted);
+    if (accepted.length) return originalUpsertMany(accepted, options);
   };
 
   if (originalRemove) {

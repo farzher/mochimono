@@ -200,7 +200,7 @@ function renderPanel(data, local, pending = false) {
   const file = window.mochimonoLibrary?.file(hash);
   const serverStored = data.serverStored ?? file?.serverStored;
   const confirmed = serverStored === true || file?.protected === true || file?.localBackup === true ||
-    (file?.protected == null && serverStored !== false && Boolean(file?.cloudConfirmedAt));
+    (data.serverStored !== false && Boolean(file?.cloudConfirmedAt));
   const hasManagedCopies = confirmed || data.backups?.length > 0;
   const localSources = localCopies(local);
   const backupIntent = localSources.length
