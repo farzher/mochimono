@@ -1011,11 +1011,13 @@ function loadHostedView(preserve, restore, reorder, resume) {
   let stream;
   browseTask = (async () => {
     try {
-      let saved = null;
+      let saved = null, staleOutline = false;
       if (!reorder && !params.has('protection') && !canBrowseLocally(params)) {
         const library = (await hostedSession())?.library;
         if (restore && library) {
-          saved = (await readHostedOutline(library, query).catch(() => null))?.files || null;
+          const outline = await readHostedOutline(library, query).catch(() => null);
+          saved = outline?.files || null;
+          staleOutline = saved && !outline.current;
         }
         if (library && !preserve && !saved && !controller.signal.aborted && await restoreHostedMirror(library).catch(() => false)) {
           imports = hostedMirrorSources() || imports;
@@ -1060,6 +1062,7 @@ function loadHostedView(preserve, restore, reorder, resume) {
       renderFiles(keepPosition);
       dispatchEvent(new CustomEvent('mochimono:browse-results'));
       startHostedMirror();
+      if (staleOutline) dispatchEvent(new Event('mochimono:hosted-change'));
       if (selected) refreshHostedViewer(catalogFile(selected.hash) || hostedMirrorFile(selected.hash));
       if ((local || remote) && library && hostedLibrary() === library) void saveHostedOutline(query, rows, local).catch(() => {});
       return true;
@@ -2036,7 +2039,14 @@ async function boot() {
 }
 
 if (!CLIENT) {
-  document.addEventListener('visibilitychange', () => { if (!document.hidden) void loadStats(); });
+  document.addEventListener('visibilitychange', async () => {
+    if (document.hidden) return;
+    void loadStats();
+    // The event stream was closed while hidden. Wait for the renewed session
+    // before choosing between a mirror update and a fresh server query.
+    await hostedSession();
+    if (!document.hidden) queueHostedRefresh();
+  });
   addEventListener('mochimono:hosted-preview', event => {
     if (selected?.hash === event.detail.hash && !canOpenOriginal(selected)) {
       refreshHostedViewer({ ...selected, ...event.detail, previewReady:true });
@@ -2061,15 +2071,21 @@ if (!CLIENT) {
       void startBrowse(true, true);
     }
   }
-  addEventListener('mochimono:hosted-change', () => {
+  function queueHostedRefresh() {
     if (!changeTimer) changeTimer = setTimeout(refreshUploadedFiles, Math.max(0, nextRefresh - Date.now()));
+  }
+  addEventListener('mochimono:hosted-change', queueHostedRefresh);
+  addEventListener('focus', () => {
+    // A separate agent window can take focus without hiding this tab.
+    if (!document.hidden && !hostedMirrorSources()) queueHostedRefresh();
   });
   addEventListener('mochimono:hosted-mirror', () => {
     const local = hostedMirrorSources();
     if (local) { imports = local; renderImports(); }
     else hostedSources = null;
     const params = hostedQuery();
-    if (browseLocal || browseSaved || (!browseTask && canBrowseLocally(new URLSearchParams(params)))) {
+    // An in-flight server query can predate the newly synced rows.
+    if (browseLocal || browseSaved || canBrowseLocally(new URLSearchParams(params))) {
       void startBrowse(true, params === browseParams && Boolean(local));
     }
   });
