@@ -1,3 +1,4 @@
+import { cacheKey, cacheRecord, readCache } from './cache-records.js';
 import { hostedDb, hostedFetch, hostedLibrary, idbDone, idbResult, makeCatalogRoom } from './hosted-cache.js';
 import { buildSearchText, fileKind, isVisualMedia, queryTerms } from './search-query.js';
 import { compareText, packOutline, sortHostedFiles, sqliteLower, unpackOutline } from './hosted-outline.js';
@@ -141,19 +142,20 @@ function writePage(db, page, state) {
     tx.objectStore('previews').clear();
     tx.objectStore('state').clear();
   } else {
-    for (const file of page.files) files.put(file);
-    for (const hash of page.deleted || []) { files.delete(hash); tx.objectStore('previews').delete(hash); }
+    for (const file of page.files) files.put(cacheRecord(file));
+    for (const hash of page.deleted || []) {
+      const key = cacheKey(hash);
+      files.delete(key);
+      tx.objectStore('previews').delete(key);
+    }
     tx.objectStore('state').put(state, 'mirror');
   }
   return idbDone(tx);
 }
 
 async function readFiles(tx, library) {
-  const rows = await idbResult(tx.objectStore('files').getAll());
-  if (hostedLibrary() !== library) return null;
-  const files = new Map();
-  for (const file of rows) files.set(file.hash, file);
-  return files;
+  const files = await readCache(tx.objectStore('files'), idbResult);
+  return hostedLibrary() === library ? files : null;
 }
 
 // A previously completed mirror can open without waiting for a worker or

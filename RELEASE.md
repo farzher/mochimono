@@ -89,8 +89,8 @@ The script pulls fast-forward only and builds before stopping the service, then 
 
 ### Data and limits
 
-- `accounts.sqlite` holds accounts, scrypt password hashes, and hashed session tokens. Back it up along with `libraries/`. Stop Mochimono or use a coordinated snapshot that includes the SQLite sidecar files. Keep backups outside the host's shared data volume.
-- `libraries/<account-id>/` holds a private SQLite catalog, object files, renditions, and thumbnails. Library processes are accessed over private local sockets, not public ports. They run under the Mochimono service account, not separate Linux users. Do not point a development or second server process at these directories.
+- `accounts.sqlite` holds accounts, scrypt password hashes, and hashed session tokens. Back it up along with `libraries-v5/`, including its `.format` marker. Stop Mochimono or use a coordinated snapshot that includes the SQLite sidecar files. Keep backups outside the host's shared data volume.
+- `libraries-v5/<account-id>/` holds a private SQLite catalog, packs and receipts, loose objects, renditions, and thumbnails. Library processes are accessed over private local sockets, not public ports. They run under the Mochimono service account, not separate Linux users. Do not point a development or second server process at these directories.
 - Account limits cover the bytes kept in media files, plus space reserved for in-flight media writes. They do not include catalog metadata, database journals, catalog exports, logs, or filesystem overhead. A lower limit does not delete existing files. Put `/var/lib/mochimono` on a separate filesystem or give it an OS-enforced quota so it cannot fill Nextcloud's disk. Leave room for metadata and maintenance.
 - Library accounts start empty. A single-account development catalog is not opened or migrated by the production gateway. Start with a fresh data directory and re-import from the original files or a backup.
 
@@ -112,10 +112,10 @@ The example disables request/response buffering for this site only. Large object
 - automatic restart on failure
 - persistent writes restricted to `/var/lib/mochimono`
 
-SQLite library catalogs use WAL + `synchronous=NORMAL`, and object/thumbnail bytes stream from disk. The worker limit controls simultaneous active libraries, not the number of accounts. Higher concurrency needs more RAM and I/O capacity; long-running streams can keep a worker busy. Adjust MemoryMax to leave room for the OS and other services. Before opening the site to the Internet, validate login and session revocation, cross-account isolation, concurrent quota enforcement, backup and restore, and resource usage alongside Nextcloud on the target host.
+Hosted catalogs use WAL and a 32 MiB SQLite page-cache target per active writer (48 MiB during pack projection). Pack storage enables `synchronous=FULL`. Object and thumbnail bytes stream from disk. The worker limit controls simultaneous active libraries, not the number of accounts. Higher concurrency needs more RAM and I/O capacity; long-running streams can keep a worker busy. Adjust MemoryMax to leave room for the OS and other services. Before opening the site to the Internet, validate login and session revocation, cross-account isolation, concurrent quota enforcement, backup and restore, and resource usage alongside Nextcloud on the target host.
 
 ## Pre-release data contract
 
-This remains pre-release software. Disposable Agent/browser caches are reset when their schema changes instead of being migrated.
+Deploy the server and Agent together. The new SQLite formats are incompatible with earlier development data. Database type and schema version are checked separately. Hosted catalogs are bound to the account ID, and backup inventories are bound to their storage ID. Keep the backup metadata, inventory, catalog snapshot, and objects together.
 
-The server is different: stored server data is never silently deleted. If an incompatible development-era `catalog.sqlite` is found, the server exits with a clear message. Move/clear the old `MOCHIMONO_DATA` directory and re-import into the current schema rather than carrying development migrations into the release design.
+For a fresh start with disposable test data, stop both processes, set aside the server data directory and the Agent profile (`~/.mochimono` by default), and use fresh backup destinations. Restore the admin bootstrap settings before starting an empty server. Re-import from the originals. Do not reset individual SQLite files or change their format stamps.

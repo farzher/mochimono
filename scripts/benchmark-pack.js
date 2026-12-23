@@ -54,9 +54,9 @@ try {
   }
   const db = openCatalog(join(root,'catalog.sqlite'));
   try {
-    db.exec(`CREATE TABLE protection_trash(object_hash TEXT PRIMARY KEY);
-      CREATE TABLE source_deletions(object_hash TEXT PRIMARY KEY);
-      INSERT INTO imports VALUES(1,'test','2026-01-01')`);
+    db.exec(`CREATE TABLE protection_trash(object_id INTEGER PRIMARY KEY);
+      CREATE TABLE source_deletions(object_id INTEGER PRIMARY KEY);
+      INSERT INTO imports VALUES(1,'test',1767225600000)`);
     const project = packProjector(store,db);
     const before = await disk(), start = performance.now();
     let windows = 0;
@@ -74,7 +74,7 @@ try {
     const probes = performance.now();
     for (let i=0;i<absent.length;i+=512) assert.equal((await store.locate(absent.slice(i,i+512))).size,0);
     const missMs = Math.round(performance.now()-probes);
-    const keys = db.prepare('SELECT hash FROM objects ORDER BY hash LIMIT 512').all().map(row=>row.hash);
+    const keys = db.prepare('SELECT hash FROM objects ORDER BY digest LIMIT 512').all().map(row=>row.hash);
     const hits = performance.now();
     assert.equal((await store.locate(keys)).size,keys.length);
     console.log(JSON.stringify({reopenMs,miss32768Ms:missMs,hit512Ms:Math.round(performance.now()-hits)}));

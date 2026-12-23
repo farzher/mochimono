@@ -8,7 +8,7 @@ import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { openCatalog } from '../lib/db.js';
+import { openCatalog, sourceUpsert } from '../lib/db.js';
 
 const root = await mkdtemp(join(tmpdir(),'mochi-migrate-'));
 const src=join(root,'libraries'), stage=join(root,'stage'), dest=join(root,'new');
@@ -21,8 +21,8 @@ const fixture=[];
 let child;
 try {
   await mkdir(dir,{recursive:true});
-  const catalog=openCatalog(join(dir,'catalog.sqlite'));
-  catalog.exec(`INSERT INTO imports VALUES(1,'fixture','now')`);
+  const catalog=openCatalog(join(dir,'catalog.sqlite'),'test');
+  catalog.exec(`INSERT INTO imports VALUES(1,'fixture',1767225600000)`);
   const ledger=new DatabaseSync(join(dir,'media-usage.sqlite'));
   ledger.exec(`CREATE TABLE files(path TEXT PRIMARY KEY,kind TEXT,size INTEGER) WITHOUT ROWID;
     CREATE TABLE initialized(id INTEGER PRIMARY KEY); INSERT INTO initialized VALUES(1);
@@ -35,8 +35,8 @@ try {
     const key=`objects/${hash.slice(0,2)}/${hash}`;
     await mkdir(join(dir,'objects',hash.slice(0,2)),{recursive:true});
     await writeFile(join(dir,key),data);
-    catalog.prepare("INSERT INTO objects VALUES(?,?,'image/jpeg','active','now')").run(hash,n);
-    catalog.prepare("INSERT INTO sources(object_hash,import_id,original_path,filename,created_at) VALUES(?,1,?,?,'now')").run(hash,String(n),String(n));
+    const { lastInsertRowid } = catalog.prepare("INSERT INTO objects(digest,size,mime,state,created_at) VALUES(unhex(?),?,'image/jpeg','active',1767225600000)").run(hash,n);
+    sourceUpsert(catalog).run(lastInsertRowid,1,String(n),String(n),null,Date.now());
     ledger.prepare("INSERT INTO files VALUES(?,'originalBytes',?)").run(key,n);
     fixture.push({hash,key,data}); total+=n;
   }

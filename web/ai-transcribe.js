@@ -12,7 +12,7 @@ const progressBar = progressWrap?.querySelector('i');
 if (dialog && target && targetName && targetHash && main) {
   const MODEL = 'onnx-community/whisper-large-v3-ONNX';
   const CACHE_KIND = 'whisper-large-v3-transcript-v1';
-  const DB_VERSION = 2;
+  const DB_VERSION = 1;
   const AUDIO = new Set(['mp3','wav','flac','m4a','aac','ogg','oga','opus','wma','aiff','aif','alac']);
   const VIDEO = new Set(['mp4','m4v','mov','mkv','webm','avi','mpg','mpeg','m2v','mts','m2ts','3gp']);
   let pipelinePromise = null;
@@ -55,22 +55,13 @@ if (dialog && target && targetName && targetHash && main) {
 
   function openDb() {
     return new Promise((resolve, reject) => {
-      const request = indexedDB.open('mochimono-ai', DB_VERSION);
-      request.onupgradeneeded = event => {
+      const request = indexedDB.open('mochimono-features', DB_VERSION);
+      request.onupgradeneeded = () => {
         const db = request.result;
-        if (!db.objectStoreNames.contains('embeddings')) {
-          const store = db.createObjectStore('embeddings', { keyPath:'id' });
-          store.createIndex('model', 'model', { unique:false });
-          store.createIndex('hash', 'hash', { unique:false });
-        }
-        if (!db.objectStoreNames.contains('metadata')) {
-          const store = db.createObjectStore('metadata', { keyPath:'id' });
-          store.createIndex('kind', 'kind', { unique:false });
-          store.createIndex('hash', 'hash', { unique:false });
-        }
-        if (event.oldVersion < 2 && db.objectStoreNames.contains('embeddings')) {
-          request.transaction.objectStore('embeddings').clear();
-        }
+        const vectors = db.createObjectStore('embeddings', { keyPath:'id' });
+        vectors.createIndex('model', 'model');
+        vectors.createIndex('hash', 'hash');
+        db.createObjectStore('metadata', { keyPath:'id' }).createIndex('hash', 'hash');
       };
       request.onsuccess = () => resolve(request.result);
       request.onerror = () => reject(request.error);

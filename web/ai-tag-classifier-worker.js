@@ -1,7 +1,7 @@
 import { DINO_MODEL } from './ai-models.js';
 
-const DB_NAME = 'mochimono-ai';
-const DB_VERSION = 2;
+const DB_NAME = 'mochimono-features';
+const DB_VERSION = 1;
 const EMBEDDINGS = 'embeddings';
 const EMBEDDING_SCHEMA = 3;
 const DINO_INDEX_VERSION = DINO_MODEL.indexVersion;
@@ -34,7 +34,7 @@ function transactionDone(transaction) {
 
 function openDb() {
   return new Promise((resolve, reject) => {
-    const request = indexedDB.open(DB_NAME, DB_VERSION);
+    const request = indexedDB.open(DB_NAME, DB_VERSION); request.onupgradeneeded = () => request.transaction.abort();
     request.onsuccess = () => resolve(request.result);
     request.onerror = () => reject(request.error);
   });

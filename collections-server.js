@@ -1,12 +1,12 @@
-import { db, json, now, readJson } from './lib/server-context.js';
+import { db, json, readJson } from './lib/server-context.js';
 import { validHash } from './lib/store.js';
 
 function collection(id) {
   return db.prepare(`
-    SELECT c.id, c.name, c.created_at AS createdAt, COUNT(o.hash) AS count
+    SELECT c.id, c.name, strftime('%Y-%m-%dT%H:%M:%fZ', c.created_at/1000.0, 'unixepoch') AS createdAt, COUNT(o.id) AS count
     FROM collections c
     LEFT JOIN collection_members cm ON cm.collection_id = c.id
-    LEFT JOIN objects o ON o.hash = cm.object_hash AND o.state = 'active'
+    LEFT JOIN objects o ON o.id=cm.object_id AND o.state = 'active'
     WHERE c.id = ?
     GROUP BY c.id
   `).get(id);
@@ -14,10 +14,10 @@ function collection(id) {
 
 function listCollections() {
   return db.prepare(`
-    SELECT c.id, c.name, c.created_at AS createdAt, COUNT(o.hash) AS count
+    SELECT c.id, c.name, strftime('%Y-%m-%dT%H:%M:%fZ', c.created_at/1000.0, 'unixepoch') AS createdAt, COUNT(o.id) AS count
     FROM collections c
     LEFT JOIN collection_members cm ON cm.collection_id = c.id
-    LEFT JOIN objects o ON o.hash = cm.object_hash AND o.state = 'active'
+    LEFT JOIN objects o ON o.id=cm.object_id AND o.state = 'active'
     GROUP BY c.id
     ORDER BY lower(c.name), c.id
   `).all();
@@ -32,14 +32,14 @@ function parseSmart(row) {
 
 function smartCollection(id) {
   return parseSmart(db.prepare(`
-    SELECT id, name, query_json AS queryJson, created_at AS createdAt
+    SELECT id, name, query_json AS queryJson, strftime('%Y-%m-%dT%H:%M:%fZ', created_at/1000.0, 'unixepoch') AS createdAt
     FROM smart_collections WHERE id = ?
   `).get(id));
 }
 
 function listSmartCollections() {
   return db.prepare(`
-    SELECT id, name, query_json AS queryJson, created_at AS createdAt
+    SELECT id, name, query_json AS queryJson, strftime('%Y-%m-%dT%H:%M:%fZ', created_at/1000.0, 'unixepoch') AS createdAt
     FROM smart_collections ORDER BY lower(name), id
   `).all().map(parseSmart);
 }
@@ -76,16 +76,16 @@ function cleanHashes(body) {
 
 function activeHashes(hashes) {
   if (!hashes.length) return new Set();
-  const marks = hashes.map(() => '?').join(',');
-  return new Set(db.prepare(`SELECT hash FROM objects WHERE state = 'active' AND hash IN (${marks})`).all(...hashes).map(row => row.hash));
+  const marks = hashes.map(() => 'unhex(?)').join(',');
+  return new Set(db.prepare(`SELECT hash FROM objects WHERE state = 'active' AND digest IN (${marks})`).all(...hashes).map(row => row.hash));
 }
 
 const collectionsForHash = db.prepare(`
   SELECT c.id, c.name
   FROM collection_members cm
   JOIN collections c ON c.id = cm.collection_id
-  JOIN objects o ON o.hash = cm.object_hash AND o.state = 'active'
-  WHERE cm.object_hash = ?
+  JOIN objects o ON o.id=cm.object_id AND o.state = 'active'
+  WHERE cm.object_id=(SELECT id FROM objects WHERE digest=unhex(?))
   ORDER BY lower(c.name), c.id
 `);
 export const fileCollections = hash => collectionsForHash.all(hash);
@@ -103,7 +103,7 @@ export async function handleCollections(req, res, url) {
       if (nameTaken(name)) throw Object.assign(new Error('A collection with that name already exists'), { status: 409 });
       const spec = cleanSmartSpec(body.spec);
       if (!spec.query && !spec.type && !spec.sourceName) throw Object.assign(new Error('Nothing to save in this view'), { status: 400 });
-      const result = db.prepare('INSERT INTO smart_collections(name, query_json, created_at) VALUES(?, ?, ?)').run(name, JSON.stringify(spec), now());
+      const result = db.prepare('INSERT INTO smart_collections(name, query_json, created_at) VALUES(?, ?, ?)').run(name, JSON.stringify(spec), Date.now());
       json(res, 201, smartCollection(Number(result.lastInsertRowid)));
     } else json(res, 405, { error: 'Method not allowed' });
     return true;
@@ -134,7 +134,7 @@ export async function handleCollections(req, res, url) {
         if (db.prepare('SELECT 1 FROM smart_collections WHERE name = ? COLLATE NOCASE').get(name)) {
           throw Object.assign(new Error('A collection with that name already exists'), { status: 409 });
         }
-        const result = db.prepare('INSERT INTO collections(name, created_at) VALUES(?, ?)').run(name, now());
+        const result = db.prepare('INSERT INTO collections(name, created_at) VALUES(?, ?)').run(name, Date.now());
         json(res, 201, { ...collection(Number(result.lastInsertRowid)), existing: false });
       }
     } else json(res, 405, { error: 'Method not allowed' });
@@ -157,11 +157,11 @@ export async function handleCollections(req, res, url) {
       if (!item) json(res, 404, { error: 'Collection not found' });
       else {
         const hashes = db.prepare(`
-          SELECT cm.object_hash AS hash
+          SELECT o.hash
           FROM collection_members cm
-          JOIN objects o ON o.hash = cm.object_hash AND o.state = 'active'
+          JOIN objects o ON o.id=cm.object_id AND o.state = 'active'
           WHERE cm.collection_id = ?
-          ORDER BY cm.added_at, cm.object_hash
+          ORDER BY cm.added_at, o.digest
         `).all(id).map(row => row.hash);
         json(res, 200, { collection: item, hashes });
       }
@@ -179,8 +179,8 @@ export async function handleCollections(req, res, url) {
         const hashes = cleanHashes(await readJson(req, 256 * 1024));
         const active = activeHashes(hashes);
         if (active.size !== hashes.length) throw Object.assign(new Error('One or more files are unavailable'), { status: 400 });
-        const insert = db.prepare('INSERT OR IGNORE INTO collection_members(collection_id, object_hash, added_at) VALUES(?, ?, ?)');
-        const timestamp = now();
+        const insert = db.prepare('INSERT OR IGNORE INTO collection_members(collection_id, object_id, added_at) VALUES(?, (SELECT id FROM objects WHERE digest=unhex(?)), ?)');
+        const timestamp = Date.now();
         let added = 0;
         try {
           db.exec('BEGIN IMMEDIATE');
@@ -201,7 +201,7 @@ export async function handleCollections(req, res, url) {
     if (req.method !== 'DELETE') json(res, 405, { error: 'Method not allowed' });
     else {
       const id = Number(itemMatch[1]);
-      db.prepare('DELETE FROM collection_members WHERE collection_id = ? AND object_hash = ?').run(id, itemMatch[2]);
+      db.prepare('DELETE FROM collection_members WHERE collection_id = ? AND object_id=(SELECT id FROM objects WHERE digest=unhex(?))').run(id, itemMatch[2]);
       json(res, 200, { ok: true, collection: collection(id) });
     }
     return true;

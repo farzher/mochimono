@@ -1,4 +1,4 @@
-import { db, json, now, readJson } from './lib/server-context.js';
+import { db, json, readJson } from './lib/server-context.js';
 
 // Scope describes future folder selection, not deletion. Copies outside the
 // current intent stay stored and visible for review.
@@ -46,9 +46,9 @@ export async function handleSourceScopeServer(req, res, url) {
     const { id, created } = transaction(() => {
       const existing = rootPath && db.prepare(`SELECT import_id AS id FROM import_roots
         WHERE device_name=? AND root_path=? ORDER BY import_id DESC LIMIT 1`).get(sourceName, rootPath);
-      const id = existing?.id ?? db.prepare('INSERT INTO imports(source_name, created_at) VALUES(?, ?)').run(sourceName, now()).lastInsertRowid;
+      const id = existing?.id ?? db.prepare('INSERT INTO imports(source_name, created_at) VALUES(?, ?)').run(sourceName, Date.now()).lastInsertRowid;
       if (rootPath && scope !== undefined) {
-        if (!existing) setRoot.run(id, sourceName, rootPath, now());
+        if (!existing) setRoot.run(id, sourceName, rootPath, Date.now());
         setScope.run(id, scopeFor(scope));
       }
       return { id, created:!existing };
@@ -59,7 +59,7 @@ export async function handleSourceScopeServer(req, res, url) {
   if (url.pathname === '/api/import-roots') {
     const { roots } = await readJson(req, 128 * 1024);
     if (!Array.isArray(roots) || roots.length > 100) throw Object.assign(new Error('roots must be an array of at most 100 entries'), { status:400 });
-    const timestamp = now();
+    const timestamp = Date.now();
     const count = transaction(() => {
       let changed = 0;
       for (const item of roots) {

@@ -5,8 +5,8 @@ const viewerMenu = document.querySelector('#viewer-menu > div');
 const viewerOpen = document.querySelector('#viewer-open');
 const viewerTrashButton = viewerMenu?.querySelector('#delete');
 const HASH_RE = /^[a-f0-9]{64}$/;
-const AI_DB = 'mochimono-ai';
-const AI_DB_VERSION = 2;
+const AI_DB = 'mochimono-features';
+const AI_DB_VERSION = 1;
 const EMBEDDINGS = 'embeddings';
 const DINO_VERSION = DINO_MODEL.indexVersion;
 const SIGLIP_VERSION = SIGLIP_MODEL.indexVersion;
@@ -69,7 +69,7 @@ function fileFor(hash) { return mediaMap.get(hash) || { hash, filename:hash, wid
 function fmt(value, digits = 4) { return Number.isFinite(Number(value)) ? Number(value).toFixed(digits) : '—'; }
 function pct(value) { return Number.isFinite(Number(value)) ? `${(Number(value) * 100).toFixed(1)}%` : '—'; }
 function requestResult(request) { return new Promise((resolve, reject) => { request.onsuccess = () => resolve(request.result); request.onerror = () => reject(request.error); }); }
-function openDb(name, version) { return new Promise((resolve, reject) => { const q = indexedDB.open(name, version); q.onsuccess = () => resolve(q.result); q.onerror = () => reject(q.error); }); }
+function openDb(name, version) { return new Promise((resolve, reject) => { const q = indexedDB.open(name, version); q.onupgradeneeded = () => q.transaction.abort(); q.onsuccess = () => resolve(q.result); q.onerror = () => reject(q.error); }); }
 
 async function visualRow(hash) {
   const db = await openDb(VIS_DB, VIS_DB_VERSION);

@@ -65,7 +65,7 @@ if (!document.documentElement.classList.contains('client-library')) {
     try {
       const response = await fetch('/api/auth/logout', { method: 'POST' });
       if (!response.ok) throw new Error();
-      forgetHostedCache();
+      await forgetHostedCache();
       session.postMessage('changed');
       location.reload();
     } catch {

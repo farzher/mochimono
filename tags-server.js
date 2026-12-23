@@ -1,4 +1,4 @@
-import { db, json, now, readJson } from './lib/server-context.js';
+import { db, json, readJson } from './lib/server-context.js';
 import { validHash } from './lib/store.js';
 
 const MAX_BATCH = 10000;
@@ -16,7 +16,7 @@ function cleanDescription(value) {
 function tag(id) {
   return db.prepare(`
     SELECT id, name, description, ai_enabled AS aiEnabled, builtin,
-           created_at AS createdAt, updated_at AS updatedAt
+           strftime('%Y-%m-%dT%H:%M:%fZ', created_at/1000.0, 'unixepoch') AS createdAt, strftime('%Y-%m-%dT%H:%M:%fZ', updated_at/1000.0, 'unixepoch') AS updatedAt
     FROM tags WHERE id = ?
   `).get(Number(id));
 }
@@ -33,7 +33,7 @@ function cleanHashes(value) {
 function listTags() {
   return db.prepare(`
     SELECT t.id, t.name, t.description, t.ai_enabled AS aiEnabled, t.builtin,
-           t.created_at AS createdAt, t.updated_at AS updatedAt,
+           strftime('%Y-%m-%dT%H:%M:%fZ', t.created_at/1000.0, 'unixepoch') AS createdAt, strftime('%Y-%m-%dT%H:%M:%fZ', t.updated_at/1000.0, 'unixepoch') AS updatedAt,
            COUNT(tm.object_hash) AS count,
            COALESCE(SUM(tm.source = 'manual'), 0) AS manualCount,
            COALESCE(SUM(tm.source = 'ai'), 0) AS aiCount,
@@ -63,13 +63,13 @@ function listTags() {
 export function fileTags(hash) {
   return db.prepare(`
     SELECT t.id, t.name,
-           tm.source, tm.confidence, tm.added_at AS addedAt,
+           tm.source, tm.confidence, strftime('%Y-%m-%dT%H:%M:%fZ', tm.added_at/1000.0, 'unixepoch') AS addedAt,
            te.polarity AS examplePolarity,
            CASE WHEN ts.object_hash IS NULL THEN 0 ELSE 1 END AS suppressed
     FROM tags t
-    LEFT JOIN tag_members tm ON tm.tag_id = t.id AND tm.object_hash = ?
-    LEFT JOIN tag_examples te ON te.tag_id = t.id AND te.object_hash = ?
-    LEFT JOIN tag_suppressions ts ON ts.tag_id = t.id AND ts.object_hash = ?
+    LEFT JOIN tag_members tm ON tm.tag_id = t.id AND tm.object_hash = unhex(?)
+    LEFT JOIN tag_examples te ON te.tag_id = t.id AND te.object_hash = unhex(?)
+    LEFT JOIN tag_suppressions ts ON ts.tag_id = t.id AND ts.object_hash = unhex(?)
     WHERE tm.object_hash IS NOT NULL OR te.object_hash IS NOT NULL OR ts.object_hash IS NOT NULL
     ORDER BY lower(t.name), t.name
   `).all(hash, hash, hash).map(row => ({
@@ -85,7 +85,7 @@ function tagState(id) {
   const current = tag(id);
   if (!current) return null;
   const members = db.prepare(`
-    SELECT object_hash AS hash, source, confidence, added_at AS addedAt
+    SELECT lower(hex(object_hash)) AS hash, source, confidence, strftime('%Y-%m-%dT%H:%M:%fZ', added_at/1000.0, 'unixepoch') AS addedAt
     FROM tag_members
     WHERE tag_id = ?
     ORDER BY source, confidence DESC, added_at DESC
@@ -99,12 +99,12 @@ function tagState(id) {
   // without removing the tag itself.
   const exampleMap = new Map();
   for (const row of db.prepare(`
-    SELECT object_hash AS hash, polarity, added_at AS addedAt
+    SELECT lower(hex(object_hash)) AS hash, polarity, strftime('%Y-%m-%dT%H:%M:%fZ', added_at/1000.0, 'unixepoch') AS addedAt
     FROM tag_examples WHERE tag_id = ? ORDER BY added_at
   `).all(current.id)) exampleMap.set(row.hash, row);
 
   const suppressedRows = db.prepare(`
-    SELECT object_hash AS hash, created_at AS addedAt
+    SELECT lower(hex(object_hash)) AS hash, strftime('%Y-%m-%dT%H:%M:%fZ', created_at/1000.0, 'unixepoch') AS addedAt
     FROM tag_suppressions WHERE tag_id = ? ORDER BY created_at
   `).all(current.id);
   for (const row of suppressedRows) {
@@ -125,18 +125,18 @@ function addMembers(id, hashes, source = 'manual', confidence = null) {
   hashes = cleanHashes(hashes);
   source = ['manual','ai','system'].includes(source) ? source : 'manual';
   const insert = db.prepare(`
-    INSERT INTO tag_members(tag_id, object_hash, source, confidence, added_at) VALUES(?, ?, ?, ?, ?)
+    INSERT INTO tag_members(tag_id, object_hash, source, confidence, added_at) VALUES(?, unhex(?), ?, ?, ?)
     ON CONFLICT(tag_id, object_hash) DO UPDATE SET
       source=CASE WHEN tag_members.source = 'manual' AND excluded.source != 'manual' THEN 'manual' ELSE excluded.source END,
       confidence=CASE WHEN tag_members.source = 'manual' AND excluded.source != 'manual' THEN tag_members.confidence ELSE excluded.confidence END,
       added_at=CASE WHEN tag_members.source = 'manual' AND excluded.source != 'manual' THEN tag_members.added_at ELSE excluded.added_at END
   `);
-  const unsuppress = db.prepare('DELETE FROM tag_suppressions WHERE tag_id = ? AND object_hash = ?');
+  const unsuppress = db.prepare('DELETE FROM tag_suppressions WHERE tag_id = ? AND object_hash = unhex(?)');
   const teachPositive = db.prepare(`
-    INSERT INTO tag_examples(tag_id, object_hash, polarity, added_at) VALUES(?, ?, 1, ?)
+    INSERT INTO tag_examples(tag_id, object_hash, polarity, added_at) VALUES(?, unhex(?), 1, ?)
     ON CONFLICT(tag_id, object_hash) DO UPDATE SET polarity=1, added_at=excluded.added_at
   `);
-  const timestamp = now();
+  const timestamp = Date.now();
   db.exec('BEGIN IMMEDIATE');
   try {
     for (const hash of hashes) {
@@ -170,7 +170,7 @@ function replaceAiMembers(id, matches, source = 'ai') {
   const hashes = cleanHashes(matches.map(item => item?.hash));
   const allowed = new Set(hashes);
   const suppression = new Set(
-    db.prepare('SELECT object_hash AS hash FROM tag_suppressions WHERE tag_id = ?')
+    db.prepare('SELECT lower(hex(object_hash)) AS hash FROM tag_suppressions WHERE tag_id = ?')
       .all(current.id).map(row => row.hash)
   );
   const confidence = new Map(matches.map(item => [
@@ -179,13 +179,13 @@ function replaceAiMembers(id, matches, source = 'ai') {
   ]));
   const remove = db.prepare("DELETE FROM tag_members WHERE tag_id = ? AND source IN ('ai', 'system')");
   const insert = db.prepare(`
-    INSERT INTO tag_members(tag_id, object_hash, source, confidence, added_at) VALUES(?, ?, ?, ?, ?)
+    INSERT INTO tag_members(tag_id, object_hash, source, confidence, added_at) VALUES(?, unhex(?), ?, ?, ?)
     ON CONFLICT(tag_id, object_hash) DO UPDATE SET
       source=CASE WHEN tag_members.source = 'manual' THEN 'manual' ELSE excluded.source END,
       confidence=CASE WHEN tag_members.source = 'manual' THEN tag_members.confidence ELSE excluded.confidence END,
       added_at=CASE WHEN tag_members.source = 'manual' THEN tag_members.added_at ELSE excluded.added_at END
   `);
-  const timestamp = now();
+  const timestamp = Date.now();
   db.exec('BEGIN IMMEDIATE');
   try {
     remove.run(current.id);
@@ -205,15 +205,15 @@ function removeMembers(id, hashes, suppress) {
   const current = tag(id);
   if (!current) throw Object.assign(new Error('Tag not found'), { status:404 });
   hashes = cleanHashes(hashes);
-  const remove = db.prepare('DELETE FROM tag_members WHERE tag_id = ? AND object_hash = ?');
-  const block = db.prepare('INSERT OR REPLACE INTO tag_suppressions(tag_id, object_hash, created_at) VALUES(?, ?, ?)');
-  const unblock = db.prepare('DELETE FROM tag_suppressions WHERE tag_id = ? AND object_hash = ?');
+  const remove = db.prepare('DELETE FROM tag_members WHERE tag_id = ? AND object_hash = unhex(?)');
+  const block = db.prepare('INSERT OR REPLACE INTO tag_suppressions(tag_id, object_hash, created_at) VALUES(?, unhex(?), ?)');
+  const unblock = db.prepare('DELETE FROM tag_suppressions WHERE tag_id = ? AND object_hash = unhex(?)');
   const teachNegative = db.prepare(`
-    INSERT INTO tag_examples(tag_id, object_hash, polarity, added_at) VALUES(?, ?, -1, ?)
+    INSERT INTO tag_examples(tag_id, object_hash, polarity, added_at) VALUES(?, unhex(?), -1, ?)
     ON CONFLICT(tag_id, object_hash) DO UPDATE SET polarity=-1, added_at=excluded.added_at
   `);
-  const forgetExample = db.prepare('DELETE FROM tag_examples WHERE tag_id = ? AND object_hash = ?');
-  const timestamp = now();
+  const forgetExample = db.prepare('DELETE FROM tag_examples WHERE tag_id = ? AND object_hash = unhex(?)');
+  const timestamp = Date.now();
   db.exec('BEGIN IMMEDIATE');
   try {
     for (const hash of hashes) {
@@ -243,14 +243,14 @@ function setExamples(id, positive, negative) {
   negative = negative.filter(hash => !positives.has(hash));
   const clear = db.prepare('DELETE FROM tag_examples WHERE tag_id = ?');
   const clearSuppressions = db.prepare('DELETE FROM tag_suppressions WHERE tag_id = ?');
-  const insert = db.prepare('INSERT INTO tag_examples(tag_id, object_hash, polarity, added_at) VALUES(?, ?, ?, ?)');
+  const insert = db.prepare('INSERT INTO tag_examples(tag_id, object_hash, polarity, added_at) VALUES(?, unhex(?), ?, ?)');
   const manual = db.prepare(`
-    INSERT INTO tag_members(tag_id, object_hash, source, confidence, added_at) VALUES(?, ?, 'manual', NULL, ?)
+    INSERT INTO tag_members(tag_id, object_hash, source, confidence, added_at) VALUES(?, unhex(?), 'manual', NULL, ?)
     ON CONFLICT(tag_id, object_hash) DO UPDATE SET source='manual', confidence=NULL, added_at=excluded.added_at
   `);
-  const remove = db.prepare('DELETE FROM tag_members WHERE tag_id = ? AND object_hash = ?');
-  const suppress = db.prepare('INSERT OR REPLACE INTO tag_suppressions(tag_id, object_hash, created_at) VALUES(?, ?, ?)');
-  const timestamp = now();
+  const remove = db.prepare('DELETE FROM tag_members WHERE tag_id = ? AND object_hash = unhex(?)');
+  const suppress = db.prepare('INSERT OR REPLACE INTO tag_suppressions(tag_id, object_hash, created_at) VALUES(?, unhex(?), ?)');
+  const timestamp = Date.now();
   db.exec('BEGIN IMMEDIATE');
   try {
     clear.run(current.id);
@@ -283,7 +283,7 @@ export async function handleTags(req, res, url) {
   if (req.method === 'POST' && url.pathname === '/api/tags') {
     const body = await readJson(req, 32 * 1024);
     const name = cleanName(body.name);
-    const timestamp = now();
+    const timestamp = Date.now();
     try {
       const result = db.prepare(`
         INSERT INTO tags(name, description, ai_enabled, builtin, created_at, updated_at)
@@ -318,7 +318,7 @@ export async function handleTags(req, res, url) {
     const aiEnabled = body.aiEnabled == null ? Number(current.aiEnabled) : (body.aiEnabled ? 1 : 0);
     try {
       db.prepare('UPDATE tags SET name = ?, description = ?, ai_enabled = ?, updated_at = ? WHERE id = ?')
-        .run(name, description, aiEnabled, now(), current.id);
+        .run(name, description, aiEnabled, Date.now(), current.id);
       json(res, 200, { tag:tag(current.id) });
     } catch (error) {
       if (/unique/i.test(String(error?.message || ''))) json(res, 409, { error:'A tag with that name already exists' });

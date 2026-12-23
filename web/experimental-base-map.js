@@ -1,13 +1,13 @@
 import { SIGLIP_MODEL, DINO_MODEL } from './ai-models.js';
 
-const AI_DB='mochimono-ai',AI_VERSION=2,EMBEDDINGS='embeddings',EMBED_SCHEMA=3;
+const AI_DB='mochimono-features',AI_VERSION=1,EMBEDDINGS='embeddings',EMBED_SCHEMA=3;
 const VIS_DB='mochimono-visual-similarity',VIS_VERSION=1,VIS_STORE='fingerprints';
 const DINO_VERSION=DINO_MODEL.indexVersion,SIGLIP_VERSION=SIGLIP_MODEL.indexVersion;
 const ED=32;
 const post=(type,payload={})=>self.postMessage({type,...payload});
 const progress=(done,total,detail,stage='layout')=>post('progress',{done,total,detail,stage});
 
-function openDb(name,version){return new Promise((resolve,reject)=>{const request=indexedDB.open(name,version);request.onsuccess=()=>resolve(request.result);request.onerror=()=>reject(request.error)})}
+function openDb(name,version){return new Promise((resolve,reject)=>{const request=indexedDB.open(name,version); request.onupgradeneeded = () => request.transaction.abort();request.onsuccess=()=>resolve(request.result);request.onerror=()=>reject(request.error)})}
 function normalize(data,offset=0,dim=data.length){let norm=0;for(let i=0;i<dim;i++)norm+=data[offset+i]*data[offset+i];norm=Math.sqrt(norm)||1;for(let i=0;i<dim;i++)data[offset+i]/=norm;return data}
 const projectionMaps=new Map();
 function projectionMap(length,dim){const key=`${length}:${dim}`;if(projectionMaps.has(key))return projectionMaps.get(key);const a=new Uint16Array(length),b=new Uint16Array(length),s=new Int8Array(length*2);for(let i=0;i<length;i++){const x=Math.imul(i+1,0x9e3779b1)>>>0,y=Math.imul(i+17,0x85ebca6b)>>>0;a[i]=x%dim;b[i]=y%dim;s[i*2]=(x&0x80000000)?-1:1;s[i*2+1]=(y&0x40000000)?-1:1}const map={a,b,s};projectionMaps.set(key,map);return map}

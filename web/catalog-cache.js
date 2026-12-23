@@ -1,7 +1,8 @@
+import { cacheKey, cacheRecord, cachedFile, readCache } from './cache-records.js';
 import { active as viewingMap, waitForClose } from './experimental-performance-guard.js';
 import { fileKind, isVisualMedia } from './search-query.js';
 
-const DB_NAME = 'mochimono-library';
+const DB_NAME = 'mochimono-library-cards';
 const DB_VERSION = 1;
 const SCHEMA = 1;
 const META_KEY = 'catalog';
@@ -85,17 +86,15 @@ async function loadFromDb(showOpeningPage) {
   // Read both from one snapshot so a cache write in another tab cannot swap
   // out rows between the opening page and the full restore.
   const opening = showOpeningPage && storedMeta.complete !== false && storedMeta.openingHashes?.length
-    ? Promise.all(storedMeta.openingHashes.map(hash => requestResult(store.get(hash))))
+    ? Promise.all(storedMeta.openingHashes.map(hash => requestResult(store.get(cacheKey(hash)))))
     : null;
-  const full = requestResult(store.getAll());
+  const full = readCache(store, requestResult, mergeGeometry);
   const [files] = await Promise.all([full, opening?.then(rows => {
-    if (rows.every(Boolean)) showOpeningPage(rows.map(mergeGeometry));
+    if (rows.every(Boolean)) showOpeningPage(rows.map(row => mergeGeometry(cachedFile(row))));
   }), transactionDone(transaction)]);
-  const complete = storedMeta.complete !== false && files.length === Number(storedMeta.count);
+  const complete = storedMeta.complete !== false && files.size === Number(storedMeta.count);
   meta = { ...storedMeta, complete, localVersion:complete ? storedMeta.localVersion : '' };
-  const restored = new Map();
-  for (const file of files) restored.set(file.hash, mergeGeometry(file));
-  records = restored;
+  records = files;
   lastFullLoadMs = performance.now() - started;
   return snapshot();
 }
@@ -157,12 +156,15 @@ async function saveNow(files, options) {
   for (let offset = 0; offset < rows.length; offset += WRITE_BATCH) {
     const batch = rows.slice(offset, offset + WRITE_BATCH).filter(file => {
       const cached = records.get(file.hash);
-      return CLIENT || !cached || JSON.stringify(file) !== JSON.stringify(cached);
+      // Restored cards use column order, not the API's property order.
+      return CLIENT || !cached || Object.keys(file).length !== Object.keys(cached).length ||
+        Object.keys(file).some(key => !Object.hasOwn(cached, key) ||
+          (file[key] !== cached[key] && JSON.stringify(file[key]) !== JSON.stringify(cached[key])));
     });
     if (batch.length) {
       const transaction = db.transaction('files', 'readwrite');
       const store = transaction.objectStore('files');
-      for (const file of batch) store.put(file);
+      for (const file of batch) store.put(cacheRecord(file));
       await transactionDone(transaction);
     }
     await idle();
@@ -173,7 +175,7 @@ async function saveNow(files, options) {
     const done = transactionDone(transaction);
     const store = transaction.objectStore('files');
     const keys = await requestResult(store.getAllKeys(after ? IDBKeyRange.lowerBound(after, true) : null, WRITE_BATCH));
-    for (const hash of keys) if (!restored.has(hash)) store.delete(hash);
+    for (const hash of keys) if (!restored.has(new Uint8Array(hash).toHex())) store.delete(hash);
     await done;
     if (keys.length < WRITE_BATCH) break;
     after = keys.at(-1);
@@ -208,11 +210,11 @@ async function flushDimensions() {
   const transaction = db.transaction('files', 'readwrite');
   const store = transaction.objectStore('files');
   await Promise.all([transactionDone(transaction), ...batch.map(async ([hash, geometry]) => {
-    const previous = await requestResult(store.get(hash));
+    const previous = await requestResult(store.get(cacheKey(hash)));
     if (!previous) return;
-    const next = { ...previous, width:geometry.width, height:geometry.height };
+    const next = { ...cachedFile(previous), width:geometry.width, height:geometry.height };
     if (records.has(hash)) records.set(hash, next);
-    store.put(next);
+    store.put(cacheRecord(next));
   })]);
   if (pendingGeometry.size) scheduleGeometryWrite();
 }
@@ -221,7 +223,7 @@ function rememberDimensions(hash, width, height) {
   hash = String(hash || '');
   width = Number(width) || 0;
   height = Number(height) || 0;
-  if (!hash || !width || !height) return;
+  if (!/^[a-f0-9]{64}$/.test(hash) || !width || !height) return;
   const previous = records.get(hash);
   if (previous && Number(previous.width) === width && Number(previous.height) === height) return;
   if (previous) records.set(hash, { ...previous, width, height });

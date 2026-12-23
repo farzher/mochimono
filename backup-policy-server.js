@@ -12,10 +12,10 @@ function driveSummary(row) {
     SELECT COUNT(*) AS count,
            COALESCE(SUM(o.size),0) AS bytes,
            COALESCE(SUM(CASE WHEN r.verified_at IS NOT NULL THEN 1 ELSE 0 END),0) AS verifiedCount,
-           MIN(r.verified_at) AS oldestVerifiedAt,
-           MAX(r.verified_at) AS lastVerifiedAt
+           strftime('%Y-%m-%dT%H:%M:%fZ', MIN(r.verified_at)/1000.0, 'unixepoch') AS oldestVerifiedAt,
+           strftime('%Y-%m-%dT%H:%M:%fZ', MAX(r.verified_at)/1000.0, 'unixepoch') AS lastVerifiedAt
     FROM replicas r
-    JOIN objects o ON o.hash=r.object_hash
+    JOIN objects o ON o.id=r.object_id
     WHERE r.drive_id=? AND o.state='active'
   `).get(row.id);
   return {
@@ -91,9 +91,9 @@ export async function handleBackupPolicy(req, res, url) {
       return true;
     }
     const row = db.prepare(`
-      SELECT r.object_hash AS hash,r.verified_at AS verifiedAt,o.size
-      FROM replicas r JOIN objects o ON o.hash=r.object_hash
-      WHERE r.drive_id=? AND r.object_hash=? AND o.state='active'
+      SELECT o.hash,strftime('%Y-%m-%dT%H:%M:%fZ', r.verified_at/1000.0, 'unixepoch') AS verifiedAt,o.size
+      FROM replicas r JOIN objects o ON o.id=r.object_id
+      WHERE r.drive_id=? AND o.digest=unhex(?) AND o.state='active'
     `).get(id, file[2]);
     if (!row) {
       json(res, 404, { error:'Replica not found' });
@@ -112,10 +112,10 @@ export async function handleBackupPolicy(req, res, url) {
     const after = String(url.searchParams.get('after') || '');
     const limit = Math.max(1, Math.min(5000, Number(url.searchParams.get('limit') || 5000)));
     const rows = db.prepare(`
-      SELECT r.object_hash AS hash,r.verified_at AS verifiedAt,o.size
-      FROM replicas r JOIN objects o ON o.hash=r.object_hash
-      WHERE r.drive_id=? AND o.state='active' AND r.object_hash>?
-      ORDER BY r.object_hash LIMIT ?
+      SELECT o.hash,strftime('%Y-%m-%dT%H:%M:%fZ', r.verified_at/1000.0, 'unixepoch') AS verifiedAt,o.size
+      FROM replicas r JOIN objects o ON o.id=r.object_id
+      WHERE r.drive_id=? AND o.state='active' AND o.digest>unhex(?)
+      ORDER BY o.digest LIMIT ?
     `).all(id, after, limit).map(row => ({ ...row, size:Number(row.size) || 0 }));
     json(res, 200, { files:rows, nextAfter:rows.length === limit ? rows.at(-1).hash : null });
     return true;

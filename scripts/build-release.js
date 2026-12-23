@@ -55,20 +55,20 @@ if (windowsAgent) {
 await rm(out, { recursive:true, force:true });
 await mkdir(out, { recursive:true });
 
-const agentFiles = new Set(['agent-entry.js', 'agent.js', 'client-gateway.js', 'client-import.js', 'lib/folder-journal.js', 'lib/ntfs-journal.cs']);
+const agentFiles = new Set(['lib/sqlite-format.js', 'web/cache-records.js', 'agent-entry.js', 'agent.js', 'client-gateway.js', 'client-import.js', 'lib/folder-journal.js', 'lib/ntfs-journal.cs']);
 const serverFiles = new Set([
   'server-entry.js', 'server.js', 'server-auth.js', 'backup-policy-server.js', 'browse-server.js', 'collections-server.js',
   'compression-server.js', 'device-identity-server.js', 'folder-tree-server.js', 'friend-signaling-server.js',
   'integrity-server.js', 'metadata-server.js', 'protection-server.js', 'rendition-remote-server.js',
   'source-scope-server.js', 'tags-server.js', 'thumbnail-server.js',
   'production-entry.js', 'production-accounts.js', 'production-libraries.js',
-  'lib/account-password.js', 'lib/backup-health.js', 'lib/db.js', 'lib/durable-file.js', 'lib/hosted-changes.js', 'lib/hosted-timeline.js', 'lib/server-context.js',
+  'lib/account-password.js', 'lib/backup-health.js', 'lib/db.js', 'lib/sqlite-format.js', 'lib/durable-file.js', 'lib/hosted-changes.js', 'lib/hosted-timeline.js', 'lib/server-context.js',
   'lib/server-http.js', 'lib/server-quota.js', 'lib/server-stats.js', 'lib/server-thumbnail-worker.js', 'lib/server-web.js',
   'lib/hosted-cache.js', 'lib/pack-library.js', 'lib/server-io.js', 'lib/server-io-worker.js', 'lib/server-ledger.js',
   'lib/storage-identity.js', 'lib/store.js', 'lib/storage-tier.js',
   'lib/pack-store.js', 'lib/pack-overlay.js', 'lib/pack-catalog.js', 'lib/pack-http.js', 'lib/pack-wire.js',
   'lib/pack-maintenance.js', 'lib/pack-filter.js',
-  'web/admin.html', 'web/admin.css', 'web/admin.js', 'web/hosted-outline.js', 'web/local-date.js', 'web/search-query.js',
+  'web/admin.html', 'web/admin.css', 'web/admin.js', 'web/hosted-outline.js', 'web/cache-records.js', 'web/local-date.js', 'web/search-query.js',
   'deploy/mochimono.env.example', 'deploy/mochimono.service', 'deploy/nginx.conf'
 ]);
 const withS3 = target === 'server' && process.env.MOCHIMONO_BUILD_S3 === '1';

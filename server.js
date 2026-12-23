@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import http from 'node:http';
 import { monitorEventLoopDelay } from 'node:perf_hooks';
 import { pipeline } from 'node:stream/promises';
-import { backupCatalog, catalogVisible, originalStored, sourceUpsert } from './lib/db.js';
+import { backupCatalog, catalogBatch, catalogVisible, originalStored, sourceUpsert } from './lib/db.js';
 import { commitRoute, probeRoute } from './lib/pack-wire.js';
 import { initializePacks, ingest, libraryMutation, packs, visibleReceipts } from './lib/pack-library.js';
 import { originalInfo, originalStream, removeObject, validHash, writeVerifiedObject } from './lib/store.js';
@@ -58,16 +58,17 @@ function recordUpload(bytes, started, timing, committedAt) {
   uploadSample.checkpoint += Date.now() - committedAt;
 }
 const upsertObject = db.prepare(`
-  INSERT INTO objects(hash, size, mime, state, created_at) VALUES(?, ?, ?, 'active', ?)
-  ON CONFLICT(hash) DO UPDATE SET size = excluded.size, mime = excluded.mime, state = 'active'
+  INSERT INTO objects(digest, size, mime, state, created_at) VALUES(unhex(?), ?, ?, 'active', ?)
+  ON CONFLICT(digest) DO UPDATE SET size = excluded.size, mime = excluded.mime, state = 'active'
+  RETURNING id
 `);
-const publishedObject = db.prepare(`SELECT 1 FROM objects WHERE hash=? AND ${catalogVisible()}`);
-const forgetPending = db.prepare('DELETE FROM pending_originals WHERE hash=?');
-const ignoredHash = db.prepare('SELECT 1 FROM ignored_content WHERE hash=?');
-const inTrash = db.prepare('SELECT 1 FROM protection_trash WHERE object_hash=?');
+const publishedObject = db.prepare(`SELECT 1 FROM objects WHERE digest=unhex(?) AND ${catalogVisible()}`);
+const forgetPending = db.prepare('DELETE FROM pending_originals WHERE object_id=?');
+const ignoredHash = db.prepare('SELECT 1 FROM ignored_content WHERE digest=unhex(?)');
+const inTrash = db.prepare('SELECT 1 FROM protection_trash WHERE object_id=(SELECT id FROM objects WHERE digest=unhex(?))');
 const markVerified = db.prepare(`
-  INSERT INTO object_integrity(hash, status, checked_at, verified_at, error) VALUES(?, 'healthy', ?, ?, NULL)
-  ON CONFLICT(hash) DO UPDATE SET status='healthy', checked_at=excluded.checked_at, verified_at=excluded.verified_at, error=NULL
+  INSERT INTO object_integrity(object_id, status, checked_at, verified_at, error) VALUES(?, 'healthy', ?, ?, NULL)
+  ON CONFLICT(object_id) DO UPDATE SET status='healthy', checked_at=excluded.checked_at, verified_at=excluded.verified_at, error=NULL
 `);
 
 
@@ -76,11 +77,11 @@ if (!TOKEN) {
   process.exit(1);
 }
 
-function hashSet(sql, hashes) {
-  const found=new Set();
+function objectIds(sql, hashes) {
+  const found=new Map();
   for(let offset=0;offset<hashes.length;offset+=400){
     const batch=hashes.slice(offset,offset+400);
-    for(const row of db.prepare(`${sql} (${batch.map(()=>'?').join(',')})`).all(...batch))found.add(row.hash);
+    for(const row of db.prepare(`${sql} (${batch.map(()=>'unhex(?)').join(',')})`).all(...batch))found.set(row.hash, row.id);
   }
   return found;
 }
@@ -96,8 +97,8 @@ function fileTypeSql(type, alias = 'o') {
 }
 
 function reviewSql(review, alias = 'o') {
-  if (review === 'unreviewed') return `NOT EXISTS (SELECT 1 FROM reviewed_hashes rh WHERE rh.hash = ${alias}.hash)`;
-  if (review === 'reviewed') return `EXISTS (SELECT 1 FROM reviewed_hashes rh WHERE rh.hash = ${alias}.hash)`;
+  if (review === 'unreviewed') return `NOT EXISTS (SELECT 1 FROM reviewed_hashes rh WHERE rh.digest = ${alias}.digest)`;
+  if (review === 'reviewed') return `EXISTS (SELECT 1 FROM reviewed_hashes rh WHERE rh.digest = ${alias}.digest)`;
   return '1=1';
 }
 
@@ -115,9 +116,9 @@ function cleanRelativePath(value) {
 
 async function serveObject(req, res, hash) {
   const started = Date.now();
-  const row = packs.pendingSource(hash) ?? db.prepare("SELECT size, mime FROM objects WHERE hash = ? AND state = 'active'").get(hash);
+  const row = packs.pendingSource(hash) ?? db.prepare("SELECT size, mime FROM objects WHERE digest=unhex(?) AND state = 'active'").get(hash);
   if (!row) return json(res, 404, { error: 'Object not found' });
-  const integrity = db.prepare('SELECT status FROM object_integrity WHERE hash = ?').get(hash);
+  const integrity = db.prepare('SELECT status FROM object_integrity WHERE object_id=(SELECT id FROM objects WHERE digest=unhex(?))').get(hash);
   if (integrity && integrity.status !== 'healthy') return json(res, 503, { error: `Object is marked ${integrity.status}; restore or repair it before use` });
   let info;
   try { info = await originalInfo(hash); }
@@ -165,11 +166,12 @@ async function handleCoreApi(req, res, url) {
 
   if (req.method === 'GET' && url.pathname === '/api/imports') {
     const query = db.prepare(`
-      SELECT MIN(i.id) AS id, i.source_name AS sourceName, MIN(i.created_at) AS createdAt,
-             COUNT(DISTINCT o.hash) AS files, COALESCE(SUM(o.size), 0) AS referencedBytes
+      SELECT MIN(i.id) AS id, i.source_name AS sourceName, strftime('%Y-%m-%dT%H:%M:%fZ', MIN(i.created_at)/1000.0, 'unixepoch') AS createdAt,
+             COUNT(DISTINCT o.id) AS files, COALESCE(SUM(o.size), 0) AS referencedBytes
       FROM imports i
-      LEFT JOIN sources s ON s.import_id = i.id
-      LEFT JOIN objects o ON o.hash = s.object_hash AND o.state = 'active'
+      LEFT JOIN source_folders sf ON sf.import_id=i.id
+      LEFT JOIN source_entries s ON s.folder_id=sf.id
+      LEFT JOIN objects o ON o.id=s.object_id AND o.state = 'active'
       GROUP BY i.source_name
       HAVING COUNT(DISTINCT o.hash) > 0
       ORDER BY MAX(i.id) DESC
@@ -204,7 +206,7 @@ async function handleCoreApi(req, res, url) {
   if (req.method === 'GET' && url.pathname === '/api/folders') {
     const importId = Number(url.searchParams.get('import'));
     if (!Number.isInteger(importId) || importId < 1) return json(res, 400, { error: 'Valid import is required' });
-    const source = db.prepare('SELECT id, source_name AS sourceName, created_at AS createdAt FROM imports WHERE id = ?').get(importId);
+    const source = db.prepare(`SELECT id, source_name AS sourceName, strftime('%Y-%m-%dT%H:%M:%fZ', created_at/1000.0, 'unixepoch') AS createdAt FROM imports WHERE id = ?`).get(importId);
     if (!source) return json(res, 404, { error: 'Source not found' });
     const path = cleanRelativePath(url.searchParams.get('path'));
     const prefix = path ? `${path}/` : '';
@@ -212,17 +214,17 @@ async function handleCoreApi(req, res, url) {
     if (url.searchParams.get('recursive') === '1') {
       const range = path ? 'AND s.original_path >= ? AND s.original_path < ?' : '';
       const files = db.prepare(`
-        SELECT DISTINCT s.object_hash AS hash, s.original_path AS originalPath
-        FROM sources s JOIN objects o ON o.hash = s.object_hash
+        SELECT DISTINCT o.hash, s.original_path AS originalPath
+        FROM sources s JOIN objects o ON o.id=s.object_id
         WHERE s.import_id IN (SELECT id FROM imports WHERE source_name = ?) AND ${catalogVisible('o')} ${range}
       `).all(source.sourceName, ...(path ? [prefix, `${path}0`] : []));
       return json(res, 200, { source, path, folders:[], files });
     }
     const folders = db.prepare(`
       WITH scoped AS (
-        SELECT substr(s.original_path, ? + 1) AS rest, o.hash, o.mime, t.object_hash AS thumbnail
-        FROM sources s JOIN objects o ON o.hash = s.object_hash
-        LEFT JOIN thumbnails t ON t.object_hash = o.hash
+        SELECT substr(s.original_path, ? + 1) AS rest, o.hash, o.mime, CASE WHEN t.object_id IS NOT NULL THEN o.hash END AS thumbnail
+        FROM sources s JOIN objects o ON o.id=s.object_id
+        LEFT JOIN thumbnails t ON t.object_id=o.id
         WHERE s.import_id IN (SELECT id FROM imports WHERE source_name = ?) AND ${catalogVisible('o')}
           AND substr(s.original_path, 1, ?) = ?
       )
@@ -232,17 +234,17 @@ async function handleCoreApi(req, res, url) {
       GROUP BY name ORDER BY lower(name), name
     `).all(prefixLength, source.sourceName, prefixLength, prefix);
     const files = db.prepare(`
-      SELECT o.hash, o.size, o.mime, o.created_at AS createdAt,
+      SELECT o.hash, o.size, o.mime, strftime('%Y-%m-%dT%H:%M:%fZ', o.created_at/1000.0, 'unixepoch') AS createdAt,
              MIN(s.filename) AS filename, MIN(s.original_path) AS originalPath, MIN(s.mtime) AS mtime,
              CASE WHEN MIN(COALESCE(ir.root_path, '')) = MAX(COALESCE(ir.root_path, '')) THEN MIN(ir.root_path) END AS rootPath,
              mm.captured_at AS capturedAt, mm.source AS embeddedSource,
-             (${originalStored}) AS serverStored, ${backedUp} AS protected, th.created_at AS previewRevision,
-             EXISTS (SELECT 1 FROM reviewed_hashes rh WHERE rh.hash = o.hash) AS reviewed,
-             (SELECT COUNT(*) FROM replicas r WHERE r.object_hash = o.hash) AS backupCount
-      FROM sources s JOIN objects o ON o.hash = s.object_hash
+             (${originalStored}) AS serverStored, ${backedUp} AS protected, strftime('%Y-%m-%dT%H:%M:%fZ', th.created_at/1000.0, 'unixepoch') AS previewRevision,
+             EXISTS (SELECT 1 FROM reviewed_hashes rh WHERE rh.digest=o.digest) AS reviewed,
+             (SELECT COUNT(*) FROM replicas r WHERE r.object_id=o.id) AS backupCount
+      FROM sources s JOIN objects o ON o.id=s.object_id
       LEFT JOIN import_roots ir ON ir.import_id = s.import_id
-      LEFT JOIN media_metadata mm ON mm.object_hash = o.hash
-      LEFT JOIN thumbnails th ON th.object_hash=o.hash AND th.version=${THUMB_VERSION}
+      LEFT JOIN media_metadata mm ON mm.object_id=o.id
+      LEFT JOIN thumbnails th ON th.object_id=o.id AND th.version=${THUMB_VERSION}
       WHERE s.import_id IN (SELECT id FROM imports WHERE source_name = ?) AND ${catalogVisible('o')}
         AND substr(s.original_path, 1, ?) = ?
         AND instr(substr(s.original_path, ? + 1), '/') = 0
@@ -266,20 +268,20 @@ async function handleCoreApi(req, res, url) {
     try {
       const stored = await writeVerifiedObject({ root:DATA_DIR, hash, input:req, timing });
       const mime = String(req.headers['x-mochimono-mime'] || 'application/octet-stream').slice(0, 200);
-      const timestamp = now();
+      const timestamp = Date.now();
       const stillPublished = !ignoredHash.get(hash) && (!catalogBackup || publishedObject.get(hash));
       let checkpoint;
       db.exec('BEGIN IMMEDIATE');
       try {
         if (stillPublished) {
-          upsertObject.run(hash, stored.size, mime, timestamp);
-          forgetPending.run(hash);
-          markVerified.run(hash, timestamp, timestamp);
+          const { id } = upsertObject.get(hash, stored.size, mime, timestamp);
+          forgetPending.run(id);
+          markVerified.run(id, timestamp, timestamp);
         } else if (inTrash.get(hash)) {
           // A concurrent move to trash still wins. Undo can now restore verified bytes.
-          db.prepare('UPDATE objects SET size=?,mime=? WHERE hash=?').run(stored.size, mime, hash);
-          forgetPending.run(hash);
-          markVerified.run(hash, timestamp, timestamp);
+          const { id } = db.prepare('UPDATE objects SET size=?,mime=? WHERE digest=unhex(?) RETURNING id').get(stored.size, mime, hash);
+          forgetPending.run(id);
+          markVerified.run(id, timestamp, timestamp);
         }
         checkpoint = commitUploadCatalog();
       } catch (error) {
@@ -323,9 +325,9 @@ async function handleCoreApi(req, res, url) {
   if (reviewMatch && req.method === 'POST') {
     const hash = reviewMatch[1];
     const body = await readJson(req);
-    if (!db.prepare("SELECT 1 FROM objects WHERE hash = ? AND state = 'active'").get(hash)) return json(res, 404, { error: 'Object not found' });
-    if (body.reviewed === false) db.prepare('DELETE FROM reviewed_hashes WHERE hash = ?').run(hash);
-    else db.prepare('INSERT OR REPLACE INTO reviewed_hashes(hash, reviewed_at) VALUES(?, ?)').run(hash, now());
+    if (!db.prepare("SELECT 1 FROM objects WHERE digest=unhex(?) AND state = 'active'").get(hash)) return json(res, 404, { error: 'Object not found' });
+    if (body.reviewed === false) db.prepare('DELETE FROM reviewed_hashes WHERE digest=unhex(?)').run(hash);
+    else db.prepare('INSERT OR REPLACE INTO reviewed_hashes(digest, reviewed_at) VALUES(unhex(?), ?)').run(hash, Date.now());
     return json(res, 200, { ok: true, reviewed: body.reviewed !== false });
   }
 
@@ -333,13 +335,13 @@ async function handleCoreApi(req, res, url) {
   if (deleteMatch && req.method === 'POST') {
     const hash = deleteMatch[1];
     if (ignoredHash.get(hash)) return json(res, 409, { error:'Object is ignored' });
-    if (!db.prepare('SELECT 1 FROM objects WHERE hash = ?').get(hash)) return json(res, 404, { error: 'Object not found' });
+    if (!db.prepare('SELECT 1 FROM objects WHERE digest=unhex(?)').get(hash)) return json(res, 404, { error: 'Object not found' });
     db.exec('BEGIN IMMEDIATE');
     try {
-      db.prepare("UPDATE objects SET state = 'deleted' WHERE hash = ?").run(hash);
-      forgetPending.run(hash);
-      db.prepare('DELETE FROM reviewed_hashes WHERE hash = ?').run(hash);
-      db.prepare('DELETE FROM object_integrity WHERE hash = ?').run(hash);
+      const { id } = db.prepare("UPDATE objects SET state = 'deleted' WHERE digest=unhex(?) RETURNING id").get(hash);
+      forgetPending.run(id);
+      db.prepare('DELETE FROM reviewed_hashes WHERE digest=unhex(?)').run(hash);
+      db.prepare('DELETE FROM object_integrity WHERE object_id=?').run(id);
       db.exec('COMMIT');
     } catch (error) { db.exec('ROLLBACK'); throw error; }
     await Promise.all([removeObject(DATA_DIR, hash), cleanupThumbnail(hash)]);
@@ -353,13 +355,15 @@ async function handleCoreApi(req, res, url) {
     if (!Array.isArray(body.sources) || body.sources.length > 1000) return json(res, 400, { error: 'sources must be an array of at most 1000 records' });
     const hashes = body.sources.map(source => String(source.hash));
     for (const hash of hashes) if (!validHash(hash)) return json(res, 400, { error: `Invalid hash: ${hash}` });
-    const active = hashSet("SELECT hash FROM objects WHERE state = 'active' AND hash IN", [...new Set(hashes)]);
+    const active = objectIds("SELECT hash,id FROM objects WHERE state = 'active' AND digest IN", [...new Set(hashes)]);
     for (const hash of hashes) if (!active.has(hash)) return json(res, 400, { error: `Unknown active object: ${hash}` });
     const insert = sourceUpsert(db);
     try {
       db.exec('BEGIN IMMEDIATE');
-      const timestamp = now();
-      for (const source of body.sources) insert.run(String(source.hash), importId, String(source.path), String(source.filename), source.mtime ? String(source.mtime) : null, timestamp);
+      const timestamp = Date.now();
+      catalogBatch(db, () => {
+        for (const source of body.sources) insert.run(active.get(String(source.hash)), importId, String(source.path), String(source.filename), source.mtime ? String(source.mtime) : null, timestamp);
+      });
       db.exec('COMMIT');
       return json(res, 200, { ok: true, count: body.sources.length });
     } catch (error) {
@@ -380,25 +384,26 @@ async function handleCoreApi(req, res, url) {
     const filter = fileTypeSql(type, 'o');
     const like = `%${q}%`;
     const rows = db.prepare(`
-      SELECT o.hash, o.size, o.mime, o.created_at AS createdAt,
-             COALESCE(MIN(s.filename), o.hash) AS filename,
-             COALESCE(MIN(s.original_path), '') AS originalPath,
-             COALESCE(mm.captured_at, MIN(s.mtime), o.created_at) AS fileDate,
+      SELECT o.hash, o.size, o.mime, strftime('%Y-%m-%dT%H:%M:%fZ', o.created_at/1000.0, 'unixepoch') AS createdAt,
+             COALESCE(MIN(coalesce(s.display_name,s.leaf)), o.hash) AS filename,
+             COALESCE(MIN((sf.prefix || s.leaf)), '') AS originalPath,
+             COALESCE(mm.captured_at, MIN(s.mtime), strftime('%Y-%m-%dT%H:%M:%fZ', o.created_at/1000.0, 'unixepoch')) AS fileDate,
              COUNT(s.id) AS referencesCount,
-             EXISTS (SELECT 1 FROM reviewed_hashes rh WHERE rh.hash = o.hash) AS reviewed,
-             (SELECT COUNT(*) FROM replicas r WHERE r.object_hash = o.hash) AS backupCount
+             EXISTS (SELECT 1 FROM reviewed_hashes rh WHERE rh.digest=o.digest) AS reviewed,
+             (SELECT COUNT(*) FROM replicas r WHERE r.object_id=o.id) AS backupCount
       FROM objects o
-      LEFT JOIN sources s ON s.object_hash = o.hash
-      LEFT JOIN media_metadata mm ON mm.object_hash = o.hash
+      LEFT JOIN source_entries s ON s.object_id=o.id
+      LEFT JOIN source_folders sf ON sf.id=s.folder_id
+      LEFT JOIN media_metadata mm ON mm.object_id=o.id
       WHERE o.state = 'active' AND ${filter.sql} AND ${reviewSql(review, 'o')}
-        AND (? != 'missing' OR NOT EXISTS (SELECT 1 FROM replicas rb WHERE rb.object_hash = o.hash))
+        AND (? != 'missing' OR NOT EXISTS (SELECT 1 FROM replicas rb WHERE rb.object_id=o.id))
         AND (? = 0 OR EXISTS (
           SELECT 1 FROM sources si JOIN imports ii ON ii.id = si.import_id
-          WHERE si.object_hash = o.hash AND ii.source_name = (SELECT source_name FROM imports WHERE id = ?)
+          WHERE si.object_id=o.id AND ii.source_name = (SELECT source_name FROM imports WHERE id = ?)
         ))
         AND (? = '' OR EXISTS (
           SELECT 1 FROM sources sx JOIN imports ix ON ix.id = sx.import_id
-          WHERE sx.object_hash = o.hash AND (sx.filename LIKE ? OR sx.original_path LIKE ? OR ix.source_name LIKE ?)
+          WHERE sx.object_id=o.id AND (sx.filename LIKE ? OR sx.original_path LIKE ? OR ix.source_name LIKE ?)
         ))
       GROUP BY o.hash
       ORDER BY ${fileSortSql(sort)}
@@ -410,9 +415,9 @@ async function handleCoreApi(req, res, url) {
   const sourcesMatch = /^\/api\/files\/([a-f0-9]{64})\/sources$/.exec(url.pathname);
   if (sourcesMatch && req.method === 'GET') {
     const rows = db.prepare(`
-      SELECT s.original_path AS path, s.filename, s.mtime, i.source_name AS sourceName, i.created_at AS importedAt
+      SELECT s.original_path AS path, s.filename, s.mtime, i.source_name AS sourceName, strftime('%Y-%m-%dT%H:%M:%fZ', i.created_at/1000.0, 'unixepoch') AS importedAt
       FROM sources s JOIN imports i ON i.id = s.import_id
-      WHERE s.object_hash = ? ORDER BY i.created_at DESC, s.original_path
+      WHERE s.object_id=(SELECT id FROM objects WHERE digest=unhex(?)) ORDER BY i.created_at DESC, s.original_path
     `).all(sourcesMatch[1]);
     return json(res, 200, { sources: rows });
   }
@@ -424,17 +429,17 @@ async function handleCoreApi(req, res, url) {
     const body = await readJson(req);
     if (!Array.isArray(body.replicas) || body.replicas.length > 5000) return json(res, 400, { error: 'replicas must be an array of at most 5000 records' });
     const hashes = [...new Set(body.replicas.map(replica => String(replica.hash)).filter(validHash))];
-    const known = hashSet('SELECT hash FROM objects WHERE hash IN', hashes);
+    const known = objectIds('SELECT hash,id FROM objects WHERE digest IN', hashes);
     const insert = db.prepare(`
-      INSERT INTO replicas(object_hash, drive_id, verified_at) VALUES(?, ?, ?)
-      ON CONFLICT(object_hash, drive_id) DO UPDATE SET verified_at = excluded.verified_at
+      INSERT INTO replicas(object_id, drive_id, verified_at) VALUES(?, ?, ?)
+      ON CONFLICT(object_id, drive_id) DO UPDATE SET verified_at = excluded.verified_at
       WHERE replicas.verified_at IS NOT excluded.verified_at
     `);
     try {
       db.exec('BEGIN IMMEDIATE');
       for (const replica of body.replicas) {
         const hash = String(replica.hash);
-        if (known.has(hash)) insert.run(hash, id, replica.verifiedAt || null);
+        if (known.has(hash)) insert.run(known.get(hash), id, replica.verifiedAt ? Date.parse(replica.verifiedAt) : null);
       }
       db.prepare('UPDATE drives SET last_seen = ? WHERE id = ?').run(now(), id);
       db.exec('COMMIT');
@@ -450,7 +455,7 @@ async function handleCoreApi(req, res, url) {
     const id = decodeURIComponent(removeReplicasMatch[1]);
     const body = await readJson(req);
     if (!Array.isArray(body.hashes) || body.hashes.length > 5000) return json(res, 400, { error: 'hashes must be an array of at most 5000 hashes' });
-    const remove = db.prepare('DELETE FROM replicas WHERE drive_id = ? AND object_hash = ?');
+    const remove = db.prepare('DELETE FROM replicas WHERE drive_id = ? AND object_id=(SELECT id FROM objects WHERE digest=unhex(?))');
     try {
       db.exec('BEGIN IMMEDIATE');
       for (const hash of body.hashes) if (validHash(hash)) remove.run(id, hash);

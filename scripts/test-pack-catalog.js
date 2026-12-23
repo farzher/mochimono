@@ -24,9 +24,9 @@ for (const stage of ['catalog','projected','index']) {
   let db, store;
   try {
     db = catalog(root);
-    db.exec(`CREATE TABLE protection_trash(object_hash TEXT PRIMARY KEY);
-      CREATE TABLE source_deletions(object_hash TEXT PRIMARY KEY);
-      INSERT INTO imports VALUES(1,'test','2026-01-01')`);
+    db.exec(`CREATE TABLE protection_trash(object_id INTEGER PRIMARY KEY);
+      CREATE TABLE source_deletions(object_id INTEGER PRIMARY KEY);
+      INSERT INTO imports VALUES(1,'test',1767225600000)`);
     store = await openPackStore(root,{create:true});
     await store.append({importId:1,sources:[source('a')],files:[{hash,data}]});
     await store.append({importId:1,sources:[source('b')],files:[]});
@@ -37,7 +37,7 @@ for (const stage of ['catalog','projected','index']) {
     db = catalog(root);
     const paths = () => db.prepare('SELECT original_path FROM sources ORDER BY original_path').all().map(r=>r.original_path);
     assert.deepEqual(paths(),stage === 'catalog' ? [] : ['a','b']);
-    if (stage !== 'catalog') db.exec(`DELETE FROM sources WHERE original_path='a'; UPDATE objects SET state='deleted'`);
+    if (stage !== 'catalog') db.exec(`DELETE FROM source_entries WHERE leaf='a'; UPDATE objects SET state='deleted'`);
     store = await openPackStore(root);
     const project = packProjector(store,db);
     assert.equal(project(),2);
@@ -49,7 +49,7 @@ for (const stage of ['catalog','projected','index']) {
     assert.equal(store.stats().used,data.length);
     assert.deepEqual(await buffer(await store.read(hash)),data);
     assert.equal((await store.append({importId:1,sources:[source('c')],files:[]})).growth,0);
-    db.prepare('INSERT INTO ignored_hashes VALUES(?,?)').run(hash,'now');
+    db.prepare('INSERT INTO ignored_hashes VALUES(unhex(?),?)').run(hash,Date.now());
     assert.throws(packProjector(store,db),/Suppressed/);
     assert.equal(store.next().seq,3);
     assert.ok(!paths().includes('c'));

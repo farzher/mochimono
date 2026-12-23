@@ -43,9 +43,9 @@ function freshTree() {
   node([]);
 
   const rows = db.prepare(`
-    SELECT s.id AS sourceId, s.import_id AS importId, s.object_hash AS hash,
+    SELECT s.id AS sourceId, s.import_id AS importId, o.hash,
            s.original_path AS originalPath, s.filename, s.mtime,
-           o.size, o.mime, o.created_at AS createdAt,
+           o.size, o.mime, strftime('%Y-%m-%dT%H:%M:%fZ', o.created_at/1000.0, 'unixepoch') AS createdAt,
            COALESCE(NULLIF(mm.width,0), NULLIF(t.width,0), 0) AS width,
            COALESCE(NULLIF(mm.height,0), NULLIF(t.height,0), 0) AS height,
            mm.captured_at AS capturedAt, mm.source AS embeddedSource,
@@ -53,11 +53,11 @@ function freshTree() {
            COALESCE(ir.device_name, i.source_name) AS deviceName,
            COALESCE(ir.root_path, '') AS rootPath
     FROM sources s
-    JOIN objects o ON o.hash=s.object_hash AND o.state='active'
+    JOIN objects o ON o.id=s.object_id AND o.state='active'
     JOIN imports i ON i.id=s.import_id
     LEFT JOIN import_roots ir ON ir.import_id=s.import_id
-    LEFT JOIN media_metadata mm ON mm.object_hash=o.hash
-    LEFT JOIN thumbnails t ON t.object_hash=o.hash
+    LEFT JOIN media_metadata mm ON mm.object_id=o.id
+    LEFT JOIN thumbnails t ON t.object_id=o.id
     ORDER BY s.id
   `).all();
 
@@ -146,10 +146,11 @@ function importRoots() {
            COALESCE(ir.device_name, i.source_name) AS deviceName,
            COALESCE(ir.root_path, '') AS rootPath,
            COUNT(s.id) AS references,
-           COUNT(DISTINCT s.object_hash) AS files
+           COUNT(DISTINCT s.object_id) AS files
     FROM imports i
     LEFT JOIN import_roots ir ON ir.import_id=i.id
-    LEFT JOIN sources s ON s.import_id=i.id
+    LEFT JOIN source_folders sf ON sf.import_id=i.id
+      LEFT JOIN source_entries s ON s.folder_id=sf.id
     GROUP BY i.id
     HAVING COUNT(s.id) > 0
     ORDER BY lower(COALESCE(NULLIF(ir.root_path,''), i.source_name)), i.id
@@ -190,11 +191,14 @@ export async function handleFolderTreeServer(req, res, url) {
       json(res, 400, { error:'paths must be an array of at most 2000 entries' });
       return true;
     }
-    const remove = db.prepare('DELETE FROM sources WHERE import_id=? AND original_path=?');
+    const remove = db.prepare('DELETE FROM source_entries WHERE folder_id=(SELECT id FROM source_folders WHERE import_id=? AND prefix=?) AND leaf=?');
     let count = 0;
     try {
       db.exec('BEGIN IMMEDIATE');
-      for (const path of body.paths) count += Number(remove.run(importId, String(path)).changes || 0);
+      for (const value of body.paths) {
+        const path = String(value), split = path.lastIndexOf('/') + 1;
+        count += Number(remove.run(importId, path.slice(0,split), path.slice(split)).changes);
+      }
       db.exec('COMMIT');
     } catch (error) {
       try { db.exec('ROLLBACK'); } catch {}

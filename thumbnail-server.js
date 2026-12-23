@@ -5,7 +5,7 @@ import { installFile } from './lib/durable-file.js';
 import { dirname, join } from 'node:path';
 import { Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
-import { DATA_DIR, db, json, now, readJson, yieldToBrowse } from './lib/server-context.js';
+import { DATA_DIR, db, json, readJson, yieldToBrowse } from './lib/server-context.js';
 import { catalogRows } from './lib/server-io.js';
 import { ensureStorageDirectory, validHash } from './lib/store.js';
 import { catalogVisible, originalStored } from './lib/db.js';
@@ -22,8 +22,8 @@ export function subscribeThumbnailDemand(callback) { onThumbnailDemand = callbac
 const thumbPath = hash => join(DATA_DIR, 'thumbs', hash.slice(0, 2), `${hash}.webp`);
 const isDeclarationName = name => /\.d\.(?:mts|cts|ts)$/i.test(String(name || ''));
 
-const pruneRequests = db.prepare(`DELETE FROM thumbnail_requests WHERE object_hash IN (
-  SELECT object_hash FROM thumbnail_requests WHERE requested_at < ? ORDER BY requested_at LIMIT 256)`);
+const pruneRequests = db.prepare(`DELETE FROM thumbnail_requests WHERE object_id IN (
+  SELECT object_id FROM thumbnail_requests WHERE requested_at < ? ORDER BY requested_at LIMIT 256)`);
 let nextRequestPrune = 0;
 
 function integerHeader(req, name) {
@@ -62,9 +62,9 @@ async function writeThumbnail(input, destination) {
   }
 }
 
-const thumbnailObject = db.prepare(`SELECT 1 FROM objects WHERE hash=? AND ${catalogVisible()}`);
-const thumbnailRow = db.prepare('SELECT * FROM thumbnails WHERE object_hash=? AND version=?');
-const forgetThumbnail = db.prepare('DELETE FROM thumbnails WHERE object_hash=?');
+const thumbnailObject = db.prepare(`SELECT 1 FROM objects WHERE digest=unhex(?) AND ${catalogVisible()}`);
+const thumbnailRow = db.prepare('SELECT * FROM thumbnails WHERE object_id=(SELECT id FROM objects WHERE digest=unhex(?)) AND version=?');
+const forgetThumbnail = db.prepare('DELETE FROM thumbnails WHERE object_id=(SELECT id FROM objects WHERE digest=unhex(?))');
 const thumbnailTag = (hash, revision) => `"${hash}-thumb-${THUMB_VERSION}-${revision}"`;
 const thumbnailCache = revision => revision ? 'private, max-age=31536000, immutable' : 'private, no-cache';
 
@@ -76,6 +76,7 @@ function lookupThumbnail(hash, res) {
   const lookup = previewQueue.then(async () => {
     if (res.destroyed) return;
     const [row] = await catalogRows(thumbnailRow, [hash, THUMB_VERSION], 'preview');
+    if (row) row.created_at = new Date(row.created_at).toISOString();
     return row;
   });
   previewQueue = lookup.then(() => {}, () => {});
@@ -164,13 +165,13 @@ const discoveryRows = (sql, ...args) => catalogRows(db.prepare(sql), args, 'mirr
 async function hydrateMissing(objects, imports, extensions) {
   if (!objects.length) return [];
   const hashes = objects.map(object => object.hash);
-  const hashMarks = hashes.map(() => '?').join(',');
+  const hashMarks = hashes.map(() => 'unhex(?)').join(',');
   const importMarks = imports.map(() => '?').join(',');
   const sourceRows = await discoveryRows(`
-    SELECT s.object_hash AS hash, s.import_id AS importId, s.original_path AS originalPath, s.filename, s.mtime
-    FROM sources s
-    WHERE s.object_hash IN (${hashMarks}) AND s.import_id IN (${importMarks})
-    ORDER BY s.object_hash, s.import_id, s.id
+    SELECT o.hash, s.import_id AS importId, s.original_path AS originalPath, s.filename, s.mtime
+    FROM sources s JOIN objects o ON o.id=s.object_id
+    WHERE o.digest IN (${hashMarks}) AND s.import_id IN (${importMarks})
+    ORDER BY o.digest, s.import_id, s.id
   `, ...hashes, ...imports);
   const sources = new Map();
   for (const row of sourceRows) {
@@ -200,15 +201,15 @@ async function missingThumbnails(res, url) {
   const declarationSql = `(lower(s.filename) NOT LIKE '%.d.mts' AND lower(s.filename) NOT LIKE '%.d.cts' AND lower(s.filename) NOT LIKE '%.d.ts')`;
   let objects, nextAfter = null;
   if (priorityOnly) {
-    const priorityCutoff = new Date(Date.now() - PRIORITY_WINDOW_MS).toISOString();
+    const priorityCutoff = Date.now() - PRIORITY_WINDOW_MS;
     objects = await discoveryRows(`
-      SELECT o.hash, o.size, o.mime, r.requested_at AS requestedAt, (${originalStored}) AS serverStored
+      SELECT o.hash, o.size, o.mime, strftime('%Y-%m-%dT%H:%M:%fZ', r.requested_at/1000.0, 'unixepoch') AS requestedAt, (${originalStored}) AS serverStored
       FROM thumbnail_requests r
-      JOIN objects o ON o.hash = r.object_hash
-      LEFT JOIN thumbnails t ON t.object_hash = o.hash AND t.version = ?
-      WHERE r.requested_at >= ? AND ${catalogVisible('o')} AND t.object_hash IS NULL
-        AND EXISTS (SELECT 1 FROM sources s WHERE s.object_hash = o.hash AND s.import_id IN (${importMarks}) AND ${declarationSql})
-      ORDER BY r.requested_at DESC, r.object_hash DESC
+      JOIN objects o ON o.id=r.object_id
+      LEFT JOIN thumbnails t ON t.object_id=o.id AND t.version = ?
+      WHERE r.requested_at >= ? AND ${catalogVisible('o')} AND t.object_id IS NULL
+        AND EXISTS (SELECT 1 FROM sources s WHERE s.object_id=o.id AND s.import_id IN (${importMarks}) AND ${declarationSql})
+      ORDER BY r.requested_at DESC, o.digest DESC
       LIMIT ?
     `, THUMB_VERSION, priorityCutoff, ...imports, limit);
   } else {
@@ -216,12 +217,12 @@ async function missingThumbnails(res, url) {
     // Scan visible objects once, not once to find the end and again to
     // find matches. NULL skips a row; 0 is a valid unstored candidate.
     const scan = db.prepare(`SELECT o.hash, o.size, o.mime, NULL AS requestedAt,
-      CASE WHEN t.object_hash IS NULL AND EXISTS (
-        SELECT 1 FROM sources s WHERE s.object_hash=o.hash AND s.import_id IN (${importMarks})
+      CASE WHEN t.object_id IS NULL AND EXISTS (
+        SELECT 1 FROM sources s WHERE s.object_id=o.id AND s.import_id IN (${importMarks})
           AND ${declarationSql} AND (o.mime LIKE 'image/%' OR o.mime LIKE 'video/%' OR ${extensionSql})
       ) THEN (${originalStored}) END AS serverStored
-      FROM objects o LEFT JOIN thumbnails t ON t.object_hash=o.hash AND t.version=?
-      WHERE ${catalogVisible('o')} AND o.hash>? ORDER BY o.hash LIMIT 32`);
+      FROM objects o LEFT JOIN thumbnails t ON t.object_id=o.id AND t.version=?
+      WHERE ${catalogVisible('o')} AND o.digest>unhex(?) ORDER BY o.digest LIMIT 32`);
     objects = [];
     const deadline = performance.now() + 750;
     for (let scanned = 0; scanned < 1024; scanned += 32) {
@@ -251,19 +252,19 @@ function cleanHashes(body) {
 
 function thumbnailStatuses(hashes, includeSource) {
   if (!hashes.length) return [];
-  const marks = hashes.map(() => '?').join(',');
+  const marks = hashes.map(() => 'unhex(?)').join(',');
   const query = db.prepare(`
     SELECT o.hash,
            ${includeSource ? `o.size, o.mime,
-           CASE WHEN t.object_hash IS NULL THEN COALESCE((SELECT MIN(s.filename) FROM sources s WHERE s.object_hash = o.hash), o.hash) END AS filename,` : ''}
-           CASE WHEN t.object_hash IS NULL THEN 0 ELSE 1 END AS ready,
+           CASE WHEN t.object_id IS NULL THEN COALESCE((SELECT MIN(s.filename) FROM sources s WHERE s.object_id=o.id), o.hash) END AS filename,` : ''}
+           CASE WHEN t.object_id IS NULL THEN 0 ELSE 1 END AS ready,
            COALESCE(t.width, 0) AS width,
            COALESCE(t.height, 0) AS height,
-           t.duration AS duration, t.created_at AS previewRevision, f.retry_at AS retryAt
+           t.duration AS duration, strftime('%Y-%m-%dT%H:%M:%fZ', t.created_at/1000.0, 'unixepoch') AS previewRevision, f.retry_at AS retryAt
     FROM objects o
-    LEFT JOIN thumbnails t ON t.object_hash = o.hash AND t.version = ?
-    LEFT JOIN thumbnail_backfill_failures f ON f.object_hash=o.hash
-    WHERE ${catalogVisible('o')} AND o.hash IN (${marks})
+    LEFT JOIN thumbnails t ON t.object_id=o.id AND t.version = ?
+    LEFT JOIN thumbnail_backfill_failures f ON f.object_id=o.id
+    WHERE ${catalogVisible('o')} AND o.digest IN (${marks})
   `);
   return catalogRows(query, [THUMB_VERSION, ...hashes]);
 }
@@ -326,18 +327,18 @@ function streamPreviewEvents(res, demandOnly) {
 
 function requestThumbnails(hashes) {
   const insert = db.prepare(`
-    INSERT INTO thumbnail_requests(object_hash, requested_at) VALUES(?, ?)
-    ON CONFLICT(object_hash) DO UPDATE SET requested_at = excluded.requested_at
+    INSERT INTO thumbnail_requests(object_id, requested_at) VALUES((SELECT id FROM objects WHERE digest=unhex(?)), ?)
+    ON CONFLICT(object_id) DO UPDATE SET requested_at = excluded.requested_at
     WHERE thumbnail_requests.requested_at < ?
   `);
-  const timestamp = now();
-  const refreshBefore = new Date(Date.now() - PRIORITY_WINDOW_MS / 2).toISOString();
+  const timestamp = Date.now();
+  const refreshBefore = Date.now() - PRIORITY_WINDOW_MS / 2;
   let changed = 0;
   try {
     db.exec('BEGIN IMMEDIATE');
     for (const hash of hashes) changed += Number(insert.run(hash, timestamp, refreshBefore).changes);
     if (Date.now() >= nextRequestPrune) {
-      pruneRequests.run(new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString());
+      pruneRequests.run(Date.now() - 24 * 60 * 60 * 1000);
       nextRequestPrune = Date.now() + 60_000;
     }
     db.exec('COMMIT');
@@ -372,19 +373,20 @@ export async function saveThumbnail(hash, input, { width, height, duration = nul
     if (!thumbnailObject.get(hash)) return null;
     const current = thumbnailRow.get(hash, THUMB_VERSION);
     if (onlyMissing && current) return null;
-    const revision = new Date(Math.max(Date.now(), (Date.parse(current?.created_at) || 0) + 1)).toISOString();
+    const createdAt = Math.max(Date.now(), (current?.created_at ?? 0) + 1);
+    const revision = new Date(createdAt).toISOString();
     const size = await writeThumbnail(input, thumbPath(hash));
     db.prepare(`
-      INSERT INTO thumbnails(object_hash, version, mime, size, width, height, duration, created_at)
-      VALUES(?, ?, ?, ?, ?, ?, ?, ?)
-      ON CONFLICT(object_hash) DO UPDATE SET
+      INSERT INTO thumbnails(object_id, version, mime, size, width, height, duration, created_at)
+      VALUES((SELECT id FROM objects WHERE digest=unhex(?)), ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(object_id) DO UPDATE SET
         version=excluded.version, mime=excluded.mime, size=excluded.size,
         width=excluded.width, height=excluded.height, duration=excluded.duration,
         created_at=excluded.created_at
-    `).run(hash, THUMB_VERSION, 'image/webp', size, width, height, duration, revision);
-    db.prepare('DELETE FROM thumbnail_requests WHERE object_hash = ?').run(hash);
-    db.prepare('DELETE FROM thumbnail_backfill_failures WHERE object_hash = ?').run(hash);
-    if (sourceMime && sourceMime !== 'application/octet-stream') db.prepare("UPDATE objects SET mime = ? WHERE hash = ? AND mime = 'application/octet-stream'").run(sourceMime, hash);
+    `).run(hash, THUMB_VERSION, 'image/webp', size, width, height, duration, createdAt);
+    db.prepare('DELETE FROM thumbnail_requests WHERE object_id=(SELECT id FROM objects WHERE digest=unhex(?))').run(hash);
+    db.prepare('DELETE FROM thumbnail_backfill_failures WHERE object_id=(SELECT id FROM objects WHERE digest=unhex(?))').run(hash);
+    if (sourceMime && sourceMime !== 'application/octet-stream') db.prepare("UPDATE objects SET mime = ? WHERE digest=unhex(?) AND mime = 'application/octet-stream'").run(sourceMime, hash);
     if (previewListeners.size) {
       const event = `event: preview\ndata: ${JSON.stringify({ hash, width, height, previewRevision:revision })}\n\n`;
       for (const send of previewListeners) send(event);
@@ -401,9 +403,9 @@ export async function saveThumbnail(hash, input, { width, height, duration = nul
 export async function cleanupThumbnail(hash) {
   const previous = uploadLocks.get(hash) || Promise.resolve();
   const pending = previous.catch(() => {}).then(async () => {
-    db.prepare('DELETE FROM thumbnails WHERE object_hash=?').run(hash);
-    db.prepare('DELETE FROM thumbnail_requests WHERE object_hash=?').run(hash);
-    db.prepare('DELETE FROM thumbnail_backfill_failures WHERE object_hash=?').run(hash);
+    db.prepare('DELETE FROM thumbnails WHERE object_id=(SELECT id FROM objects WHERE digest=unhex(?))').run(hash);
+    db.prepare('DELETE FROM thumbnail_requests WHERE object_id=(SELECT id FROM objects WHERE digest=unhex(?))').run(hash);
+    db.prepare('DELETE FROM thumbnail_backfill_failures WHERE object_id=(SELECT id FROM objects WHERE digest=unhex(?))').run(hash);
     await removeMedia(thumbPath(hash));
   });
   uploadLocks.set(hash, pending);

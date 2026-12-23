@@ -1,4 +1,4 @@
-import { db, json, now, readJson, catalogVersion, yieldToBrowse } from './lib/server-context.js';
+import { db, json, readJson, catalogVersion, yieldToBrowse } from './lib/server-context.js';
 import { catalogRows } from './lib/server-io.js';
 import { THUMB_VERSION } from './thumbnail-server.js';
 import { validHash } from './lib/store.js';
@@ -17,44 +17,45 @@ async function catalogPage(url, res) {
   const limit = Math.max(1, Math.min(5000, Number(url.searchParams.get('limit') || 5000)));
   const query = db.prepare(`
     WITH page AS MATERIALIZED (
-      SELECT hash, size, mime, created_at, state FROM objects WHERE state='active' AND hash > ?
-      ORDER BY hash LIMIT ?
+      SELECT id, digest, hash, size, mime, created_at, state FROM objects WHERE state='active' AND digest>unhex(?)
+      ORDER BY digest LIMIT ?
     )
-    SELECT o.hash, o.size, o.mime, o.created_at AS createdAt,
-           COALESCE(MIN(s.filename), o.hash) AS filename,
-           COALESCE(MIN(s.original_path), '') AS originalPath,
+    SELECT o.hash, o.size, o.mime, strftime('%Y-%m-%dT%H:%M:%fZ', o.created_at/1000.0, 'unixepoch') AS createdAt,
+           COALESCE(MIN(coalesce(s.display_name,s.leaf)), o.hash) AS filename,
+           COALESCE(MIN((sf.prefix || s.leaf)), '') AS originalPath,
            CASE WHEN MIN(COALESCE(ir.root_path, '')) = MAX(COALESCE(ir.root_path, '')) THEN MIN(ir.root_path) END AS rootPath,
            MIN(s.mtime) AS mtime, mm.captured_at AS capturedAt, mm.source AS embeddedSource,
-           COALESCE(MAX(s.created_at), o.created_at) AS addedAt,
+           strftime('%Y-%m-%dT%H:%M:%fZ', COALESCE(MAX(s.created_at), o.created_at)/1000.0, 'unixepoch') AS addedAt,
            COALESCE(NULLIF(mm.width, 0), th.width, 0) AS width,
            COALESCE(NULLIF(mm.height, 0), th.height, 0) AS height,
-           th.created_at AS previewRevision, th.duration AS duration,
+           strftime('%Y-%m-%dT%H:%M:%fZ', th.created_at/1000.0, 'unixepoch') AS previewRevision, th.duration AS duration,
            rd.rendition_hash AS compactHash,
            GROUP_CONCAT(DISTINCT (SELECT MIN(grouped.id) FROM imports grouped WHERE grouped.source_name = i.source_name)) AS importIds,
-           GROUP_CONCAT(DISTINCT s.import_id) AS exactImportIds,
-           COALESCE(GROUP_CONCAT(DISTINCT s.filename || ' ' || s.original_path || ' ' || COALESCE(ir.root_path, '')), '') AS searchText,
+           GROUP_CONCAT(DISTINCT sf.import_id) AS exactImportIds,
+           COALESCE(GROUP_CONCAT(DISTINCT coalesce(s.display_name,s.leaf) || ' ' || (sf.prefix || s.leaf) || ' ' || COALESCE(ir.root_path, '')), '') AS searchText,
            COALESCE((
              SELECT json_group_array(json_object(
                'id', t.id, 'name', t.name, 'source', tm.source, 'confidence', tm.confidence
              ))
              FROM tag_members tm JOIN tags t ON t.id = tm.tag_id
-             WHERE tm.object_hash = o.hash
+             WHERE tm.object_hash=o.digest
            ), '[]') AS tagsJson,
-           EXISTS (SELECT 1 FROM reviewed_hashes rh WHERE rh.hash = o.hash) AS reviewed,
-           (SELECT COUNT(*) FROM replicas r WHERE r.object_hash = o.hash) AS backupCount,
+           EXISTS (SELECT 1 FROM reviewed_hashes rh WHERE rh.digest=o.digest) AS reviewed,
+           (SELECT COUNT(*) FROM replicas r WHERE r.object_id=o.id) AS backupCount,
            (oi.status IS NULL OR oi.status = 'healthy') AS serverStored,
            ${backedUp} AS protected, ${backupLifecycle} AS lifecycle,
            COALESCE(oi.status, 'unknown') AS integrityStatus
     FROM page o
-    LEFT JOIN sources s ON s.object_hash = o.hash
-    LEFT JOIN imports i ON i.id = s.import_id
-    LEFT JOIN import_roots ir ON ir.import_id = s.import_id
-    LEFT JOIN media_metadata mm ON mm.object_hash = o.hash
-    LEFT JOIN thumbnails th ON th.object_hash = o.hash AND th.version = ?
-    LEFT JOIN renditions rd ON rd.original_hash = o.hash
-    LEFT JOIN object_integrity oi ON oi.hash = o.hash
-    GROUP BY o.hash
-    ORDER BY o.hash
+    LEFT JOIN source_entries s ON s.object_id=o.id
+    LEFT JOIN source_folders sf ON sf.id=s.folder_id
+    LEFT JOIN imports i ON i.id = sf.import_id
+    LEFT JOIN import_roots ir ON ir.import_id = sf.import_id
+    LEFT JOIN media_metadata mm ON mm.object_id=o.id
+    LEFT JOIN thumbnails th ON th.object_id=o.id AND th.version = ?
+    LEFT JOIN renditions rd ON rd.object_id=o.id
+    LEFT JOIN object_integrity oi ON oi.object_id=o.id
+    GROUP BY o.digest
+    ORDER BY o.digest
   `);
   // The Agent follows nextAfter, not the requested count. Don't let a
   // disconnected 5000-object page keep doing cold joins for minutes.
@@ -75,31 +76,34 @@ function importSources(url, importId) {
   if (!db.prepare('SELECT 1 FROM imports WHERE id = ?').get(importId)) return null;
   const after = Math.max(0, Number(url.searchParams.get('after') || 0) || 0);
   const limit = Math.max(1, Math.min(5000, Number(url.searchParams.get('limit') || 5000)));
+  // Seek the source rowid before resolving folders. Starting from the
+  // import's folders would sort every remaining path on every page.
+  const entries = `source_entries s CROSS JOIN source_folders sf ON sf.id=s.folder_id
+    CROSS JOIN objects o ON o.id=s.object_id`;
   if (url.searchParams.get('paths') === '1') {
-    const sources = db.prepare(`SELECT s.id, s.object_hash AS hash, s.original_path AS path
-      FROM sources s JOIN objects o ON o.hash=s.object_hash
-      WHERE s.import_id=? AND s.id>? AND ${catalogVisible('o')}
+    const sources = db.prepare(`SELECT s.id, o.hash, sf.prefix || s.leaf AS path
+      FROM ${entries}
+      WHERE sf.import_id=? AND s.id>? AND ${catalogVisible('o')}
       ORDER BY s.id LIMIT ?`).all(importId, after, limit);
     return { sources, nextAfter:sources.length === limit ? sources.at(-1).id : null };
   }
   const rows = db.prepare(`
-    SELECT s.id, s.object_hash AS hash, s.original_path AS path,
-           s.original_path AS originalPath, s.filename, ir.root_path AS rootPath,
-           o.size, o.mime, o.created_at AS createdAt,
+    SELECT s.id, o.hash, sf.prefix || s.leaf AS path,
+           sf.prefix || s.leaf AS originalPath, coalesce(s.display_name,s.leaf) AS filename, ir.root_path AS rootPath,
+           o.size, o.mime, strftime('%Y-%m-%dT%H:%M:%fZ', o.created_at/1000.0, 'unixepoch') AS createdAt,
            s.mtime, mm.captured_at AS capturedAt, mm.source AS embeddedSource,
-           s.created_at AS addedAt,
-           EXISTS (SELECT 1 FROM reviewed_hashes rh WHERE rh.hash = o.hash) AS reviewed,
-           (SELECT COUNT(*) FROM replicas r WHERE r.object_hash = o.hash) AS backupCount,
-           NOT EXISTS (SELECT 1 FROM object_integrity oi WHERE oi.hash = o.hash AND oi.status != 'healthy') AS serverStored,
+           strftime('%Y-%m-%dT%H:%M:%fZ', s.created_at/1000.0, 'unixepoch') AS addedAt,
+           EXISTS (SELECT 1 FROM reviewed_hashes rh WHERE rh.digest=o.digest) AS reviewed,
+           (SELECT COUNT(*) FROM replicas r WHERE r.object_id=o.id) AS backupCount,
+           NOT EXISTS (SELECT 1 FROM object_integrity oi WHERE oi.object_id=o.id AND oi.status != 'healthy') AS serverStored,
            ${backedUp} AS protected, ${backupLifecycle} AS lifecycle,
-           COALESCE((SELECT oi.status FROM object_integrity oi WHERE oi.hash = o.hash), 'unknown') AS integrityStatus,
+           COALESCE((SELECT oi.status FROM object_integrity oi WHERE oi.object_id=o.id), 'unknown') AS integrityStatus,
            COALESCE(mm.width, 0) AS width,
            COALESCE(mm.height, 0) AS height
-    FROM sources s
-    JOIN objects o ON o.hash = s.object_hash
-    LEFT JOIN media_metadata mm ON mm.object_hash = o.hash
-    LEFT JOIN import_roots ir ON ir.import_id = s.import_id
-    WHERE s.import_id = ? AND o.state = 'active' AND s.id > ?
+    FROM ${entries}
+    LEFT JOIN media_metadata mm ON mm.object_id=o.id
+    LEFT JOIN import_roots ir ON ir.import_id = sf.import_id
+    WHERE sf.import_id = ? AND o.state = 'active' AND s.id > ?
     ORDER BY s.id
     LIMIT ?
   `).all(importId, after, limit);
@@ -111,16 +115,17 @@ function importSources(url, importId) {
 
 function dateRows(hashes) {
   if (!hashes.length) return [];
-  const marks = hashes.map(() => '?').join(',');
+  const marks = hashes.map(() => 'unhex(?)').join(',');
   return db.prepare(`
-    SELECT o.hash, o.created_at AS createdAt, MIN(s.original_path) AS originalPath,
+    SELECT o.hash, strftime('%Y-%m-%dT%H:%M:%fZ', o.created_at/1000.0, 'unixepoch') AS createdAt, MIN((sf.prefix || s.leaf)) AS originalPath,
            CASE WHEN MIN(COALESCE(ir.root_path, '')) = MAX(COALESCE(ir.root_path, '')) THEN MIN(ir.root_path) END AS rootPath,
            mm.captured_at AS capturedAt, mm.source AS embeddedSource, MIN(s.mtime) AS mtime
     FROM objects o
-    LEFT JOIN sources s ON s.object_hash = o.hash
-    LEFT JOIN import_roots ir ON ir.import_id = s.import_id
-    LEFT JOIN media_metadata mm ON mm.object_hash = o.hash
-    WHERE ${catalogVisible('o')} AND o.hash IN (${marks})
+    LEFT JOIN source_entries s ON s.object_id=o.id
+    LEFT JOIN source_folders sf ON sf.id=s.folder_id
+    LEFT JOIN import_roots ir ON ir.import_id = sf.import_id
+    LEFT JOIN media_metadata mm ON mm.object_id=o.id
+    WHERE ${catalogVisible('o')} AND o.digest IN (${marks})
     GROUP BY o.hash, o.created_at, mm.captured_at, mm.source
   `).all(...hashes).map(withFileDate).map(({ hash, fileDate, dateSource, capturedAt }) => ({ hash, fileDate, dateSource, capturedAt }));
 }
@@ -150,11 +155,11 @@ async function missingMetadata(url, res) {
   // when nothing needs geometry. Advance over checked/non-media rows too.
   const scan = db.prepare(`SELECT o.hash, o.size, o.mime,
       CASE WHEN COALESCE(mm.geometry_checked,0)=0 THEN EXISTS(
-        SELECT 1 FROM sources s WHERE s.object_hash=o.hash AND s.import_id IN (${marks})
+        SELECT 1 FROM sources s WHERE s.object_id=o.id AND s.import_id IN (${marks})
           AND (o.mime LIKE 'image/%' OR o.mime LIKE 'video/%' OR ${mediaExtensionsSql()})
       ) END AS missing
-    FROM objects o LEFT JOIN media_metadata mm ON mm.object_hash=o.hash
-    WHERE o.state='active' AND o.hash>? ORDER BY o.hash LIMIT 32`);
+    FROM objects o LEFT JOIN media_metadata mm ON mm.object_id=o.id
+    WHERE o.state='active' AND o.digest>unhex(?) ORDER BY o.digest LIMIT 32`);
   const objects = [];
   let nextAfter = after;
   const deadline = performance.now() + 750;
@@ -173,12 +178,12 @@ async function missingMetadata(url, res) {
   if (!objects.length || res.destroyed) return { files:[], nextAfter };
 
   const hashes = objects.map(item => item.hash);
-  const hashMarks = hashes.map(() => '?').join(',');
+  const hashMarks = hashes.map(() => 'unhex(?)').join(',');
   const sourceRows = db.prepare(`
-    SELECT s.object_hash AS hash, s.import_id AS importId, s.original_path AS originalPath, s.filename, s.mtime
-    FROM sources s
-    WHERE s.object_hash IN (${hashMarks}) AND s.import_id IN (${marks})
-    ORDER BY s.object_hash, s.import_id, s.id
+    SELECT o.hash, s.import_id AS importId, s.original_path AS originalPath, s.filename, s.mtime
+    FROM sources s JOIN objects o ON o.id=s.object_id
+    WHERE o.digest IN (${hashMarks}) AND s.import_id IN (${marks})
+    ORDER BY o.digest, s.import_id, s.id
   `);
   const byHash = new Map();
   for (const source of await catalogRows(sourceRows, [...hashes, ...imports], 'mirror')) {
@@ -192,31 +197,31 @@ async function missingMetadata(url, res) {
 function details(hash) {
   const object = db.prepare(`
     SELECT o.hash, o.size, o.mime, CASE WHEN o.state='active' THEN 'active' ELSE 'pending' END AS state,
-           o.created_at AS createdAt,
-           EXISTS (SELECT 1 FROM reviewed_hashes rh WHERE rh.hash = o.hash) AS reviewed,
-           COALESCE((SELECT oi.status FROM object_integrity oi WHERE oi.hash = o.hash), 'unknown') AS integrityStatus,
-           (SELECT oi.verified_at FROM object_integrity oi WHERE oi.hash = o.hash) AS integrityVerifiedAt
-    FROM objects o WHERE o.hash = ? AND ${catalogVisible('o')}
+           strftime('%Y-%m-%dT%H:%M:%fZ', o.created_at/1000.0, 'unixepoch') AS createdAt,
+           EXISTS (SELECT 1 FROM reviewed_hashes rh WHERE rh.digest=o.digest) AS reviewed,
+           COALESCE((SELECT oi.status FROM object_integrity oi WHERE oi.object_id=o.id), 'unknown') AS integrityStatus,
+           (SELECT strftime('%Y-%m-%dT%H:%M:%fZ', oi.verified_at/1000.0, 'unixepoch') FROM object_integrity oi WHERE oi.object_id=o.id) AS integrityVerifiedAt
+    FROM objects o WHERE o.digest=unhex(?) AND ${catalogVisible('o')}
   `).get(hash);
   if (!object) return null;
   const sources = db.prepare(`
     SELECT s.import_id AS importId, s.original_path AS path, s.filename, s.mtime,
-           i.source_name AS sourceName, i.created_at AS importedAt,
+           i.source_name AS sourceName, strftime('%Y-%m-%dT%H:%M:%fZ', i.created_at/1000.0, 'unixepoch') AS importedAt,
            COALESCE(ir.device_name, i.source_name) AS deviceName, COALESCE(ir.root_path, '') AS rootPath
     FROM sources s
     JOIN imports i ON i.id = s.import_id
     LEFT JOIN import_roots ir ON ir.import_id = i.id
-    WHERE s.object_hash = ? ORDER BY i.created_at DESC, s.original_path
+    WHERE s.object_id=(SELECT id FROM objects WHERE digest=unhex(?)) ORDER BY i.created_at DESC, s.original_path
   `).all(hash);
   const backups = db.prepare(`
-    SELECT d.id, d.name, d.last_seen AS lastSeen, r.verified_at AS verifiedAt
+    SELECT d.id, d.name, d.last_seen AS lastSeen, strftime('%Y-%m-%dT%H:%M:%fZ', r.verified_at/1000.0, 'unixepoch') AS verifiedAt
     FROM replicas r JOIN drives d ON d.id = r.drive_id
-    WHERE r.object_hash = ? ORDER BY d.name
+    WHERE r.object_id=(SELECT id FROM objects WHERE digest=unhex(?)) ORDER BY d.name
   `).all(hash);
   const tags = db.prepare(`
-    SELECT t.id, t.name, tm.source, tm.confidence, tm.added_at AS addedAt
+    SELECT t.id, t.name, tm.source, tm.confidence, strftime('%Y-%m-%dT%H:%M:%fZ', tm.added_at/1000.0, 'unixepoch') AS addedAt
     FROM tag_members tm JOIN tags t ON t.id = tm.tag_id
-    WHERE tm.object_hash = ? ORDER BY lower(t.name), t.name
+    WHERE tm.object_hash=unhex(?) ORDER BY lower(t.name), t.name
   `).all(hash).map(row => ({ ...row, confidence:row.confidence == null ? null : Number(row.confidence) }));
   const date = dateRows([hash])[0] || { hash, fileDate: object.createdAt, dateSource: 'imported', capturedAt: null };
   return {
@@ -284,7 +289,7 @@ export async function handleMetadata(req, res, url) {
     // Drain the bounded POST before replying, even if the object is not yet
     // active. Closing the worker socket early can race the gateway's write.
     const body = await readJson(req, 16 * 1024);
-    if (!db.prepare("SELECT 1 FROM objects WHERE hash = ? AND state = 'active'").get(hash)) {
+    if (!db.prepare("SELECT 1 FROM objects WHERE digest=unhex(?) AND state = 'active'").get(hash)) {
       json(res, 404, { error: 'File not found' });
       return true;
     }
@@ -294,15 +299,15 @@ export async function handleMetadata(req, res, url) {
     const width = cleanDimension(body.width);
     const height = cleanDimension(body.height);
     db.prepare(`
-      INSERT INTO media_metadata(object_hash, captured_at, source, width, height, geometry_checked, checked_at)
-      VALUES(?, ?, ?, ?, ?, 1, ?)
-      ON CONFLICT(object_hash) DO UPDATE SET
+      INSERT INTO media_metadata(object_id, captured_at, source, width, height, geometry_checked, checked_at)
+      VALUES((SELECT id FROM objects WHERE digest=unhex(?)), ?, ?, ?, ?, 1, ?)
+      ON CONFLICT(object_id) DO UPDATE SET
         captured_at=COALESCE(excluded.captured_at, media_metadata.captured_at),
         source=CASE WHEN excluded.captured_at IS NOT NULL THEN excluded.source ELSE media_metadata.source END,
         width=CASE WHEN excluded.width > 0 THEN excluded.width ELSE media_metadata.width END,
         height=CASE WHEN excluded.height > 0 THEN excluded.height ELSE media_metadata.height END,
         geometry_checked=1, checked_at=excluded.checked_at
-    `).run(hash, capturedAt, source, width, height, now());
+    `).run(hash, capturedAt, source, width, height, Date.now());
     json(res, 200, { ok: true, hash, capturedAt, source, width, height });
     return true;
   }

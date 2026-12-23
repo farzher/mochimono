@@ -1,3 +1,4 @@
+import { cacheKey } from './cache-records.js';
 const hosted = !document.documentElement.classList.contains('client-library');
 let account, checking, database, deadline, timer, leaseTimer, ended;
 let previewWrites = Promise.resolve();
@@ -33,7 +34,7 @@ function lock(value) {
   if (value) document.querySelector('#viewer video')?.pause();
 }
 
-export function forgetHostedCache() {
+export async function forgetHostedCache() {
   ended = true;
   recent.clear();
   recentBytes = 0;
@@ -41,8 +42,17 @@ export function forgetHostedCache() {
   clearTimeout(leaseTimer);
   if (account?.library) {
     lock(true);
-    void database?.then(db => db?.close());
-    window.indexedDB?.deleteDatabase(`mochimono-hosted-${account.library}`);
+    // Clear this session's private data without dropping any database.
+    const db = await openCache(account.library);
+    if (!db) return;
+    try {
+      const stores = ['files','state','previews'];
+      const tx = db.transaction(stores, 'readwrite');
+      for (const store of stores) tx.objectStore(store).clear();
+      await idbDone(tx);
+    } catch (error) {
+      console.warn('Could not clear hosted cache:', error);
+    } finally { db.close(); }
   }
 }
 
@@ -58,7 +68,7 @@ export function hostedSession(recheck = false) {
       const next = response.ok ? await response.json() : null;
       if (ended) return null;
       if (account?.library && account.library !== next?.library) {
-        forgetHostedCache();
+        await forgetHostedCache();
         location.reload();
         return null;
       }
@@ -118,8 +128,13 @@ export const idbDone = tx => new Promise((resolve, reject) => {
 
 export async function hostedDb(library) {
   if (!library || hostedLibrary() !== library) return null;
+  const db = await openCache(library);
+  return hostedLibrary() === library ? db : null;
+}
+
+function openCache(library) {
   return database ||= new Promise((resolve, reject) => {
-    const open = indexedDB.open(`mochimono-hosted-${library}`, 1);
+    const open = indexedDB.open(`mochimono-hosted-cards-${library}`, 1);
     open.onupgradeneeded = () => {
       const db = open.result;
       db.createObjectStore('files', { keyPath:'hash' });
@@ -129,8 +144,7 @@ export async function hostedDb(library) {
     open.onsuccess = () => {
       const db = open.result;
       db.onversionchange = () => { db.close(); database = null; };
-      if (ended) { db.close(); resolve(null); }
-      else resolve(db);
+      resolve(db);
     };
     open.onerror = () => reject(open.error);
   }).catch(() => null);
@@ -180,7 +194,7 @@ export async function hostedPreview(hash, revision, url, signal, priority) {
 // Never cache an original, an unrevisioned thumbnail, or a response from a
 // different session scope. Callers own any object URL they create.
 export async function hostedPreviewBlob(hash, revision, url, signal, priority, queueDownload) {
-  if (!revision) return null;
+  if (!revision || !/^[a-f0-9]{64}$/.test(hash)) return null;
   if (!hostedLibrary() && checking) await checking;
   signal.throwIfAborted();
   const library = hostedLibrary();
@@ -189,7 +203,7 @@ export async function hostedPreviewBlob(hash, revision, url, signal, priority, q
   if (hit?.revision === revision) return rememberPreview(hash, revision, hit.blob);
   const db = await hostedDb(library).catch(() => null);
   if (signal.aborted || hostedLibrary() !== library) throw new DOMException('Preview canceled', 'AbortError');
-  const cached = db && await idbResult(db.transaction('previews').objectStore('previews').get(hash)).catch(() => null);
+  const cached = db && await idbResult(db.transaction('previews').objectStore('previews').get(cacheKey(hash))).catch(() => null);
   if (signal.aborted || hostedLibrary() !== library) throw new DOMException('Preview canceled', 'AbortError');
   if (cached?.revision === revision) {
     if (Date.now() - cached.used > 86400_000) savePreview(db, library, { ...cached, used:Date.now() });
@@ -205,6 +219,6 @@ export async function hostedPreviewBlob(hash, revision, url, signal, priority, q
   };
   const blob = await (queueDownload ? queueDownload(download) : download());
   if (signal.aborted || hostedLibrary() !== library) throw new DOMException('Preview canceled', 'AbortError');
-  if (db) savePreview(db, library, { hash, revision, blob, used:Date.now() });
+  if (db) savePreview(db, library, { hash:cacheKey(hash), revision, blob, used:Date.now() });
   return rememberPreview(hash, revision, blob);
 }

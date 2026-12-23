@@ -21,9 +21,9 @@ try {
   Object.assign(process.env,{MOCHIMONO_DATA:root,MOCHIMONO_LIBRARY_ID:'test',MOCHIMONO_TOKEN:token});
   const context = await import('../dist/server/lib/server-context.js');
   db = context.db;
-  db.exec(`CREATE TABLE protection_trash(object_hash TEXT PRIMARY KEY);
-    CREATE TABLE source_deletions(object_hash TEXT PRIMARY KEY);
-    INSERT INTO imports VALUES(1,'test','2026-01-01')`);
+  db.exec(`CREATE TABLE protection_trash(object_id INTEGER PRIMARY KEY);
+    CREATE TABLE source_deletions(object_id INTEGER PRIMARY KEY);
+    INSERT INTO imports VALUES(1,'test',1767225600000)`);
   store = await openPackStore(root,{create:true});
   const handle = packHandler(store,({importId},commit)=>{
     if (importId !== 1) throw Object.assign(Error('Invalid import'),{status:400});

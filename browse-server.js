@@ -8,7 +8,7 @@ import { catalogVisible, originalStored as stored } from './lib/db.js';
 import { THUMB_VERSION } from './thumbnail-server.js';
 import { backedUp, backupLifecycle } from './protection-server.js';
 import { validHash } from './lib/store.js';
-import { openHostedChanges } from './lib/hosted-changes.js';
+import { openHostedChanges, changeWindow } from './lib/hosted-changes.js';
 import { openHostedTimeline } from './lib/hosted-timeline.js';
 import './compression-server.js';
 import { fileCollections } from './collections-server.js';
@@ -35,101 +35,80 @@ async function mirrorJson(req, res, data) {
 }
 const sourceFields = `(SELECT json_array(MIN(s.filename), MIN(s.original_path),
   CASE WHEN MIN(COALESCE(ir.root_path,''))=MAX(COALESCE(ir.root_path,'')) THEN MIN(ir.root_path) END, MIN(s.mtime))
-  FROM sources s LEFT JOIN import_roots ir ON ir.import_id=s.import_id WHERE s.object_hash=o.hash)`;
+  FROM sources s LEFT JOIN import_roots ir ON ir.import_id=s.import_id WHERE s.object_id=o.id)`;
 const date = row => sourceTimeline({ ...row, createdAt:null });
 
 const sources = db.prepare('SELECT MIN(id) AS id, source_name AS sourceName FROM imports GROUP BY source_name ORDER BY source_name COLLATE NOCASE, source_name');
 const origin = db.prepare('SELECT source_name AS name FROM imports WHERE id=?');
 const importsForSource = db.prepare('SELECT id FROM imports WHERE source_name=? ORDER BY id');
-const sourcePaths = db.prepare(`SELECT object_hash AS hash, original_path AS path FROM sources
-  WHERE import_id=? AND original_path>? AND original_path<? ORDER BY original_path LIMIT ?`);
-
-const allSourcePaths = db.prepare(`SELECT object_hash AS hash, original_path AS path FROM sources
-  WHERE import_id=? AND original_path>? ORDER BY original_path LIMIT ?`);
-const visible = `${catalogVisible()} AND (state='active' OR EXISTS(SELECT 1 FROM sources WHERE object_hash=objects.hash))`;
-const visibleFile = db.prepare(`SELECT 1 FROM objects WHERE hash=? AND ${visible}`);
-const visiblePaths = db.prepare(`SELECT o.hash FROM json_each(?) j CROSS JOIN objects o ON o.hash=j.value
-  WHERE ${catalogVisible('o')}`);
-const remainingFolderPaths = db.prepare(`SELECT object_hash AS hash, original_path AS path FROM sources
-  WHERE import_id=? AND original_path>=? AND original_path<? ORDER BY original_path LIMIT ?`);
-const remainingSourcePaths = db.prepare(`SELECT object_hash AS hash, original_path AS path FROM sources
-  WHERE import_id=? AND original_path>=? ORDER BY original_path LIMIT ?`);
+const visible = `${catalogVisible()} AND (state='active' OR EXISTS(SELECT 1 FROM sources WHERE object_id=objects.id))`;
+const visibleFile = db.prepare(`SELECT 1 FROM objects WHERE digest=unhex(?) AND ${visible}`);
+// Any BLOB sorts after all TEXT prefixes, including non-ASCII folder names.
+const endOfFolders = Buffer.alloc(0);
+const folderPage = db.prepare(`SELECT f.prefix || e.leaf AS path,o.hash
+  FROM source_folders f CROSS JOIN source_entries e ON e.folder_id=f.id
+  CROSS JOIN objects o ON o.id=e.object_id
+  WHERE f.import_id=? AND f.prefix>? AND f.prefix<? ORDER BY f.prefix,e.leaf LIMIT ?`);
+const sameFolder = db.prepare(`SELECT f.prefix || e.leaf AS path,o.hash
+  FROM source_folders f JOIN source_entries e ON e.folder_id=f.id JOIN objects o ON o.id=e.object_id
+  WHERE f.import_id=? AND f.prefix=? AND e.leaf>? ORDER BY e.leaf LIMIT ?`);
 
 async function* pathPages(res, source, relative, cursor) {
   const prefix = relative ? `${relative}/` : '';
-  const range = relative ? [`${relative}0`] : [];
-  const seek = relative ? remainingFolderPaths : remainingSourcePaths;
-  const next = relative ? sourcePaths : allSourcePaths;
+  const end = relative ? `${relative}0` : endOfFolders;
   for (const { id } of await catalogRows(importsForSource, [source], 'grid')) {
     if (id < (cursor?.importId ?? 0)) continue;
-    let inclusive = id !== cursor?.importId;
-    let after = inclusive ? prefix : cursor.path;
+    let after = id === cursor?.importId ? cursor.path : prefix;
     while (!res.destroyed) {
-      const keys = await catalogRows(inclusive ? seek : next, [id, after, ...range, OUTLINE_SLICE], 'grid');
+      const split = after.lastIndexOf('/') + 1, folder = after.slice(0,split);
+      const keys = await catalogRows(sameFolder, [id,folder,after.slice(split),OUTLINE_SLICE], 'grid');
+      if (keys.length < OUTLINE_SLICE) keys.push(...await catalogRows(folderPage,
+        [id,folder,end,OUTLINE_SLICE - keys.length], 'grid'));
       if (!keys.length || res.destroyed) break;
       yield { keys, cursor:{ ...keys.at(-1), importId:id } };
       if (keys.length < OUTLINE_SLICE) break;
       after = keys.at(-1).path;
-      inclusive = false;
     }
-    if (res.destroyed) return;
-    await yieldToRequests();
   }
 }
 
+const visibleFolders = db.prepare(`SELECT f.prefix FROM source_folders f
+  WHERE f.import_id=? AND f.prefix>? AND f.prefix<? AND EXISTS (
+    SELECT 1 FROM source_entries e JOIN objects o ON o.id=e.object_id
+    WHERE e.folder_id=f.id AND ${catalogVisible('o')})
+  ORDER BY f.prefix LIMIT ?`);
 async function browseFolders(res, source, path) {
   const prefix = path ? `${path}/` : '';
-  const range = path ? [`${path}0`] : [];
-  const seek = path ? remainingFolderPaths : remainingSourcePaths;
-  const next = path ? sourcePaths : allSourcePaths;
+  const end = path ? `${path}0` : endOfFolders;
   const names = new Set();
-  const child = relative => {
-    const end = relative.indexOf('/', prefix.length);
-    return end > prefix.length ? relative.slice(prefix.length, end) : '';
-  };
   for (const { id } of await catalogRows(importsForSource, [source], 'grid')) {
-    let after = prefix, inclusive = true;
+    let after = prefix;
     while (!res.destroyed) {
-      const keys = await catalogRows(inclusive ? seek : next, [id, after, ...range, OUTLINE_SLICE], 'grid');
-      if (!keys.length || res.destroyed) break;
-      const candidates = keys.flatMap(({ hash, path }) => {
-        const name = child(path);
-        return name && !names.has(name) ? [{ hash, name }] : [];
-      });
-      if (candidates.length) {
-        const rows = await catalogRows(visiblePaths, [JSON.stringify(candidates.map(row => row.hash))], 'grid');
-        const visible = new Set(rows.map(row => row.hash));
-        for (const { hash, name } of candidates) if (visible.has(hash)) names.add(name);
-      }
-      if (keys.length < OUTLINE_SLICE) break;
-      const last = keys.at(-1).path;
-      const name = child(last);
-      // Once a child is known to be visible, skip the rest of its subtree.
-      inclusive = names.has(name);
-      after = inclusive ? `${prefix}${name}0` : last;
+      const rows = await catalogRows(visibleFolders, [id,after,end,OUTLINE_SLICE], 'grid');
+      for (const row of rows) names.add(row.prefix.slice(prefix.length).split('/',1)[0]);
+      if (rows.length < OUTLINE_SLICE) break;
+      after = rows.at(-1).prefix;
       await yieldToRequests();
     }
-    if (res.destroyed) return;
-    await yieldToRequests();
   }
   if (!res.destroyed) json(res, 200, { folders:[...names].sort((a, b) =>
     compareText(sqliteLower(a), sqliteLower(b)) || compareText(a, b)).map(name => ({ name })) });
 }
-const metadataJoin = 'LEFT JOIN media_metadata mm ON mm.object_hash=o.hash';
-const replicas = '(SELECT COUNT(*) FROM replicas WHERE object_hash=o.hash)';
-const sensitiveField = "EXISTS(SELECT 1 FROM tag_members tm JOIN tags t ON t.id=tm.tag_id WHERE tm.object_hash=o.hash AND t.name='sensitive')";
+const metadataJoin = 'LEFT JOIN media_metadata mm ON mm.object_id=o.id';
+const replicas = '(SELECT COUNT(*) FROM replicas WHERE object_id=o.id)';
+const sensitiveField = "EXISTS(SELECT 1 FROM tag_members tm JOIN tags t ON t.id=tm.tag_id WHERE tm.object_hash=o.digest AND t.name='sensitive')";
 const recycleBin = /(?:^|[\\/])\$recycle\.bin(?:[\\/]|$)/i;
-const cards = db.prepare(`SELECT o.hash, o.size, o.mime, o.created_at AS createdAt, o.created_at AS addedAt,
+const cards = db.prepare(`SELECT o.hash, o.size, o.mime, strftime('%Y-%m-%dT%H:%M:%fZ', o.created_at/1000.0, 'unixepoch') AS createdAt, strftime('%Y-%m-%dT%H:%M:%fZ', o.created_at/1000.0, 'unixepoch') AS addedAt,
   ${sourceFields} AS source, mm.captured_at AS capturedAt, mm.source AS embeddedSource,
   COALESCE(NULLIF(mm.width,0), th.width, 0) AS width, COALESCE(NULLIF(mm.height,0), th.height, 0) AS height,
-  th.created_at AS previewRevision, th.duration, rd.rendition_hash AS compactHash,
+  strftime('%Y-%m-%dT%H:%M:%fZ', th.created_at/1000.0, 'unixepoch') AS previewRevision, th.duration, rd.rendition_hash AS compactHash,
   ${stored} AS serverStored, ${replicas} AS backupCount, ${backedUp} AS protected,
-  EXISTS(SELECT 1 FROM reviewed_hashes WHERE hash=o.hash) AS reviewed,
+  EXISTS(SELECT 1 FROM reviewed_hashes WHERE digest=o.digest) AS reviewed,
   ${sensitiveField} AS sensitive
-  FROM json_each(?) j CROSS JOIN objects o ON o.hash=j.value ${metadataJoin}
-  LEFT JOIN thumbnails th ON th.object_hash=o.hash AND th.version=${THUMB_VERSION}
-  LEFT JOIN renditions rd ON rd.original_hash=o.hash
-  WHERE ${catalogVisible('o')} AND (o.state='active' OR EXISTS(SELECT 1 FROM sources WHERE object_hash=o.hash))`);
+  FROM json_each(?) j CROSS JOIN objects o ON o.digest=unhex(j.value) ${metadataJoin}
+  LEFT JOIN thumbnails th ON th.object_id=o.id AND th.version=${THUMB_VERSION}
+  LEFT JOIN renditions rd ON rd.object_id=o.id
+  WHERE ${catalogVisible('o')} AND (o.state='active' OR EXISTS(SELECT 1 FROM sources WHERE object_id=o.id))`);
 
 function cardRows(hashes, includeRoot = false) {
   return formatCards(hashes, includeRoot, cards.all(JSON.stringify(hashes)));
@@ -164,16 +143,16 @@ const mirrorPage = 320;
 const mirrorSlice = 4;
 const mirrorBudgetMs = 750;
 let journal;
-const snapshot = db.prepare(`SELECT hash FROM objects WHERE ${visible} AND hash>? ORDER BY hash LIMIT ${mirrorSlice + 1}`);
+const snapshot = db.prepare(`SELECT hash FROM objects WHERE ${visible} AND digest>unhex(?) ORDER BY digest LIMIT ${mirrorSlice + 1}`);
 const mirrorSources = db.prepare(`SELECT MIN(id) AS id, source_name AS sourceName, group_concat(id) AS ids
   FROM imports GROUP BY source_name ORDER BY source_name COLLATE NOCASE, source_name`);
 const mirrorFields = db.prepare(`SELECT j.value AS hash,
   (SELECT json_array(group_concat(DISTINCT s.filename || ' ' || s.original_path || ' ' || COALESCE(r.root_path,'')),
     json_group_array(DISTINCT json_array(i.source_name,s.original_path)))
     FROM sources s JOIN imports i ON i.id=s.import_id LEFT JOIN import_roots r ON r.import_id=s.import_id
-    WHERE s.object_hash=j.value) AS source,
-  (SELECT json_group_array(tag_id) FROM tag_members WHERE object_hash=j.value) AS tags,
-  (SELECT json_group_array(collection_id) FROM collection_members WHERE object_hash=j.value) AS groups
+    WHERE s.object_id=(SELECT id FROM objects WHERE digest=unhex(j.value))) AS source,
+  (SELECT json_group_array(tag_id) FROM tag_members WHERE object_hash=unhex(j.value)) AS tags,
+  (SELECT json_group_array(collection_id) FROM collection_members WHERE object_id=(SELECT id FROM objects WHERE digest=unhex(j.value))) AS groups
   FROM json_each(?) j`);
 function hostedJournal() {
   if (journal) return journal;
@@ -189,8 +168,8 @@ function hostedJournal() {
   return journal = {
     epoch,
     head:db.prepare("SELECT seq FROM sqlite_sequence WHERE name='hosted_changes'"),
-    floor:db.prepare('SELECT seq FROM hosted_changes ORDER BY seq LIMIT 1'),
-    changes:db.prepare(`SELECT seq, hash FROM hosted_changes WHERE seq>? ORDER BY seq LIMIT ${mirrorPage + 1}`)
+    floor:db.prepare(`SELECT max(0,seq-${changeWindow})+1 AS seq FROM sqlite_sequence WHERE name='hosted_changes'`),
+    changes:db.prepare(`SELECT seq, lower(hex(digest)) AS hash FROM hosted_changes WHERE seq>? ORDER BY seq LIMIT ${mirrorPage + 1}`)
   };
 }
 
@@ -198,7 +177,7 @@ const searchFields = db.prepare(`SELECT j.value AS hash,
   (SELECT json_array(group_concat(DISTINCT s.filename || ' ' || s.original_path || ' ' || COALESCE(r.root_path,'')),
     json_group_array(DISTINCT i.source_name))
     FROM sources s JOIN imports i ON i.id=s.import_id LEFT JOIN import_roots r ON r.import_id=s.import_id
-    WHERE s.object_hash=j.value) AS source
+    WHERE s.object_id=(SELECT id FROM objects WHERE digest=unhex(j.value))) AS source
   FROM json_each(?) j`);
 const sourceKey = name => `n:${encodeURIComponent(name)}`;
 
@@ -286,7 +265,8 @@ async function mirror(req, res, params) {
     return mirrorJson(req, res, { epoch:mirrorEpoch, seq:epoch ? since : head, after:cursor, files });
   }
   const rows = changes.all(since);
-  const seen = new Set(), deleted = new Set();
+  const deleted = new Set();
+  let sourcesChanged = false;
   let consumed = 0;
   while (consumed < Math.min(rows.length, mirrorPage)) {
     await yieldToBrowse(res);
@@ -294,15 +274,14 @@ async function mirror(req, res, params) {
     const hashes = [];
     for (const { hash } of rows.slice(consumed, consumed + mirrorSlice)) {
       consumed++;
-      if (hash && !seen.has(hash)) { hashes.push(hash); deleted.add(hash); }
-      seen.add(hash);
+      if (hash) { hashes.push(hash); deleted.add(hash); }
+      else sourcesChanged = true;
     }
     for (const file of await mirrorCards(hashes)) { files.push(file); deleted.delete(file.hash); }
     if (performance.now() >= deadline) break;
   }
   const more = consumed < rows.length;
-  const sourcesChanged = seen.has('');
-  return mirrorJson(req, res, { epoch:mirrorEpoch, seq:rows[consumed - 1]?.seq ?? since, after:null, ready:!more, files, deleted:[...deleted],
+  return mirrorJson(req, res, { epoch:mirrorEpoch, seq:more ? rows[consumed - 1].seq : head, after:null, ready:!more, files, deleted:[...deleted],
     ...(sourcesChanged || (!more && params.has('sources')) ? { imports:await catalogRows(mirrorSources, [], 'mirror') } : {}) });
 }
 
@@ -397,10 +376,13 @@ async function browse(req, res, params) {
   let seed;
   for (const [name, table, column] of [['collection','collection_members','collection_id'], ['tag','tag_members','tag_id']]) {
     if (params.get(name)) {
-      scope.push(`EXISTS(SELECT 1 FROM ${table} WHERE ${column}=? AND object_hash=o.hash)`);
+      scope.push(`EXISTS(SELECT 1 FROM ${table} WHERE ${column}=? AND ${name === 'tag' ? 'object_hash=o.digest' : 'object_id=o.id'})`);
       const id = Number(params.get(name)) || 0;
       args.push(id);
-      seed ??= { sql:`SELECT object_hash AS hash FROM ${table} WHERE ${column}=? AND object_hash>? ORDER BY object_hash LIMIT ?`, args:[id] };
+      seed ??= name === 'tag'
+        ? { sql:'SELECT lower(hex(object_hash)) AS hash FROM tag_members WHERE tag_id=? AND object_hash>unhex(?) ORDER BY object_hash LIMIT ?', args:[id] }
+        : { sql:`SELECT o.hash,m.object_id AS member FROM collection_members m JOIN objects o ON o.id=m.object_id
+            WHERE m.collection_id=? AND m.object_id>? ORDER BY m.object_id LIMIT ?`, args:[id], members:true };
     }
   }
   const folder = params.get('folder');
@@ -414,58 +396,60 @@ async function browse(req, res, params) {
   for (const [source, relative] of [[folder, folderPath], [originName, '']]) {
     if (!source) continue;
     scope.push(`EXISTS(SELECT 1 FROM sources s JOIN imports i ON i.id=s.import_id
-      WHERE s.object_hash=o.hash AND i.source_name=? ${relative ? 'AND s.original_path>=? AND s.original_path<?' : ''})`);
+      WHERE s.object_id=o.id AND i.source_name=? ${relative ? 'AND s.original_path>=? AND s.original_path<?' : ''})`);
     const range = relative ? [`${relative}/`, `${relative}0`] : [];
     args.push(source, ...range);
     if (relative || !seed) seed = { source, relative };
   }
-  if (params.get('sensitive') !== 'show') scope.push("NOT EXISTS(SELECT 1 FROM tag_members tm JOIN tags t ON t.id=tm.tag_id WHERE tm.object_hash=o.hash AND t.name='sensitive')");
+  if (params.get('sensitive') !== 'show') scope.push("NOT EXISTS(SELECT 1 FROM tag_members tm JOIN tags t ON t.id=tm.tag_id WHERE tm.object_hash=o.digest AND t.name='sensitive')");
   // Known non-media MIME families cannot match. Application files still need their filename checked.
   if (type === 'media') scope.push("(o.mime GLOB 'image*' OR o.mime GLOB 'video*' OR o.mime GLOB 'application*' OR o.mime IS NULL OR o.mime GLOB '/*' OR o.mime='')");
   if (where === 'server') scope.push(stored);
-  if (where === 'backup' || where === 'unbacked') scope.push(`${where === 'unbacked' ? 'NOT ' : ''}EXISTS(SELECT 1 FROM replicas WHERE object_hash=o.hash)`);
+  if (where === 'backup' || where === 'unbacked') scope.push(`${where === 'unbacked' ? 'NOT ' : ''}EXISTS(SELECT 1 FROM replicas WHERE object_id=o.id)`);
   // Seek by immutable hash in short slices. In particular, don't repeatedly
   // scan and sort the library for Name or Capture date.
-  const candidates = db.prepare('SELECT hash FROM objects WHERE hash>? ORDER BY hash LIMIT ?');
+  const candidates = db.prepare('SELECT hash FROM objects WHERE digest>unhex(?) ORDER BY digest LIMIT ?');
   const sort = params.get('sort');
   const orderKey = seed ? null : sort === 'size-desc' ? 'size' : sort === 'date-added' ? 'created_at' : null;
   let startCursor;
   if (params.has('cursor')) {
     try { startCursor = JSON.parse(params.get('cursor')); }
     catch { throw invalid('Invalid browse cursor'); }
-    if (!validHash(startCursor?.hash) || (orderKey === 'size' && !Number.isSafeInteger(startCursor.key)) ||
-        (orderKey === 'created_at' && (typeof startCursor.key !== 'string' || startCursor.key.length > 64)) ||
+    if (!startCursor || (orderKey ? !Number.isSafeInteger(startCursor.id) || !Number.isSafeInteger(startCursor.key) : !validHash(startCursor.hash)) ||
+        (seed?.members && !Number.isSafeInteger(startCursor.member)) ||
         (seed?.source && (!Number.isSafeInteger(startCursor.importId) || typeof startCursor.path !== 'string'))) {
       throw invalid('Invalid browse cursor');
     }
   }
   const scoped = seed?.sql && db.prepare(seed.sql);
   const orderIndex = orderKey === 'size' ? 'objects_browse_size' : 'objects_browse_recent';
-  const ordered = `SELECT hash, ${orderKey} AS key FROM objects INDEXED BY ${orderIndex} WHERE ${visible}`;
-  const first = orderKey && db.prepare(`${ordered} ORDER BY ${orderKey} DESC, hash LIMIT ?`);
-  const tied = orderKey && db.prepare(`${ordered} AND ${orderKey}=? AND hash>? ORDER BY hash LIMIT ?`);
-  const older = orderKey && db.prepare(`${ordered} AND ${orderKey}<? ORDER BY ${orderKey} DESC, hash LIMIT ?`);
-  const outlineFields = `o.hash, o.mime, o.size, o.created_at AS createdAt,
+  const ordered = `SELECT id, ${orderKey} AS key FROM objects INDEXED BY ${orderIndex}`;
+  const order = `ORDER BY ${orderKey} DESC, id DESC LIMIT ?`;
+  const first = orderKey && db.prepare(`${ordered} ${order}`);
+  // A tuple comparison only seeks to the start of the equal-key run in SQLite.
+  const tied = orderKey && db.prepare(`${ordered} WHERE ${orderKey}=? AND id<? ORDER BY id DESC LIMIT ?`);
+  const older = orderKey && db.prepare(`${ordered} WHERE ${orderKey}<? ${order}`);
+  const outlineFields = `o.hash, o.mime, o.size, strftime('%Y-%m-%dT%H:%M:%fZ', o.created_at/1000.0, 'unixepoch') AS createdAt,
     ${sourceFields} AS source,
     COALESCE(NULLIF(mm.width,0), th.width, 0) AS width, COALESCE(NULLIF(mm.height,0), th.height, 0) AS height,
-    th.created_at AS previewRevision, rd.rendition_hash AS compactHash,
+    strftime('%Y-%m-%dT%H:%M:%fZ', th.created_at/1000.0, 'unixepoch') AS previewRevision, rd.rendition_hash AS compactHash,
     ${stored} AS serverStored, ${replicas} AS backupCount, ${backedUp} AS protected,
     ${protection ? `${backupLifecycle} AS lifecycle,` : ''}
     mm.captured_at AS capturedAt, mm.source AS embeddedSource`;
   const outlineJoins = `${metadataJoin}
-    LEFT JOIN thumbnails th ON th.object_hash=o.hash AND th.version=${THUMB_VERSION}
-    LEFT JOIN renditions rd ON rd.original_hash=o.hash`;
+    LEFT JOIN thumbnails th ON th.object_id=o.id AND th.version=${THUMB_VERSION}
+    LEFT JOIN renditions rd ON rd.object_id=o.id`;
   if (protection === 'protected') scope.push(backedUp);
   if (protection === 'not-backed-up') scope.push(`NOT ${backedUp}`);
   if (protection === 'managed') scope.push(`${backupLifecycle}='current'`);
   if (protection === 'needs-backup') scope.push(`NOT ${backedUp} AND ${backupLifecycle}!='unlinked'`);
   if (protection === 'remote-only' || protection === 'unlinked') scope.push(`${backupLifecycle}='${protection}'`);
-  const outlineScope = `${catalogVisible('o')} AND (o.state='active' OR EXISTS(SELECT 1 FROM sources WHERE object_hash=o.hash))
+  const outlineScope = `${catalogVisible('o')} AND (o.state='active' OR EXISTS(SELECT 1 FROM sources WHERE object_id=o.id))
     ${scope.map(sql => `AND ${sql}`).join(' ')}`;
   const outline = orderKey || seed ? db.prepare(`SELECT ${outlineFields}
-    FROM json_each(?) j CROSS JOIN objects o ON o.hash=j.value ${outlineJoins} WHERE ${outlineScope}`) : null;
+    FROM json_each(?) j CROSS JOIN objects o ON ${orderKey ? 'o.id=j.value' : 'o.digest=unhex(j.value)'} ${outlineJoins} WHERE ${outlineScope}`) : null;
   const hashOutline = !orderKey && !seed && db.prepare(`SELECT ${outlineFields} FROM objects o ${outlineJoins}
-    WHERE o.hash>? AND o.hash<=? AND ${outlineScope} ORDER BY o.hash`);
+    WHERE o.digest>unhex(?) AND o.digest<=unhex(?) AND ${outlineScope} ORDER BY o.digest`);
   async function outlineRows(rows) {
     const matches = [];
     for (const { source, ...row } of rows) {
@@ -488,12 +472,12 @@ async function browse(req, res, params) {
       const limit = OUTLINE_SLICE;
       const page = paths && (await paths.next()).value;
       if (paths && !page) break;
-      const keys = page ? page.keys : scoped ? await query(scoped, ...seed.args, after, limit)
-        : orderKey ? await (cursor ? query(tied, cursor.key, after, limit) : query(first, limit)) : await query(candidates, after, limit);
+      const keys = page ? page.keys : scoped ? await query(scoped, ...seed.args, seed.members ? cursor?.member ?? 0 : after, limit)
+        : orderKey ? await (cursor ? query(tied, cursor.key, cursor.id, limit) : query(first, limit)) : await query(candidates, after, limit);
       if (orderKey && cursor && keys.length < limit) keys.push(...await query(older, cursor.key, limit - keys.length));
       if (!keys.length) break;
       cursor = page?.cursor ?? keys.at(-1);
-      const rows = outline ? await query(outline, JSON.stringify([...new Set(keys.map(row => row.hash))]), ...args) : await query(hashOutline, after, cursor.hash, ...args);
+      const rows = outline ? await query(outline, JSON.stringify(orderKey ? keys.map(row => row.id) : [...new Set(keys.map(row => row.hash))]), ...args) : await query(hashOutline, after, cursor.hash, ...args);
       batch.push(...await outlineRows(rows));
       if (!paths && keys.length < limit) break;
       // Report scan progress even when a selective filter matches nothing.

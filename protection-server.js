@@ -5,7 +5,9 @@ import { packs } from './lib/pack-library.js';
 import { catalogRows, duringPublication, publishCatalog } from './lib/server-io.js';
 import { cleanupThumbnail, notifyCatalogChange, THUMB_VERSION } from './thumbnail-server.js';
 import { hasBackup, isBackup } from './lib/backup-health.js';
-import { catalogVisible, originalStored, sourceUpsert } from './lib/db.js';
+import { catalogBatch, catalogVisible, originalStored, sourceUpsert } from './lib/db.js';
+
+import { recordChanges } from './lib/hosted-changes.js';
 
 const validHash = hash => /^[a-f0-9]{64}$/.test(String(hash || ''));
 
@@ -37,11 +39,11 @@ db.exec(`
   ) STRICT;
 
   CREATE TABLE IF NOT EXISTS source_replicas (
-    object_hash TEXT NOT NULL REFERENCES objects(hash) ON DELETE CASCADE,
+    object_id INTEGER NOT NULL REFERENCES objects(id) ON DELETE CASCADE,
     device_name TEXT NOT NULL,
-    verified_at TEXT NOT NULL,
+    verified_at INTEGER NOT NULL,
     scan_id TEXT NOT NULL,
-    PRIMARY KEY(object_hash, device_name)
+    PRIMARY KEY(object_id, device_name)
   ) STRICT;
 
   CREATE TABLE IF NOT EXISTS protection_intent_publications (
@@ -56,48 +58,54 @@ db.exec(`
     PRIMARY KEY(device_name, kind)
   ) STRICT;
 
-  CREATE TABLE IF NOT EXISTS protection_intents (
+  CREATE TABLE IF NOT EXISTS intent_roots (
+    id INTEGER PRIMARY KEY,
     device_name TEXT NOT NULL,
     root_path TEXT NOT NULL,
-    relative_path TEXT NOT NULL,
-    object_hash TEXT NOT NULL DEFAULT '',
-    size INTEGER NOT NULL DEFAULT 0,
-    import_id INTEGER NOT NULL DEFAULT 0,
-    scan_id TEXT NOT NULL,
-    updated_at TEXT NOT NULL,
-    PRIMARY KEY(device_name, root_path, relative_path)
+    UNIQUE(device_name,root_path)
   ) STRICT;
+  CREATE TABLE IF NOT EXISTS intent_entries (
+    id INTEGER PRIMARY KEY,
+    root_id INTEGER NOT NULL REFERENCES intent_roots(id),
+    relative_path TEXT NOT NULL,
+    digest BLOB NOT NULL CHECK(length(digest) IN (0,32)),
+    size INTEGER NOT NULL,
+    import_id INTEGER NOT NULL,
+    scan_id TEXT NOT NULL,
+    updated_at INTEGER NOT NULL,
+    UNIQUE(root_id,relative_path)
+  ) STRICT;
+  CREATE VIEW IF NOT EXISTS protection_intents AS
+    SELECT e.*,r.device_name,r.root_path FROM intent_entries e JOIN intent_roots r ON r.id=e.root_id;
 
   CREATE TABLE IF NOT EXISTS object_lifecycle (
-    object_hash TEXT PRIMARY KEY REFERENCES objects(hash) ON DELETE CASCADE,
+    object_id INTEGER PRIMARY KEY REFERENCES objects(id) ON DELETE CASCADE,
     mode TEXT NOT NULL CHECK (mode IN ('remote-only')),
-    updated_at TEXT NOT NULL
+    updated_at INTEGER NOT NULL
   ) STRICT;
 
   CREATE TABLE IF NOT EXISTS protection_trash (
-    object_hash TEXT PRIMARY KEY REFERENCES objects(hash) ON DELETE CASCADE,
-    trashed_at TEXT NOT NULL
+    object_id INTEGER PRIMARY KEY REFERENCES objects(id) ON DELETE CASCADE,
+    trashed_at INTEGER NOT NULL
   ) STRICT;
 
   CREATE TABLE IF NOT EXISTS replica_deletions (
-    object_hash TEXT NOT NULL REFERENCES objects(hash) ON DELETE CASCADE,
+    object_id INTEGER NOT NULL REFERENCES objects(id) ON DELETE CASCADE,
     drive_id TEXT NOT NULL REFERENCES drives(id) ON DELETE CASCADE,
-    requested_at TEXT NOT NULL,
-    PRIMARY KEY(object_hash, drive_id)
+    requested_at INTEGER NOT NULL,
+    PRIMARY KEY(object_id, drive_id)
   ) STRICT;
 
   CREATE TABLE IF NOT EXISTS source_deletions (
-    object_hash TEXT NOT NULL REFERENCES objects(hash) ON DELETE CASCADE,
+    object_id INTEGER NOT NULL REFERENCES objects(id) ON DELETE CASCADE,
     device_name TEXT NOT NULL,
-    requested_at TEXT NOT NULL,
-    PRIMARY KEY(object_hash, device_name)
+    requested_at INTEGER NOT NULL,
+    PRIMARY KEY(object_id, device_name)
   ) STRICT;
 
-  CREATE INDEX IF NOT EXISTS source_replicas_device ON source_replicas(device_name, object_hash);
-  CREATE INDEX IF NOT EXISTS protection_intents_hash ON protection_intents(object_hash) WHERE object_hash <> '';
-  CREATE INDEX IF NOT EXISTS protection_intents_device ON protection_intents(device_name, root_path);
-  CREATE INDEX IF NOT EXISTS protection_intents_folder_hash ON protection_intents(device_name, root_path, object_hash);
-  CREATE INDEX IF NOT EXISTS protection_intents_preparing ON protection_intents(device_name,root_path,relative_path) WHERE object_hash='';
+  CREATE INDEX IF NOT EXISTS source_replicas_device ON source_replicas(device_name, object_id);
+  CREATE INDEX IF NOT EXISTS intents_digest ON intent_entries(digest);
+
   CREATE INDEX IF NOT EXISTS replica_deletions_drive ON replica_deletions(drive_id, requested_at);
   CREATE INDEX IF NOT EXISTS source_deletions_device ON source_deletions(device_name, requested_at);
 
@@ -106,7 +114,7 @@ db.exec(`
   BEFORE DELETE ON objects
   BEGIN
     DELETE FROM source_coverage_versions WHERE kind='replicas' AND device_name IN (
-      SELECT device_name FROM source_replicas WHERE object_hash=OLD.hash
+      SELECT device_name FROM source_replicas WHERE object_id=OLD.id
     );
   END;
 `);
@@ -135,12 +143,14 @@ function recordCoverageScan(device, kind, scanId, begin) {
   } else clearCoverageVersion.run(device, kind);
 }
 
-const currentIntent = db.prepare('SELECT object_hash AS hash,size,import_id AS importId FROM protection_intents WHERE device_name=? AND root_path=? AND relative_path=?');
+const lookupRoot = db.prepare('SELECT id FROM intent_roots WHERE device_name=? AND root_path=?');
+const createRoot = db.prepare('INSERT INTO intent_roots(device_name,root_path) VALUES(?,?)');
+const currentIntent = db.prepare('SELECT lower(hex(digest)) AS hash,size,import_id AS importId FROM intent_entries WHERE root_id=? AND relative_path=?');
 const saveIntent = db.prepare(`
-  INSERT INTO protection_intents(device_name,root_path,relative_path,object_hash,size,import_id,scan_id,updated_at)
-  VALUES(?,?,?,?,?,?,?,?)
-  ON CONFLICT(device_name,root_path,relative_path) DO UPDATE SET
-    object_hash=excluded.object_hash,size=excluded.size,import_id=excluded.import_id,
+  INSERT INTO intent_entries(root_id,relative_path,digest,size,import_id,scan_id,updated_at)
+  VALUES(?,?,unhex(?),?,?,?,?)
+  ON CONFLICT(root_id,relative_path) DO UPDATE SET
+    digest=excluded.digest,size=excluded.size,import_id=excluded.import_id,
     scan_id=excluded.scan_id,updated_at=excluded.updated_at
 `);
 const intentRoot = entry => String(entry.rootPath || '').slice(0,2000);
@@ -150,16 +160,17 @@ function writeIntent(device, entry, scanId, stamp) {
   if (hash && !validHash(hash)) return false;
   const root = intentRoot(entry), path = intentPath(entry);
   const size = Math.max(0, Number(entry.size) || 0), importId = Math.max(0, Number(entry.importId) || 0);
-  const previous = currentIntent.get(device, root, path);
-  saveIntent.run(device, root, path, hash, size, importId, scanId, stamp);
+  const rootId = lookupRoot.get(device,root)?.id ?? createRoot.run(device,root).lastInsertRowid;
+  const previous = currentIntent.get(rootId, path);
+  saveIntent.run(rootId, path, hash, size, importId, scanId, stamp);
   return !previous || previous.hash !== hash || previous.size !== size || previous.importId !== importId;
 }
 
 const saveSourceReplica = db.prepare(`
-  INSERT INTO source_replicas(object_hash,device_name,verified_at,scan_id) VALUES(?,?,?,?)
-  ON CONFLICT(object_hash,device_name) DO UPDATE SET verified_at=excluded.verified_at,scan_id=excluded.scan_id
+  INSERT INTO source_replicas(object_id,device_name,verified_at,scan_id) VALUES((SELECT id FROM objects WHERE digest=unhex(?)),?,?,?)
+  ON CONFLICT(object_id,device_name) DO UPDATE SET verified_at=excluded.verified_at,scan_id=excluded.scan_id
 `);
-const resolveSourceHashes = db.prepare('SELECT o.hash FROM json_each(?) h JOIN objects o ON o.hash=h.value');
+const resolveSourceHashes = db.prepare('SELECT o.hash FROM json_each(?) h JOIN objects o ON o.digest=unhex(h.value)');
 const sourceHashes = hashes => [...new Set((hashes || []).map(String).filter(validHash))];
 const knownSourceHashes = hashes => new Set(resolveSourceHashes.all(JSON.stringify(hashes)).map(row => row.hash));
 
@@ -230,7 +241,7 @@ function saveLocation(id, input = {}) {
     if (recovery?.changes || Boolean(current?.encrypted) !== value.encrypted || id === 'primary') {
       bumpCatalog();
       if (db.prepare("SELECT 1 FROM sqlite_master WHERE name='hosted_changes'").get()) {
-        db.prepare('INSERT INTO hosted_changes(hash) SELECT object_hash FROM replicas WHERE drive_id=?').run(id);
+        db.prepare(recordChanges('SELECT digest FROM replicas JOIN objects ON objects.id=object_id WHERE drive_id=?')).run(id);
       }
     }
     invalidate();
@@ -245,12 +256,12 @@ function primaryLocation() {
 
 function sourceCopies(hash) {
   return db.prepare(`
-    SELECT sr.device_name AS deviceName,sr.verified_at AS verifiedAt,
+    SELECT sr.device_name AS deviceName,strftime('%Y-%m-%dT%H:%M:%fZ', sr.verified_at/1000.0, 'unixepoch') AS verifiedAt,
            sl.name,sl.remote,sl.encrypted,inventory.complete
     FROM source_replicas sr
     LEFT JOIN storage_locations sl ON sl.id=('source:' || sr.device_name)
     LEFT JOIN source_inventory_state inventory ON inventory.device_name=sr.device_name
-    WHERE sr.object_hash=? ORDER BY sr.device_name
+    WHERE sr.object_id=(SELECT id FROM objects WHERE digest=unhex(?)) ORDER BY sr.device_name
   `).all(hash).map(row => ({
     id: `source:${row.deviceName}`,
     kind: 'source',
@@ -267,12 +278,12 @@ function sourceCopies(hash) {
 
 function backupCopies(hash) {
   return db.prepare(`
-    SELECT r.drive_id AS id,r.verified_at AS verifiedAt,d.name AS name,d.last_seen AS lastSeen,
+    SELECT r.drive_id AS id,strftime('%Y-%m-%dT%H:%M:%fZ', r.verified_at/1000.0, 'unixepoch') AS verifiedAt,d.name AS name,d.last_seen AS lastSeen,
            sl.kind,sl.device_name AS deviceName,sl.remote,sl.encrypted,
            'original' AS representation
     FROM replicas r JOIN drives d ON d.id=r.drive_id
     LEFT JOIN storage_locations sl ON sl.id=r.drive_id
-    WHERE r.object_hash=? ORDER BY d.name
+    WHERE r.object_id=(SELECT id FROM objects WHERE digest=unhex(?)) ORDER BY d.name
   `).all(hash).map(row => ({
     id: row.id,
     kind: row.kind || 'backup',
@@ -289,7 +300,7 @@ function backupCopies(hash) {
 }
 
 function primaryCopy(hash) {
-  const integrity = db.prepare('SELECT status,verified_at AS verifiedAt FROM object_integrity WHERE hash=?').get(hash);
+  const integrity = db.prepare(`SELECT status,strftime('%Y-%m-%dT%H:%M:%fZ', verified_at/1000.0, 'unixepoch') AS verifiedAt FROM object_integrity WHERE object_id=(SELECT id FROM objects WHERE digest=unhex(?))`).get(hash);
   if (integrity && integrity.status !== 'healthy') return null;
   const s3Verified = backing?.verified(packs.segmentPath(hash) ?? objectPath(DATA_DIR,hash));
   return { ...primaryLocation(), verified:true, verifiedAt:integrity?.verifiedAt || null, representation:'original', s3Verified };
@@ -298,7 +309,7 @@ function primaryCopy(hash) {
 function protectionState(hash) {
   const object = db.prepare(`SELECT o.hash,o.size,o.mime,
     CASE WHEN o.state='active' THEN 'active' WHEN ${catalogVisible('o')} THEN 'pending' ELSE 'deleted' END AS state
-    FROM objects o WHERE o.hash=?`).get(hash);
+    FROM objects o WHERE o.digest=unhex(?)`).get(hash);
   if (!object) return null;
   const copies = [];
   if (object.state === 'active') {
@@ -307,10 +318,10 @@ function protectionState(hash) {
   }
   if (object.state !== 'deleted') copies.push(...backupCopies(hash));
   copies.push(...sourceCopies(hash));
-  const intended = Boolean(db.prepare(`SELECT 1 FROM protection_intents intent WHERE object_hash=?
-    AND NOT EXISTS(SELECT 1 FROM ignored_content ignored WHERE ignored.hash=intent.object_hash) LIMIT 1`).get(hash));
-  const remoteOnly = Boolean(db.prepare("SELECT 1 FROM object_lifecycle WHERE object_hash=? AND mode='remote-only'").get(hash));
-  const excluded = Boolean(db.prepare('SELECT 1 FROM ignored_content WHERE hash=?').get(hash));
+  const intended = Boolean(db.prepare(`SELECT 1 FROM intent_entries intent WHERE digest=unhex(?)
+    AND NOT EXISTS(SELECT 1 FROM ignored_content ignored WHERE ignored.digest=intent.digest) LIMIT 1`).get(hash));
+  const remoteOnly = Boolean(db.prepare("SELECT 1 FROM object_lifecycle WHERE object_id=(SELECT id FROM objects WHERE digest=unhex(?)) AND mode='remote-only'").get(hash));
+  const excluded = Boolean(db.prepare('SELECT 1 FROM ignored_content WHERE digest=unhex(?)').get(hash));
   const meets = !excluded && hasBackup(copies);
   const lifecycle = intended ? 'current' : remoteOnly ? 'remote-only' : 'unlinked';
   const protectionState = excluded ? 'excluded' : meets ? 'protected' : object.state === 'pending' ? 'pending' : 'needs-backup';
@@ -318,18 +329,18 @@ function protectionState(hash) {
 }
 
 const intentFields = `device_name AS deviceName,root_path AS rootPath,relative_path AS relativePath,
-    object_hash AS hash,size,import_id AS importId,updated_at AS publishedAt`;
-const includedIntent = `NOT EXISTS(SELECT 1 FROM ignored_content WHERE hash=intent.object_hash)`;
+    lower(hex(digest)) AS hash,size,import_id AS importId,strftime('%Y-%m-%dT%H:%M:%fZ', updated_at/1000.0, 'unixepoch') AS publishedAt`;
+const includedIntent = `NOT EXISTS(SELECT 1 FROM ignored_content WHERE digest=intent.digest)`;
 const intentRows = `SELECT ${intentFields} FROM protection_intents intent WHERE ${includedIntent}`;
 const PAGE = 192;
-const readIntentHashes = db.prepare(`SELECT DISTINCT object_hash AS hash FROM protection_intents intent
-  WHERE object_hash <> '' AND object_hash > ? AND ${includedIntent} ORDER BY object_hash LIMIT ${PAGE}`);
-const readActiveHashes = db.prepare(`SELECT o.hash,o.size,EXISTS(SELECT 1 FROM object_lifecycle WHERE object_hash=o.hash) AS retained
-  FROM objects o WHERE o.state='active' AND o.hash > ? ORDER BY o.hash LIMIT ${PAGE}`);
+const readIntentHashes = db.prepare(`SELECT lower(hex(digest)) AS hash FROM intent_entries intent
+  WHERE digest>unhex(?) AND ${includedIntent} GROUP BY digest ORDER BY digest LIMIT ${PAGE}`);
+const readActiveHashes = db.prepare(`SELECT o.hash,o.size,EXISTS(SELECT 1 FROM object_lifecycle WHERE object_id=o.id) AS retained
+  FROM objects o WHERE o.state='active' AND o.digest>unhex(?) ORDER BY o.digest LIMIT ${PAGE}`);
 // One repeated file can have far more paths than the hash page size.
-const readHashIntents = db.prepare(`SELECT ${intentFields},rowid AS id FROM protection_intents intent
-  WHERE ${includedIntent} AND object_hash <> '' AND object_hash IN (SELECT value FROM json_each(?))
-    AND (object_hash,rowid) > (?,?) ORDER BY object_hash,rowid LIMIT ${PAGE + 1}`);
+const readHashIntents = db.prepare(`SELECT ${intentFields},id FROM protection_intents intent
+  WHERE ${includedIntent} AND digest IN (SELECT unhex(value) FROM json_each(?))
+    AND (digest,id) > (unhex(?),?) ORDER BY digest,id LIMIT ${PAGE + 1}`);
 const reportRows = (statement, ...args) => catalogRows(statement, args, 'reports');
 
 async function accountingPage(after) {
@@ -347,19 +358,19 @@ function publishingDevices() {
 const replicaExists = (filter = '') => `EXISTS(SELECT 1 FROM replicas r
   LEFT JOIN storage_locations sl ON sl.id=r.drive_id
   LEFT JOIN storage_recovery sr ON sr.location_id=r.drive_id
-  WHERE r.object_hash=o.hash AND r.verified_at IS NOT NULL
+  WHERE r.object_id=o.id AND r.verified_at IS NOT NULL
     AND (COALESCE(sl.encrypted,0)=0 OR sr.key_saved=1) ${filter})`;
 const backupReplica = replicaExists();
 export const backedUp = `((${originalStored}) OR ${backupReplica})`;
 export const backupLifecycle = `CASE WHEN EXISTS(SELECT 1 FROM protection_intents intent
-    WHERE intent.object_hash=o.hash AND intent.object_hash<>'' AND ${includedIntent}) THEN 'current'
-  WHEN EXISTS(SELECT 1 FROM object_lifecycle WHERE object_hash=o.hash) THEN 'remote-only'
+    WHERE intent.digest=o.digest AND intent.digest<>X'' AND ${includedIntent}) THEN 'current'
+  WHEN EXISTS(SELECT 1 FROM object_lifecycle WHERE object_id=o.id) THEN 'remote-only'
   ELSE 'unlinked' END`;
 const catalogBackup = db.prepare(`SELECT o.hash,${backupLifecycle} AS lifecycle,${backedUp} AS protected
-  FROM json_each(?) j CROSS JOIN objects o ON o.hash=j.value WHERE ${catalogVisible('o')}`);
+  FROM json_each(?) j CROSS JOIN objects o ON o.digest=unhex(j.value) WHERE ${catalogVisible('o')}`);
 
 function copyPage(hashes, primary) {
-  const scope = column => ` AND ${column} IN (SELECT value FROM json_each(?))`;
+  const scope = column => ` AND ${column} IN (SELECT unhex(value) FROM json_each(?))`;
   const params = [JSON.stringify(hashes)];
   const placements = new Map();
   const getPlacement=id=>{ if(!placements.has(id))placements.set(id,placementFor(id));return placements.get(id); };
@@ -374,9 +385,9 @@ function copyPage(hashes, primary) {
     }
   };
   placements.set('primary', primary);
-  const originals = db.prepare(`SELECT o.hash, i.verified_at AS verifiedAt
-    FROM objects o LEFT JOIN object_integrity i ON i.hash=o.hash
-    WHERE o.state='active' AND (i.status IS NULL OR i.status='healthy')${scope('o.hash')}`).iterate(...params);
+  const originals = db.prepare(`SELECT o.hash, strftime('%Y-%m-%dT%H:%M:%fZ', i.verified_at/1000.0, 'unixepoch') AS verifiedAt
+    FROM objects o LEFT JOIN object_integrity i ON i.object_id=o.id
+    WHERE o.state='active' AND (i.status IS NULL OR i.status='healthy')${scope('o.digest')}`).iterate(...params);
   for (const row of originals) {
     let copies = copiesByHash.get(row.hash);
     if (!copies) copiesByHash.set(row.hash, copies = []);
@@ -386,10 +397,10 @@ function copyPage(hashes, primary) {
   }
 
   for(const row of db.prepare(`
-    SELECT r.object_hash AS hash,r.drive_id AS id,r.verified_at AS verifiedAt,d.name,d.last_seen AS lastSeen,
+    SELECT o.hash,r.drive_id AS id,strftime('%Y-%m-%dT%H:%M:%fZ', r.verified_at/1000.0, 'unixepoch') AS verifiedAt,d.name,d.last_seen AS lastSeen,
            sl.kind,sl.device_name AS deviceName,sl.remote,sl.encrypted
-    FROM replicas r JOIN drives d ON d.id=r.drive_id LEFT JOIN storage_locations sl ON sl.id=r.drive_id
-    WHERE 1=1${scope('r.object_hash')}
+    FROM replicas r JOIN objects o ON o.id=r.object_id JOIN drives d ON d.id=r.drive_id LEFT JOIN storage_locations sl ON sl.id=r.drive_id
+    WHERE 1=1${scope('o.digest')}
   `).iterate(...params))addCopy(row.hash,{
     id:row.id,kind:row.kind||'backup',name:row.name,deviceName:row.deviceName||row.name,
     remote:Boolean(row.remote),encrypted:Boolean(row.encrypted),verified:Boolean(row.verifiedAt),verifiedAt:row.verifiedAt,lastSeen:row.lastSeen,representation:'original'
@@ -494,24 +505,24 @@ async function buildProtectionSummary() {
     if (!end) break;
     after = end;
   }
-  const preparing = db.prepare(`${intentRows} AND object_hash='' AND (device_name,root_path,relative_path) > (?,?,?)
-    ORDER BY device_name,root_path,relative_path LIMIT ${PAGE}`);
-  let cursor = {deviceName:'',rootPath:'',relativePath:''};
+  const preparing = db.prepare(`SELECT ${intentFields},id FROM protection_intents intent
+    WHERE digest=X'' AND id>? AND ${includedIntent} ORDER BY id LIMIT ${PAGE}`);
+  let cursor = 0;
   for (;;) {
     await yieldSummary();
     if (key !== summaryKey() || planPending) return;
-    const rows = await reportRows(preparing, cursor.deviceName,cursor.rootPath,cursor.relativePath);
+    const rows = await reportRows(preparing, cursor);
     for (const intent of rows) {
       countPath(intent, null);
       add(intent.size, '', null);
     }
     if (rows.length < PAGE) break;
-    cursor = rows.at(-1);
+    cursor = rows.at(-1).id;
   }
   const trash = db.prepare('SELECT COUNT(*) AS count FROM protection_trash').get().count;
-  const ignoredSourceFiles = db.prepare(`SELECT COUNT(DISTINCT excluded.hash) AS files
+  const ignoredSourceFiles = db.prepare(`SELECT COUNT(DISTINCT excluded.digest) AS files
     FROM ignored_content excluded
-    WHERE EXISTS(SELECT 1 FROM protection_intents intent WHERE intent.object_hash <> '' AND intent.object_hash=excluded.hash)`).get().files;
+    WHERE EXISTS(SELECT 1 FROM protection_intents intent WHERE intent.digest<>X'' AND intent.digest=excluded.digest)`).get().files;
   const value = {...totals, sources:[...sources.values()], trash, ignoredSourceFiles, generatedAt:now()};
   const finished = Date.now();
   if (finished - started >= 1000) console.warn(`Protection summary (${intents} intents, ${evaluated} evaluated objects): ${finished - started} ms`);
@@ -519,11 +530,11 @@ async function buildProtectionSummary() {
 }
 
 const folderIndex = db.prepare(`SELECT device_name AS deviceName,root_path AS path,MIN(import_id) AS importId,
-    COUNT(*) AS indexed,MIN(updated_at) AS publishedAt
-  FROM protection_intents GROUP BY device_name,root_path ORDER BY device_name,root_path`);
-const mapRemoteOnly = db.prepare(`SELECT EXISTS(SELECT 1 FROM object_lifecycle l CROSS JOIN objects o ON o.hash=l.object_hash
+    COUNT(*) AS indexed,strftime('%Y-%m-%dT%H:%M:%fZ', MIN(updated_at)/1000.0, 'unixepoch') AS publishedAt
+  FROM protection_intents GROUP BY root_id ORDER BY device_name,root_path`);
+const mapRemoteOnly = db.prepare(`SELECT EXISTS(SELECT 1 FROM object_lifecycle l CROSS JOIN objects o ON o.id=l.object_id
   WHERE l.mode='remote-only' AND o.state='active' AND NOT EXISTS(SELECT 1 FROM protection_intents intent
-    WHERE intent.object_hash <> '' AND intent.object_hash=l.object_hash AND ${includedIntent})) AS present`);
+    WHERE intent.digest<>X'' AND intent.digest=o.digest AND ${includedIntent})) AS present`);
 let mapIndex, remoteIndex, mapVersion;
 const mapPages = new Map();
 async function storageMap(excludedIds, query) {
@@ -562,10 +573,10 @@ async function storageMap(excludedIds, query) {
   const key = JSON.stringify([remote, device, path, after]);
   let cached = mapPages.get(key);
   if (!cached) {
-    const rows = remote ? db.prepare(`SELECT o.hash, o.size, o.hash AS relativePath FROM object_lifecycle l
-        CROSS JOIN objects o ON o.hash=l.object_hash WHERE l.object_hash>? AND l.mode='remote-only' AND o.state='active'
-          AND NOT EXISTS(SELECT 1 FROM protection_intents intent WHERE intent.object_hash <> '' AND intent.object_hash=l.object_hash AND ${includedIntent})
-        ORDER BY l.object_hash LIMIT ${PAGE + 1}`).all(after || '')
+    const rows = remote ? db.prepare(`SELECT o.hash, o.size, o.hash AS relativePath FROM objects o
+        JOIN object_lifecycle l ON o.id=l.object_id WHERE o.digest>unhex(?) AND l.mode='remote-only' AND o.state='active'
+          AND NOT EXISTS(SELECT 1 FROM protection_intents intent WHERE intent.digest<>X'' AND intent.digest=o.digest AND ${includedIntent})
+        ORDER BY o.digest LIMIT ${PAGE + 1}`).all(after || '')
       : db.prepare(`${intentRows} AND device_name=? AND root_path=? AND relative_path>?
         ORDER BY relative_path LIMIT ${PAGE + 1}`).all(device, path, after || '');
     const more = rows.length > PAGE;
@@ -599,9 +610,9 @@ async function storageMap(excludedIds, query) {
 }
 
 const missingFromDrive = db.prepare(`SELECT o.hash,o.size,o.mime FROM objects o
-  WHERE o.hash>? AND ${originalStored} AND NOT EXISTS(SELECT 1 FROM replicas r
-    WHERE r.object_hash=o.hash AND r.drive_id=? AND r.verified_at IS NOT NULL)
-  ORDER BY o.hash LIMIT ${PAGE}`);
+  WHERE o.digest>unhex(?) AND ${originalStored} AND NOT EXISTS(SELECT 1 FROM replicas r
+    WHERE r.object_id=o.id AND r.drive_id=? AND r.verified_at IS NOT NULL)
+  ORDER BY o.digest LIMIT ${PAGE}`);
 
 async function planProtection(destination, work) {
   const location = locationJson(db.prepare('SELECT * FROM storage_locations WHERE id=?').get(destination.id));
@@ -627,11 +638,11 @@ async function planProtection(destination, work) {
 }
 
 function setRetained(hashes, keep) {
-  const active = db.prepare("SELECT 1 FROM objects WHERE hash=? AND state='active'");
-  const save = db.prepare(`INSERT INTO object_lifecycle(object_hash,mode,updated_at) VALUES(?,'remote-only',?)
-    ON CONFLICT(object_hash) DO UPDATE SET mode=excluded.mode,updated_at=excluded.updated_at`);
-  const remove = db.prepare('DELETE FROM object_lifecycle WHERE object_hash=?');
-  const stamp = now();
+  const active = db.prepare("SELECT 1 FROM objects WHERE digest=unhex(?) AND state='active'");
+  const save = db.prepare(`INSERT INTO object_lifecycle(object_id,mode,updated_at) VALUES((SELECT id FROM objects WHERE digest=unhex(?)),'remote-only',?)
+    ON CONFLICT(object_id) DO UPDATE SET mode=excluded.mode,updated_at=excluded.updated_at`);
+  const remove = db.prepare('DELETE FROM object_lifecycle WHERE object_id=(SELECT id FROM objects WHERE digest=unhex(?))');
+  const stamp = Date.now();
   db.exec('BEGIN IMMEDIATE');
   try {
     for (const hash of hashes) {
@@ -649,11 +660,11 @@ let ignoredVersion = crypto.randomUUID();
 
 function trashObjects(hashes) {
   const unique = [...new Set((hashes || []).map(String).filter(validHash))];
-  const stamp = now();
-  const mark = db.prepare("UPDATE objects SET state='deleted' WHERE hash=?");
-  const visible = db.prepare(`SELECT 1 FROM objects WHERE hash=? AND ${catalogVisible()}`);
-  const hidePending = db.prepare('UPDATE pending_originals SET trashed=1 WHERE hash=?');
-  const save = db.prepare('INSERT INTO protection_trash(object_hash,trashed_at) VALUES(?,?)');
+  const stamp = Date.now();
+  const mark = db.prepare("UPDATE objects SET state='deleted' WHERE digest=unhex(?)");
+  const visible = db.prepare(`SELECT 1 FROM objects WHERE digest=unhex(?) AND ${catalogVisible()}`);
+  const hidePending = db.prepare('UPDATE pending_originals SET trashed=1 WHERE object_id=(SELECT id FROM objects WHERE digest=unhex(?))');
+  const save = db.prepare('INSERT INTO protection_trash(object_id,trashed_at) VALUES((SELECT id FROM objects WHERE digest=unhex(?)),?)');
   let count = 0;
   try {
     db.exec('BEGIN IMMEDIATE');
@@ -662,7 +673,7 @@ function trashObjects(hashes) {
       mark.run(hash);
       hidePending.run(hash);
       save.run(hash, stamp);
-      db.prepare('DELETE FROM reviewed_hashes WHERE hash=?').run(hash);
+      db.prepare('DELETE FROM reviewed_hashes WHERE digest=unhex(?)').run(hash);
       count++;
     }
     db.exec('COMMIT');
@@ -682,9 +693,9 @@ async function purgeObjects(hashes) {
   const unique = [...new Set((hashes || []).map(String).filter(validHash))];
   let count = 0;
   for (const hash of unique) {
-    if (!db.prepare('SELECT 1 FROM protection_trash WHERE object_hash=?').get(hash)) continue;
+    if (!db.prepare('SELECT 1 FROM protection_trash WHERE object_id=(SELECT id FROM objects WHERE digest=unhex(?))').get(hash)) continue;
     if (purging.has(hash)) continue;
-    const drives = db.prepare('SELECT drive_id FROM replicas WHERE object_hash=?').all(hash);
+    const drives = db.prepare('SELECT drive_id FROM replicas WHERE object_id=(SELECT id FROM objects WHERE digest=unhex(?))').all(hash);
     purging.add(hash);
     try {
       await removeObject(DATA_DIR, hash);
@@ -692,15 +703,15 @@ async function purgeObjects(hashes) {
     } finally {
       purging.delete(hash);
     }
-    const stamp = now();
+    const stamp = Date.now();
     try {
       db.exec('BEGIN IMMEDIATE');
-      for (const drive of drives) db.prepare('INSERT OR REPLACE INTO replica_deletions(object_hash,drive_id,requested_at) VALUES(?,?,?)').run(hash, drive.drive_id, stamp);
+      for (const drive of drives) db.prepare('INSERT OR REPLACE INTO replica_deletions(object_id,drive_id,requested_at) VALUES((SELECT id FROM objects WHERE digest=unhex(?)),?,?)').run(hash, drive.drive_id, stamp);
       // Retain suppression after the recoverable Trash entry is gone.
-      db.prepare('INSERT OR IGNORE INTO ignored_hashes(hash,ignored_at) VALUES(?,?)').run(hash, stamp);
-      db.prepare('DELETE FROM protection_trash WHERE object_hash=?').run(hash);
-      db.prepare('DELETE FROM pending_originals WHERE hash=?').run(hash);
-      db.prepare('DELETE FROM object_integrity WHERE hash=?').run(hash);
+      db.prepare('INSERT OR IGNORE INTO ignored_hashes(digest,ignored_at) VALUES(unhex(?),?)').run(hash, stamp);
+      db.prepare('DELETE FROM protection_trash WHERE object_id=(SELECT id FROM objects WHERE digest=unhex(?))').run(hash);
+      db.prepare('DELETE FROM pending_originals WHERE object_id=(SELECT id FROM objects WHERE digest=unhex(?))').run(hash);
+      db.prepare('DELETE FROM object_integrity WHERE object_id=(SELECT id FROM objects WHERE digest=unhex(?))').run(hash);
       db.exec('COMMIT');
     } catch (error) {
       try { db.exec('ROLLBACK'); } catch {}
@@ -723,27 +734,26 @@ export function removeProtectionStorage(id) {
   if (location.changes || placement.changes || recovery.changes) invalidate();
 }
 
-const publishObject = db.prepare(`INSERT INTO objects(hash,size,mime,state,created_at) VALUES(?,?,?,'deleted',?)
-  ON CONFLICT(hash) DO UPDATE SET size=excluded.size,mime=excluded.mime,state='deleted'
+const publishObject = db.prepare(`INSERT INTO objects(digest,size,mime,state,created_at) VALUES(unhex(?),?,?,'deleted',?)
+  ON CONFLICT(digest) DO UPDATE SET size=excluded.size,mime=excluded.mime,state='deleted'
   WHERE objects.state!='active' AND (objects.state!='deleted' OR objects.size!=excluded.size OR objects.mime!=excluded.mime)`);
-const stageOriginal = db.prepare('INSERT OR IGNORE INTO pending_originals(hash) VALUES(?)');
+const stageOriginal = db.prepare('INSERT OR IGNORE INTO pending_originals(object_id) VALUES(?)');
 const publishSource = sourceUpsert(db);
 // A bulk insert has to seek several unrelated B-trees before changing any
 // pages. Fault the destination leaves into the OS cache on the reader, not
 // while holding the HTTP thread and the write transaction. No decisions or
 // returned values depend on these hints. Skip unchanged source paths.
-const warmPublication = db.prepare(`WITH incoming AS MATERIALIZED (
-    SELECT json_extract(value,'$[0]') AS hash, json_extract(value,'$[1]') AS size,
-      json_extract(value,'$[2]') AS name, json_extract(value,'$[3]') AS path FROM json_each(?)
+const warmPublication = db.prepare(`WITH incoming AS (
+    SELECT unhex(json_extract(value,'$[0]')) AS digest, json_extract(value,'$[1]') AS size,
+      json_extract(value,'$[2]') AS prefix, json_extract(value,'$[3]') AS leaf FROM json_each(?)
   ) SELECT sum(
-    EXISTS(SELECT 1 FROM sources WHERE object_hash=i.hash) +
-    EXISTS(SELECT 1 FROM sources WHERE import_id=? AND object_hash=i.hash) +
-    EXISTS(SELECT 1 FROM sources WHERE filename=i.name) +
-    EXISTS(SELECT 1 FROM sources WHERE original_path=i.path) +
-    EXISTS(SELECT 1 FROM objects INDEXED BY objects_browse_size WHERE size=i.size AND hash=i.hash) +
-    EXISTS(SELECT 1 FROM pending_originals WHERE hash=i.hash)
-  ) FROM incoming i LEFT JOIN sources s ON s.import_id=? AND s.original_path=i.path
-  WHERE s.object_hash IS NOT i.hash OR s.filename IS NOT i.name`);
+    EXISTS(SELECT 1 FROM source_entries WHERE object_id=o.id) +
+    EXISTS(SELECT 1 FROM objects INDEXED BY objects_browse_size WHERE size=i.size) +
+    EXISTS(SELECT 1 FROM pending_originals WHERE object_id=o.id)
+  ) FROM incoming i LEFT JOIN objects o ON o.digest=i.digest
+    LEFT JOIN source_folders f ON f.import_id=? AND f.prefix=i.prefix
+    LEFT JOIN source_entries e ON e.folder_id=f.id AND e.leaf=i.leaf
+  WHERE e.id IS NULL OR e.object_id IS NOT o.id`);
 
 async function checkCloudObjects(body, res, publish, verifyStorage) {
   if (res.destroyed) return;
@@ -770,12 +780,12 @@ async function checkCloudObjects(body, res, publish, verifyStorage) {
   }
   // Routine sync trusts the catalog. Restore and explicit checks still probe disk.
   const query = db.prepare(`SELECT h.value AS hash${verifyStorage ? ',o.size' : ''},
-    (EXISTS(SELECT 1 FROM ignored_content WHERE hash=h.value) OR
-     EXISTS(SELECT 1 FROM source_deletions WHERE object_hash=h.value)) AS suppressed,
+    (EXISTS(SELECT 1 FROM ignored_content WHERE digest=unhex(h.value)) OR
+     EXISTS(SELECT 1 FROM source_deletions WHERE object_id=o.id)) AS suppressed,
     ${verifyStorage ? `(${originalStored})` : backedUp} AS available, ${catalogVisible('o')} AS published
-    ${publish ? ', t.object_hash IS NOT NULL AS previewReady, (' + originalStored + ') AS cloudStored' : ''}
-    FROM json_each(?) h LEFT JOIN objects o ON o.hash=h.value
-    ${publish ? `LEFT JOIN thumbnails t ON t.object_hash=o.hash AND t.version=${THUMB_VERSION} AND ${catalogVisible('o')}` : ''}
+    ${publish ? ', o.id AS objectId, t.object_id IS NOT NULL AS previewReady, (' + originalStored + ') AS cloudStored' : ''}
+    FROM json_each(?) h LEFT JOIN objects o ON o.digest=unhex(h.value)
+    ${publish ? `LEFT JOIN thumbnails t ON t.object_id=o.id AND t.version=${THUMB_VERSION} AND ${catalogVisible('o')}` : ''}
   `);
   const args = [JSON.stringify([...new Set([...hashes, ...(records?.keys() || [])])])];
   // Never publish using stale suppression or presence decisions. The library
@@ -783,9 +793,12 @@ async function checkCloudObjects(body, res, publish, verifyStorage) {
   // recheck on that connection immediately before the existing transaction.
   let warmMs = 0;
   if (publish && sources.length >= 32 && process.env.MOCHIMONO_LIBRARY_ID) {
-    const keys = sources.map(s => [s.hash, s.size, s.filename, s.path]);
+    const keys = sources.map(s => {
+      const split = s.path.lastIndexOf('/') + 1;
+      return [s.hash,s.size,s.path.slice(0,split),s.path.slice(split)];
+    });
     const warming = Date.now();
-    await catalogRows(warmPublication, [JSON.stringify(keys), importId, importId]);
+    await catalogRows(warmPublication, [JSON.stringify(keys), importId]);
     warmMs = Date.now() - warming;
     if (res.destroyed) return;
     if (!db.prepare('SELECT 1 FROM imports WHERE id=?').get(importId)) return bad('Valid importId is required');
@@ -802,19 +815,23 @@ async function checkCloudObjects(body, res, publish, verifyStorage) {
   let savedPaths = 0;
   let commitMs = 0, checkpointMs = 0;
   if (publish && sources.some(source => !ignored.has(source.hash))) {
-    const timestamp = now();
+    const timestamp = Date.now();
     const writing = Date.now();
-    const checkpoint = publishCatalog(() => {
-      for (const { hash, published, suppressed } of rows) {
+    const checkpoint = publishCatalog(() => catalogBatch(db, () => {
+      const ids = new Map();
+      for (const { hash, published, suppressed, objectId } of rows) {
+        if (published) ids.set(hash, objectId);
         if (suppressed || published || !records.has(hash)) continue;
         const { size, mime } = records.get(hash);
-        publishObject.run(hash, size, mime, timestamp);
-        stageOriginal.run(hash);
+        const result = publishObject.run(hash, size, mime, timestamp);
+        const id = objectId ?? result.lastInsertRowid;
+        ids.set(hash, id);
+        stageOriginal.run(id);
       }
       for (const source of sources) if (!ignored.has(source.hash)) {
-        savedPaths += Number(publishSource.run(source.hash, importId, source.path, source.filename, source.mtime || null, timestamp).changes);
+        savedPaths += Number(publishSource.run(ids.get(source.hash), importId, source.path, source.filename, source.mtime || null, timestamp).changes);
       }
-    });
+    }));
     commitMs = Date.now() - writing;
     await checkpoint;
     checkpointMs = Date.now() - writing - commitMs;
@@ -873,10 +890,10 @@ export async function handleProtectionServer(req, res, url) {
     const importId = Number(keepImport[1]);
     if (!db.prepare('SELECT 1 FROM imports WHERE id=?').get(importId)) return void json(res,404,{error:'Source not found'});
     const rows = db.prepare(`SELECT o.hash FROM objects o WHERE o.state='active'
-        AND (EXISTS(SELECT 1 FROM sources WHERE import_id=? AND object_hash=o.hash)
-          OR EXISTS(SELECT 1 FROM protection_intents WHERE import_id=? AND object_hash=o.hash))
-        AND NOT EXISTS(SELECT 1 FROM protection_intents WHERE import_id<>? AND object_hash=o.hash)
-        AND NOT EXISTS(SELECT 1 FROM ignored_content WHERE hash=o.hash)
+        AND (EXISTS(SELECT 1 FROM sources WHERE import_id=? AND object_id=o.id)
+          OR EXISTS(SELECT 1 FROM intent_entries WHERE import_id=? AND digest=o.digest))
+        AND NOT EXISTS(SELECT 1 FROM intent_entries WHERE import_id<>? AND digest=o.digest)
+        AND NOT EXISTS(SELECT 1 FROM ignored_content WHERE digest=o.digest)
     `).all(importId,importId,importId);
     setRetained(rows.map(row => row.hash),true);
     json(res,200,{ok:true});
@@ -907,7 +924,7 @@ export async function handleProtectionServer(req, res, url) {
   if (locationImpact && req.method === 'GET') {
     const id = decodeURIComponent(locationImpact[1]);
     const lastBackupFiles = db.prepare(`SELECT COUNT(*) AS count FROM replicas copy
-      CROSS JOIN objects o ON o.hash=copy.object_hash
+      CROSS JOIN objects o ON o.id=copy.object_id
       LEFT JOIN storage_locations sl ON sl.id=copy.drive_id
       LEFT JOIN storage_recovery sr ON sr.location_id=copy.drive_id
       WHERE copy.drive_id=? AND copy.verified_at IS NOT NULL AND ${catalogVisible('o')}
@@ -947,10 +964,10 @@ export async function handleProtectionServer(req, res, url) {
     }
 
     // Nothing in a delta changes a stored original. Apply both coverage inventories together.
-    const removeIntent = db.prepare('DELETE FROM protection_intents WHERE device_name=? AND root_path=? AND relative_path=?');
-    const removeReplica = db.prepare('DELETE FROM source_replicas WHERE device_name=? AND object_hash=?');
+    const removeIntent = db.prepare('DELETE FROM intent_entries WHERE root_id=(SELECT id FROM intent_roots WHERE device_name=? AND root_path=?) AND relative_path=?');
+    const removeReplica = db.prepare('DELETE FROM source_replicas WHERE device_name=? AND object_id=(SELECT id FROM objects WHERE digest=unhex(?))');
     const known = knownSourceHashes(addedHashes);
-    const stamp = now();
+    const stamp = Date.now();
     let changedIntents = false, changedReplicas = false;
     try {
       db.exec('BEGIN IMMEDIATE');
@@ -983,7 +1000,7 @@ export async function handleProtectionServer(req, res, url) {
     const entries=Array.isArray(body.entries)?body.entries:[];
     if(!device||!scanId)return void json(res,400,{error:'device and scanId are required'});
     if(entries.length>2000)return void json(res,400,{error:'entries must contain at most 2000 files'});
-    const stamp=now();
+    const stamp=Date.now();
     let materialChange=false;
     try{
       db.exec('BEGIN IMMEDIATE');
@@ -992,7 +1009,7 @@ export async function handleProtectionServer(req, res, url) {
         ON CONFLICT(device_name) DO UPDATE SET complete=excluded.complete`).run(device,Number(body.final===true));
       for (const entry of entries) if (writeIntent(device, entry, scanId, stamp)) materialChange = true;
       if(body.final===true){
-        const removed=db.prepare('DELETE FROM protection_intents WHERE lower(device_name)=lower(?) AND scan_id<>?').run(device,scanId);
+        const removed=db.prepare('DELETE FROM intent_entries WHERE root_id IN (SELECT id FROM intent_roots WHERE lower(device_name)=lower(?)) AND scan_id<>?').run(device,scanId);
         if(Number(removed?.changes)||0)materialChange=true;
       }
       db.exec('COMMIT');
@@ -1026,7 +1043,7 @@ export async function handleProtectionServer(req, res, url) {
     const location={ name:device,kind:'source',deviceName:device,remote:false,encrypted:false,machine:body.machine,failureDomain:body.failureDomain };
     const hashes = sourceHashes(body.hashes);
     const known = knownSourceHashes(hashes);
-    const verifiedAt = now();
+    const verifiedAt = Date.now();
     try {
       db.exec('BEGIN IMMEDIATE');
       recordCoverageScan(device, 'replicas', scanId, body.begin);
@@ -1053,7 +1070,7 @@ export async function handleProtectionServer(req, res, url) {
   if (sourceRemove && req.method === 'POST') {
     const device = decodeURIComponent(sourceRemove[1]);
     const hashes = [...new Set(((await readJson(req)).hashes || []).map(String).filter(validHash))];
-    const remove = db.prepare('DELETE FROM source_replicas WHERE lower(device_name)=lower(?) AND object_hash=?');
+    const remove = db.prepare('DELETE FROM source_replicas WHERE lower(device_name)=lower(?) AND object_id=(SELECT id FROM objects WHERE digest=unhex(?))');
     try {
       db.exec('BEGIN IMMEDIATE');
       let changed = 0;
@@ -1108,7 +1125,7 @@ export async function handleProtectionServer(req, res, url) {
 
   if (req.method === 'GET' && url.pathname === '/api/protection/ignored') {
     const hashes = url.searchParams.get('since') === ignoredVersion ? undefined
-      : db.prepare('SELECT DISTINCT hash FROM ignored_content').all().map(row => row.hash);
+      : db.prepare('SELECT DISTINCT lower(hex(digest)) AS hash FROM ignored_content').all().map(row => row.hash);
     json(res, 200, { version:ignoredVersion, hashes });
     return true;
   }
@@ -1122,11 +1139,11 @@ export async function handleProtectionServer(req, res, url) {
 
   if (req.method === 'GET' && url.pathname === '/api/protection/trash') {
     const rows = db.prepare(`
-      SELECT t.object_hash AS hash,t.trashed_at AS trashedAt,o.size,o.mime,
-             (SELECT created_at FROM thumbnails WHERE object_hash=o.hash AND version=${THUMB_VERSION}) AS previewRevision,
-             COALESCE((SELECT MIN(filename) FROM sources s WHERE s.object_hash=o.hash),o.hash) AS filename
-      FROM protection_trash t JOIN objects o ON o.hash=t.object_hash
-      ORDER BY t.trashed_at DESC, t.object_hash
+      SELECT o.hash,strftime('%Y-%m-%dT%H:%M:%fZ', t.trashed_at/1000.0, 'unixepoch') AS trashedAt,o.size,o.mime,
+             (SELECT strftime('%Y-%m-%dT%H:%M:%fZ', created_at/1000.0, 'unixepoch') FROM thumbnails WHERE object_id=o.id AND version=${THUMB_VERSION}) AS previewRevision,
+             COALESCE((SELECT MIN(filename) FROM sources s WHERE s.object_id=o.id),o.hash) AS filename
+      FROM protection_trash t JOIN objects o ON o.id=t.object_id
+      ORDER BY t.trashed_at DESC, o.digest
     `).all();
     json(res, 200, { files: rows });
     return true;
@@ -1137,14 +1154,14 @@ export async function handleProtectionServer(req, res, url) {
     try {
       db.exec('BEGIN IMMEDIATE');
       for (const hash of hashes) {
-        if (!db.prepare('SELECT 1 FROM protection_trash WHERE object_hash=?').get(hash)) continue;
+        if (!db.prepare('SELECT 1 FROM protection_trash WHERE object_id=(SELECT id FROM objects WHERE digest=unhex(?))').get(hash)) continue;
         if (purging.has(hash)) throw new Error('Permanent deletion is already in progress.');
         // Restoring the catalog cannot make an original that was never uploaded available.
-        if (!db.prepare('UPDATE pending_originals SET trashed=0 WHERE hash=?').run(hash).changes) {
-          db.prepare("UPDATE objects SET state='active' WHERE hash=?").run(hash);
+        if (!db.prepare('UPDATE pending_originals SET trashed=0 WHERE object_id=(SELECT id FROM objects WHERE digest=unhex(?))').run(hash).changes) {
+          db.prepare("UPDATE objects SET state='active' WHERE digest=unhex(?)").run(hash);
         }
-        db.prepare('DELETE FROM protection_trash WHERE object_hash=?').run(hash);
-        db.prepare('DELETE FROM ignored_hashes WHERE hash=?').run(hash);
+        db.prepare('DELETE FROM protection_trash WHERE object_id=(SELECT id FROM objects WHERE digest=unhex(?))').run(hash);
+        db.prepare('DELETE FROM ignored_hashes WHERE digest=unhex(?)').run(hash);
       }
       db.exec('COMMIT');
     } catch (error) {
@@ -1169,8 +1186,8 @@ export async function handleProtectionServer(req, res, url) {
   if (sourceDeletions && req.method === 'GET') {
     const device = decodeURIComponent(sourceDeletions[1]);
     const rows = db.prepare(`
-      SELECT sd.object_hash AS hash,sd.requested_at AS requestedAt
-      FROM source_deletions sd JOIN objects o ON o.hash=sd.object_hash
+      SELECT o.hash,strftime('%Y-%m-%dT%H:%M:%fZ', sd.requested_at/1000.0, 'unixepoch') AS requestedAt
+      FROM source_deletions sd JOIN objects o ON o.id=sd.object_id
       WHERE lower(sd.device_name)=lower(?) AND o.state='deleted'
       ORDER BY sd.requested_at LIMIT 1000
     `).all(device);
@@ -1185,8 +1202,8 @@ export async function handleProtectionServer(req, res, url) {
     try {
       db.exec('BEGIN IMMEDIATE');
       for (const hash of hashes) {
-        db.prepare('DELETE FROM source_deletions WHERE lower(device_name)=lower(?) AND object_hash=?').run(device, hash);
-        db.prepare('DELETE FROM source_replicas WHERE lower(device_name)=lower(?) AND object_hash=?').run(device, hash);
+        db.prepare('DELETE FROM source_deletions WHERE lower(device_name)=lower(?) AND object_id=(SELECT id FROM objects WHERE digest=unhex(?))').run(device, hash);
+        db.prepare('DELETE FROM source_replicas WHERE lower(device_name)=lower(?) AND object_id=(SELECT id FROM objects WHERE digest=unhex(?))').run(device, hash);
       }
       if (hashes.length) clearCoverageVersion.run(device, 'replicas');
       db.exec('COMMIT');
@@ -1203,8 +1220,8 @@ export async function handleProtectionServer(req, res, url) {
   if (deletions && req.method === 'GET') {
     const id = decodeURIComponent(deletions[1]);
     const rows = db.prepare(`
-      SELECT rd.object_hash AS hash,rd.requested_at AS requestedAt
-      FROM replica_deletions rd JOIN objects o ON o.hash=rd.object_hash
+      SELECT o.hash,strftime('%Y-%m-%dT%H:%M:%fZ', rd.requested_at/1000.0, 'unixepoch') AS requestedAt
+      FROM replica_deletions rd JOIN objects o ON o.id=rd.object_id
       WHERE rd.drive_id=? AND o.state='deleted' ORDER BY rd.requested_at LIMIT 1000
     `).all(id);
     json(res, 200, { deletions: rows });
@@ -1218,8 +1235,8 @@ export async function handleProtectionServer(req, res, url) {
     try {
       db.exec('BEGIN IMMEDIATE');
       for (const hash of hashes) {
-        db.prepare('DELETE FROM replicas WHERE drive_id=? AND object_hash=?').run(id, hash);
-        db.prepare('DELETE FROM replica_deletions WHERE drive_id=? AND object_hash=?').run(id, hash);
+        db.prepare('DELETE FROM replicas WHERE drive_id=? AND object_id=(SELECT id FROM objects WHERE digest=unhex(?))').run(id, hash);
+        db.prepare('DELETE FROM replica_deletions WHERE drive_id=? AND object_id=(SELECT id FROM objects WHERE digest=unhex(?))').run(id, hash);
       }
       db.exec('COMMIT');
     } catch (error) {

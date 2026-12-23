@@ -1,6 +1,6 @@
 import { TRANSFORMERS_URL, SIGLIP_MODEL, DINO_MODEL } from './ai-models.js';
 
-const AI_DB='mochimono-ai',AI_VERSION=2,EMBEDDINGS='embeddings',EMBEDDING_SCHEMA=3;
+const AI_DB='mochimono-features',AI_VERSION=1,EMBEDDINGS='embeddings',EMBEDDING_SCHEMA=3;
 const DINO_VERSION=DINO_MODEL.indexVersion,SIGLIP_VERSION=SIGLIP_MODEL.indexVersion;
 const VIS_DB='mochimono-visual-similarity',VIS_VERSION=1,VIS_STORE='fingerprints';
 const HASH_RE=/^[a-f0-9]{64}$/;
@@ -44,7 +44,7 @@ const progress=(done,total,detail,stage='ordering')=>post('progress',{done,total
 const abortIfNeeded=()=>{if(canceled)throw new DOMException('Aborted','AbortError')};
 const clamp=(v,a=0,b=1)=>Math.max(a,Math.min(b,v));
 
-function openDb(name,version){return new Promise((resolve,reject)=>{const q=indexedDB.open(name,version);q.onsuccess=()=>resolve(q.result);q.onerror=()=>reject(q.error)})}
+function openDb(name,version){return new Promise((resolve,reject)=>{const q=indexedDB.open(name,version); q.onupgradeneeded = () => q.transaction.abort();q.onsuccess=()=>resolve(q.result);q.onerror=()=>reject(q.error)})}
 function txDone(tx){return new Promise((resolve,reject)=>{tx.oncomplete=resolve;tx.onerror=()=>reject(tx.error);tx.onabort=()=>reject(tx.error||new Error('IndexedDB transaction aborted'))})}
 function datasetKey(media){let a=2166136261>>>0,b=0,c=0;for(let i=0;i<media.length;i++){const h=String(media[i]?.hash||'');for(let j=0;j<h.length;j+=8){a^=h.charCodeAt(j)||0;a=Math.imul(a,16777619)>>>0}b=(b+((Number(media[i]?.width)||0)*31+(Number(media[i]?.height)||0)*17+i))>>>0;c^=(h.charCodeAt(0)||0)<<((i&3)*8)}return `${media.length}:${a.toString(36)}:${b.toString(36)}:${(c>>>0).toString(36)}`}
 function ensureDataset(media){const clean=media.filter(x=>HASH_RE.test(String(x?.hash||''))),key=datasetKey(clean);if(dataset?.key===key)return dataset;dataset={key,media:clean,byHash:new Map(clean.map((x,i)=>[String(x.hash),i])),spaces:new Map(),projections:new Map(),graphs:new Map(),blocks:new Map(),visualRows:null,colorMeta:null,structure:null,topicVectors:null};topicVectorsPromise=null;return dataset}

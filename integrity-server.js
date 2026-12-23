@@ -36,14 +36,14 @@ function recordResult(hash, status, error = '') {
   if (status === 'healthy') {
     // Healthy is the normal state. Only remove a previous damage record; do not
     // rewrite every healthy object during every scrub.
-    db.prepare("DELETE FROM object_integrity WHERE hash = ? AND status != 'healthy'").run(hash);
+    db.prepare("DELETE FROM object_integrity WHERE object_id=(SELECT id FROM objects WHERE digest=unhex(?)) AND status != 'healthy'").run(hash);
     return;
   }
-  const timestamp = now();
+  const timestamp = Date.now();
   db.prepare(`
-    INSERT INTO object_integrity(hash, status, checked_at, verified_at, error)
-    VALUES(?, ?, ?, NULL, ?)
-    ON CONFLICT(hash) DO UPDATE SET
+    INSERT INTO object_integrity(object_id, status, checked_at, verified_at, error)
+    VALUES((SELECT id FROM objects WHERE digest=unhex(?)), ?, ?, NULL, ?)
+    ON CONFLICT(object_id) DO UPDATE SET
       status = excluded.status,
       checked_at = excluded.checked_at,
       verified_at = NULL,
@@ -75,14 +75,22 @@ function catalogCheck() {
   }
 }
 
+// SQLite can count the entire B-tree without visiting each row. Only
+// inactive objects need individual accounting, including pending originals.
+const activeCount = db.prepare(`SELECT (SELECT COUNT(*) FROM objects) -
+  (SELECT COUNT(*) FROM objects WHERE state='deleted') AS count`);
+const checkedCount = db.prepare(`SELECT (SELECT COUNT(*) FROM object_integrity) -
+  (SELECT COUNT(*) FROM objects o CROSS JOIN object_integrity oi ON oi.object_id=o.id
+   WHERE o.state='deleted') AS count`);
+
 async function scrub(automatic = false) {
   if (run?.running) return;
-  const total = db.prepare("SELECT COUNT(*) AS count FROM objects WHERE state='active'").get().count;
-  const page = db.prepare("SELECT hash,size FROM objects WHERE state='active' AND hash>? ORDER BY hash LIMIT 256");
+  const total = activeCount.get().count;
+  const page = db.prepare("SELECT hash,size FROM objects WHERE state='active' AND digest>unhex(?) ORDER BY digest LIMIT 256");
   const startedAt = now();
   run = { running: true, startedAt, checked: 0, total, healthy: 0, bad: 0, current: '', error: '' };
   setMeta('last_scrub_started_at', startedAt);
-  db.prepare("DELETE FROM object_integrity WHERE hash NOT IN (SELECT hash FROM objects WHERE state = 'active')").run();
+  db.prepare("DELETE FROM object_integrity WHERE object_id IN (SELECT id FROM objects WHERE state='deleted')").run();
 
   try {
     const yieldDisk = automatic ? yieldToBrowse : yieldToRequests;
@@ -122,21 +130,21 @@ function integrityCounts() {
   const rows = db.prepare(`
     SELECT status, COUNT(*) AS count
     FROM object_integrity oi
-    JOIN objects o ON o.hash = oi.hash
-    WHERE o.state = 'active'
+    CROSS JOIN objects o ON o.id=oi.object_id
+    WHERE oi.status IN ('missing','corrupt') AND o.state='active'
     GROUP BY status
   `).all();
-  const result = { healthy: 0, corrupt: 0, missing: 0 };
+  const result = { corrupt: 0, missing: 0 };
   for (const row of rows) result[row.status] = Number(row.count) || 0;
   return result;
 }
 
 function status() {
-  const total = Number(db.prepare("SELECT COUNT(*) AS count FROM objects WHERE state = 'active'").get().count) || 0;
+  const total = activeCount.get().count;
   const counts = integrityCounts();
   const bad = counts.corrupt + counts.missing;
   const lastScrubAt = meta('last_scrub_at') || null;
-  const fullyChecked = Boolean(lastScrubAt);
+  const checked = lastScrubAt ? total : checkedCount.get().count;
   return {
     running: Boolean(run?.running),
     progress: run?.running ? run : null,
@@ -151,8 +159,8 @@ function status() {
       error: meta('catalog_error') || null
     },
     total,
-    checked: fullyChecked ? total : counts.healthy + bad,
-    healthy: fullyChecked ? Math.max(0, total - bad) : counts.healthy,
+    checked,
+    healthy: Math.max(0, checked - bad),
     corrupt: counts.corrupt,
     missing: counts.missing,
     bad
@@ -195,10 +203,10 @@ export async function handleIntegrity(req, res, url) {
     const after = String(url.searchParams.get('after') || '');
     const limit = Math.max(1, Math.min(5000, Number(url.searchParams.get('limit') || 1000)));
     const rows = db.prepare(`
-      SELECT oi.hash, oi.status, oi.checked_at AS checkedAt, oi.error, o.size
-      FROM object_integrity oi JOIN objects o ON o.hash = oi.hash
-      WHERE o.state = 'active' AND oi.status != 'healthy' AND oi.hash > ?
-      ORDER BY oi.hash LIMIT ?
+      SELECT o.hash, oi.status, strftime('%Y-%m-%dT%H:%M:%fZ', oi.checked_at/1000.0, 'unixepoch') AS checkedAt, oi.error, o.size
+      FROM object_integrity oi JOIN objects o ON o.id=oi.object_id
+      WHERE o.state = 'active' AND oi.status != 'healthy' AND o.digest>unhex(?)
+      ORDER BY o.digest LIMIT ?
     `).all(after, limit);
     json(res, 200, { objects: rows, nextAfter: rows.length === limit ? rows.at(-1).hash : null });
     return true;
@@ -208,9 +216,9 @@ export async function handleIntegrity(req, res, url) {
   if (repair && req.method === 'PUT') {
     const hash = repair[1];
     if (!validHash(hash)) return true;
-    const row = db.prepare("SELECT size FROM objects WHERE hash = ? AND state = 'active'").get(hash);
+    const row = db.prepare("SELECT size FROM objects WHERE digest=unhex(?) AND state = 'active'").get(hash);
     if (!row) { json(res, 404, { error: 'Object not found' }); return true; }
-    const integrity = db.prepare("SELECT status FROM object_integrity WHERE hash = ? AND status != 'healthy'").get(hash);
+    const integrity = db.prepare("SELECT status FROM object_integrity WHERE object_id=(SELECT id FROM objects WHERE digest=unhex(?)) AND status != 'healthy'").get(hash);
     if (!integrity) {
       json(res, 409, { error: 'Object is not marked damaged' });
       return true;

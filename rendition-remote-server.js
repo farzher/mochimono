@@ -24,13 +24,13 @@ function publicRendition(row) {
     width:Number(row.width) || 0,
     height:Number(row.height) || 0,
     duration:row.duration == null ? null : Number(row.duration),
-    createdAt:row.created_at,
-    updatedAt:row.updated_at,
+    createdAt:new Date(row.created_at).toISOString(),
+    updatedAt:new Date(row.updated_at).toISOString(),
     remote:true
   };
 }
 
-const renditionForHash = hash => db.prepare('SELECT * FROM renditions WHERE original_hash=?').get(hash);
+const renditionForHash = hash => db.prepare('SELECT r.*,o.hash AS original_hash FROM renditions r JOIN objects o ON o.id=r.object_id WHERE o.digest=unhex(?)').get(hash);
 export const fileRendition = hash => publicRendition(renditionForHash(hash));
 
 async function serve(req, res, row, revision) {
@@ -69,8 +69,8 @@ export async function handleRemoteRenditionServer(req, res, url) {
     return json(res, 200, { rendition:fileRendition(metadata[1]) });
   }
   if (metadata && req.method === 'DELETE') {
-    const row = db.prepare('SELECT rendition_hash FROM renditions WHERE original_hash=?').get(metadata[1]);
-    db.prepare('DELETE FROM renditions WHERE original_hash=?').run(metadata[1]);
+    const row = db.prepare('SELECT rendition_hash FROM renditions WHERE object_id=(SELECT id FROM objects WHERE digest=unhex(?))').get(metadata[1]);
+    db.prepare('DELETE FROM renditions WHERE object_id=(SELECT id FROM objects WHERE digest=unhex(?))').run(metadata[1]);
     if (row?.rendition_hash) await removeObject(RENDITION_ROOT, row.rendition_hash).catch(() => {});
     return json(res, 200, { ok:true });
   }

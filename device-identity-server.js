@@ -35,7 +35,7 @@ export async function handleDeviceIdentity(req, res, url) {
       WHERE lower(old.device_name)=lower(?)
         AND EXISTS (
           SELECT 1 FROM source_replicas AS current
-          WHERE current.object_hash=old.object_hash AND lower(current.device_name)=lower(?)
+          WHERE current.object_id=old.object_id AND lower(current.device_name)=lower(?)
         )
     `).run(from, to);
     db.prepare('UPDATE source_replicas SET device_name=? WHERE lower(device_name)=lower(?)').run(to, from);
@@ -45,7 +45,7 @@ export async function handleDeviceIdentity(req, res, url) {
       WHERE lower(old.device_name)=lower(?)
         AND EXISTS (
           SELECT 1 FROM source_deletions AS current
-          WHERE current.object_hash=old.object_hash AND lower(current.device_name)=lower(?)
+          WHERE current.object_id=old.object_id AND lower(current.device_name)=lower(?)
         )
     `).run(from, to);
     db.prepare('UPDATE source_deletions SET device_name=? WHERE lower(device_name)=lower(?)').run(to, from);

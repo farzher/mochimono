@@ -3,6 +3,7 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises';
+import { buffer } from 'node:stream/consumers';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -35,9 +36,11 @@ assert.equal(snapshot.upload.speedBps, 40);
 assert.equal(snapshot.upload.etaSeconds, 0);
 assert.equal(snapshot.upload.doneBytes, 100);
 assert.equal(snapshot.upload.sentBytes, 400);
-const ui = folderUploadProgress(snapshot, String, String);
-assert.equal(ui.fraction, 0.5);
-assert.equal(ui.label, 'Confirming');
+const ui = folderUploadProgress(snapshot);
+assert.equal(ui.fraction, 1);
+assert.equal(ui.label, 'Uploading originals');
+time = 11000;
+meter.snapshot();
 time = 40000;
 assert.equal(meter.snapshot().upload.speedBps, 0);
 
@@ -72,7 +75,7 @@ try {
     }
     if (pathname === commitRoute) {
       assert.equal(inflight, 0);
-      const {files,sources} = decodeFrame(options.body);
+      const {files,sources} = decodeFrame(await buffer(options.body));
       assert.ok(sources.length > 0 && sources.length <= 512);
       for (const { hash,data } of files) {
         assert.equal(digest(data),hash);

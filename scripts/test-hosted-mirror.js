@@ -11,7 +11,7 @@ try {
   const { handleBrowse } = await import('../browse-server.js');
   const { db } = await import('../lib/server-context.js');
   const hash = i => i.toString(16).padStart(64, '0');
-  const insert = db.prepare("INSERT INTO objects(hash,size,created_at) VALUES(?,100,'2026-01-01')");
+  const insert = db.prepare("INSERT INTO objects(digest,size,created_at) VALUES(unhex(?),100,1767225600000)");
   for (let i = 1; i <= 329; i++) insert.run(hash(i));
 
   async function page(params, slow = false) {
@@ -36,7 +36,7 @@ try {
   const hashes = p.files.map(file => file.hash);
   // Both changes are behind the cursor. Only journal replay can recover them.
   insert.run(hash(0));
-  db.prepare('DELETE FROM objects WHERE hash=?').run(hash(2));
+  db.prepare('DELETE FROM objects WHERE digest=unhex(?)').run(hash(2));
   while (p.after) {
     p = await page({ epoch, since, after:p.after });
     assert.equal(p.seq, since);
@@ -44,7 +44,7 @@ try {
   }
   assert.deepEqual(hashes, Array.from({ length:329 }, (_, i) => hash(i + 1)));
 
-  const log = db.prepare('INSERT INTO hosted_changes(hash) VALUES(?)');
+  const log = db.prepare('INSERT INTO hosted_changes(digest) VALUES(unhex(?)) ON CONFLICT(digest) DO UPDATE SET seq=excluded.seq');
   for (let i = 3; i <= 329; i++) log.run(hash(i));
   log.run('');
   p = await page({ epoch, since }, true);
@@ -62,11 +62,11 @@ try {
   // Empty discovery slices must advance, even when all candidates are
   // further into the hash range. Exercise priority and ordinary discovery.
   const { handleThumbnails } = await import('../thumbnail-server.js');
-  db.exec("INSERT INTO imports(id,source_name,created_at) VALUES(1,'test','2026-01-01')");
-  const source = db.prepare(`INSERT INTO sources(object_hash,import_id,filename,original_path,created_at)
-    VALUES(?,1,?,?,'2026-01-01')`);
-  for (const i of [39,40,41]) source.run(hash(i), `${i}.jpg`, `${i}.jpg`);
-  db.prepare('INSERT INTO thumbnail_requests VALUES(?,?)').run(hash(41), new Date().toISOString());
+  db.exec("INSERT INTO imports(id,source_name,created_at) VALUES(1,'test',1767225600000)");
+  const { sourceUpsert } = await import('../lib/db.js');
+  const source = sourceUpsert(db);
+  for (const i of [39,40,41]) source.run(i, 1, `${i}.jpg`, `${i}.jpg`, null, Date.now());
+  db.prepare('INSERT INTO thumbnail_requests VALUES((SELECT id FROM objects WHERE digest=unhex(?)),?)').run(hash(41), Date.now());
   const { handleMetadata } = await import('../metadata-server.js');
   const { handleProtectionServer:handleProtection } = await import('../protection-server.js');
   async function get(handler, path, slow = false) {
@@ -91,8 +91,8 @@ try {
   const last = await missing(`after=${first.nextAfter}`);
   assert.deepEqual(last.files.map(f => f.hash), [hash(41)]);
   assert.equal(last.nextAfter, null);
-  assert.deepEqual((await missing('priority=1')).files, [{ ...last.files[0], requestedAt:db.prepare('SELECT requested_at FROM thumbnail_requests').get().requested_at }]);
-  db.prepare(`INSERT INTO media_metadata(object_hash,source,geometry_checked,checked_at) VALUES(?,'test',1,'now')`).run(hash(40));
+  assert.deepEqual((await missing('priority=1')).files, [{ ...last.files[0], requestedAt:new Date(db.prepare('SELECT requested_at FROM thumbnail_requests').get().requested_at).toISOString() }]);
+  db.prepare(`INSERT INTO media_metadata(object_id,source,geometry_checked,checked_at) VALUES((SELECT id FROM objects WHERE digest=unhex(?)),'test',1,1767225600000)`).run(hash(40));
   const metadata = query => `/api/media-metadata/missing?imports=1&${query}`;
   const skip = await get(handleMetadata, metadata(''), true);
   assert.deepEqual(skip, { files:[], nextAfter:hash(32) });
@@ -106,7 +106,8 @@ try {
   const tail = await get(handleMetadata, `/api/catalog?after=${catalog.nextAfter}`);
   assert.equal(tail.nextAfter, null);
   assert.deepEqual([...catalog.files, ...tail.files].map(f => f.hash), [hash(0), hash(1), ...hashes.slice(2)]);
-  const intent = db.prepare(`INSERT INTO protection_intents VALUES('device','root',?,?,100,1,'scan','now')`);
+  db.exec("INSERT INTO intent_roots VALUES(1,'device','root')");
+  const intent = db.prepare(`INSERT INTO intent_entries VALUES(NULL,1,?,unhex(?),100,1,'scan',1767225600000)`);
   for (let i = 0; i < 250; i++) intent.run(String(i), hash(39));
   const map = await get(handleProtection, '/api/protection/storage-map');
   assert.equal(map.folders[0].indexed, 250);
@@ -129,7 +130,7 @@ try {
     throw new Error('abort publication');
   }), /abort publication/);
   assert.equal(syncMode(), normal);
-  assert.equal(db.prepare('SELECT 1 FROM objects WHERE hash=?').get(hash(997)), undefined);
+  assert.equal(db.prepare('SELECT 1 FROM objects WHERE digest=unhex(?)').get(hash(997)), undefined);
   await publishCatalog(() => { assert.equal(syncMode(), 2); insert.run(hash(998)); });
   assert.equal(syncMode(), normal);
   db.exec('PRAGMA wal_autocheckpoint=1; BEGIN IMMEDIATE');

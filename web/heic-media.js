@@ -67,7 +67,7 @@ async function deleteIndexedHash(store,hash){
 async function invalidateAi(hash){
   let db;
   try{
-    db=await openDb('mochimono-ai',2);
+    db=await openDb('mochimono-features',1);
     const names=['embeddings','metadata'].filter(name=>db.objectStoreNames.contains(name));
     if(!names.length)return;
     const tx=db.transaction(names,'readwrite');

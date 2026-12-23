@@ -1,6 +1,7 @@
 // Offline ONLY. Builds a new generation in a fresh sibling directory. Never
 // replaces or removes the source. A partial destination is not activatable.
 import { DatabaseSync } from 'node:sqlite';
+import { openFormatted } from '../lib/sqlite-format.js';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { constants, createReadStream } from 'node:fs';
@@ -104,7 +105,7 @@ async function finalize(src,stage,dest) {
     receipts.exec('PRAGMA wal_checkpoint(TRUNCATE)');
   } finally { receipts.close(); }
   console.log(JSON.stringify({verifiedPacked:inventory.count,bytes:inventory.bytes}));
-  const db=new DatabaseSync(catalogPath);
+  const db=openFormatted(catalogPath, 201, false);
   try {
     db.prepare('ATTACH ? AS ledger').run(ledgerPath);
     db.prepare('ATTACH ? AS receipts').run(receiptPath);
@@ -153,7 +154,7 @@ async function finalize(src,stage,dest) {
       WHERE f.size IS NULL OR f.size!=v.size OR f.kind!='originalBytes' LIMIT 1`).get(),'Object ledger inconsistent');
     requireSafe(db.prepare("SELECT count(*) n FROM ledger.files WHERE kind='originalBytes'").get().n===count,'Unexpected original ledger entries');
     db.exec(`BEGIN IMMEDIATE;
-      CREATE INDEX IF NOT EXISTS pack_inactive ON objects(hash) WHERE state='deleted';
+      CREATE INDEX IF NOT EXISTS pack_inactive ON objects(digest) WHERE state='deleted';
       CREATE TABLE pack_projection(id INTEGER PRIMARY KEY CHECK(id=1),generation TEXT NOT NULL,seq INTEGER NOT NULL) STRICT;
       DELETE FROM ledger.files WHERE kind='originalBytes' AND path IN
         (SELECT 'objects/'||substr(hash,1,2)||'/'||hash FROM verified WHERE packed=1);`);

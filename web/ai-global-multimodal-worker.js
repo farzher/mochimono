@@ -1,13 +1,13 @@
 import { SIGLIP_MODEL, DINO_MODEL } from './ai-models.js';
 
-const AI_DB='mochimono-ai',AI_VERSION=2,EMBEDDINGS='embeddings',SCHEMA=3;
+const AI_DB='mochimono-features',AI_VERSION=1,EMBEDDINGS='embeddings',SCHEMA=3;
 const DINO=DINO_MODEL.indexVersion,SIGLIP=SIGLIP_MODEL.indexVersion,HASH=/^[a-f0-9]{64}$/;
 const PD=64,TABLES=16,BITS=14,APPROX_K=14,EXACT_K=16,SCAN=48,MAX_FAMILY=512;
 let canceled=false;
 const post=(type,payload={})=>self.postMessage({type,...payload});
 const progress=(done,total,detail,stage='families')=>post('progress',{done,total,detail,stage});
 const abort=()=>{if(canceled)throw new DOMException('Aborted','AbortError')};
-function db(){return new Promise((resolve,reject)=>{const q=indexedDB.open(AI_DB,AI_VERSION);q.onsuccess=()=>resolve(q.result);q.onerror=()=>reject(q.error)})}
+function db(){return new Promise((resolve,reject)=>{const q=indexedDB.open(AI_DB,AI_VERSION); q.onupgradeneeded = () => q.transaction.abort();q.onsuccess=()=>resolve(q.result);q.onerror=()=>reject(q.error)})}
 function done(tx){return new Promise((resolve,reject)=>{tx.oncomplete=resolve;tx.onerror=()=>reject(tx.error);tx.onabort=()=>reject(tx.error)})}
 function key(media){let x=2166136261>>>0;for(const item of media){const h=String(item.hash||'');for(let i=0;i<h.length;i+=8){x^=h.charCodeAt(i)||0;x=Math.imul(x,16777619)>>>0}}return `${media.length}:${x.toString(36)}`}
 let cache=null;
