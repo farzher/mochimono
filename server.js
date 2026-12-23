@@ -14,7 +14,7 @@ import { initializeQuota } from './lib/server-quota.js';
 import { initializeTier } from './lib/storage-tier.js';
 import { storageStats } from './lib/server-stats.js';
 import { serveWeb } from './lib/server-web.js';
-import { handleThumbnails, cleanupThumbnail, THUMB_VERSION } from './thumbnail-server.js';
+import { handleThumbnails, cleanupThumbnail, notifyCatalogChange, THUMB_VERSION } from './thumbnail-server.js';
 import { handleCollections } from './collections-server.js';
 import { handleBackupPolicy, getDrive } from './backup-policy-server.js';
 import { backedUp } from './protection-server.js';
@@ -300,7 +300,10 @@ async function handleCoreApi(req, res, url) {
       }
       const committedAt = Date.now();
       await checkpoint;
-      if (stillPublished) recordUpload(stored.size, started, timing, committedAt);
+      if (stillPublished) {
+        recordUpload(stored.size, started, timing, committedAt);
+        notifyCatalogChange();
+      }
       return stillPublished ? json(res, 201, { hash, size: stored.size }) : removed();
     } catch (error) {
       if (res.destroyed) return;
@@ -523,6 +526,7 @@ const server = http.createServer({ requestTimeout:30 * 60_000 }, async (req, res
         activeUploads++;
         try {
           if (!await ingest(req,res)) json(res,405,{error:'Invalid ingest method'});
+          else if (req.url === commitRoute && res.statusCode === 200) notifyCatalogChange();
           return;
         } finally { activeUploads--; lastUploadAt = Date.now(); }
       }

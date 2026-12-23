@@ -84,12 +84,11 @@ function transferSize(bytes) {
 
 export function folderUploadProgress(progress) {
   if (!progress?.upload) return null;
-  const { displayBytes:sentBytes, totalBytes, estimatedBytes, speedBps, lastByteAt } = progress.upload;
+  const { displayBytes:sentBytes, totalBytes:total, speedBps, lastByteAt } = progress.upload;
   const warning = progress.upload.stalledOn === 'idle' ? 'Waiting for idle'
     : progress.phase?.startsWith('Retrying') ? 'Retrying…' : cloudBatchDetail(progress);
-  const total = totalBytes ?? estimatedBytes;
   const amount = total > 0
-    ? `${transferSize(sentBytes)} / ${totalBytes == null ? '≈' : ''}${transferSize(total)}`
+    ? `${transferSize(sentBytes)} / ${transferSize(total)}`
     : `${transferSize(sentBytes)} sent`;
   const rate = Date.now() - lastByteAt < 8000 ? speedBps : 0;
   const files = progress.backupFiles;

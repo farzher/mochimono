@@ -126,7 +126,8 @@ if (host) {
       `${Number(result.scanned ?? result.changed ?? 0).toLocaleString()} scanned`,
       `${Number(result.hashed ?? 0).toLocaleString()} hashed`,
       result.catalogPaths != null && !result.localOnly ? `${result.catalogPaths.toLocaleString()} Cloud paths` : '',
-      `${bytes(result.uploadedBytes ?? 0)} uploaded`, result.uploadProblem
+      result.uploadedBytes != null && !result.localOnly ? `${bytes(result.uploadedBytes)} uploaded` : '',
+      result.uploadProblem || (result.errors ? `${result.errors.toLocaleString()} failed` : '')
     ].filter(Boolean).join(' · ') : '';
     return {...job,source,kind:op.kind,title:op.title,cancelable,detail};
   }
@@ -348,11 +349,14 @@ if (host) {
     const bar=!recent&&(item.status==='running'||!indeterminate)?`<div class="activity-progress ${indeterminate?'indeterminate':''}"><i style="width:${indeterminate?'34%':`${pct(percent)}%`}"></i></div>`:'';
     const concise=item.cancelRequested?'Stopping…':item.error||(item.progress||item.source==='folder'||item.type==='sync'?detail:compactDetail(item,detail));
     const transfer=!recent&&upload&&!item.cancelRequested?`<div class="activity-transfer"><strong>${esc(upload.amount)}</strong><span>${esc(upload.timing)}</span></div>`:'';
-    const current=!upload && !['sync','thumbnail','hash'].includes(item.type) ? item.progress?.current : '';
+    const largest = item.result?.largestUpload;
+    const current = recent && largest
+      ? item.result.new > 1 ? `Largest: ${largest.path} · ${bytes(largest.size)}` : largest.path
+      : recent ? '' : item.progress?.upload?.current || (!upload && !['sync','thumbnail','hash'].includes(item.type) ? item.progress?.current : '');
     const sidePercent=!recent&&!indeterminate?`<span class="activity-percent">${Math.floor(pct(percent))}%</span>`:'';
     const sideTime=recent&&when?`<time>${esc(age(when))}</time>`:'';
     const kind=item.kind||'Work';
-    return `<div class="activity-row ${statusClass}" data-activity-id="${esc(item.id)}"><div class="activity-task-icon" aria-hidden="true">${taskIcon(kind)}</div><div class="activity-row-main"><div class="activity-row-head"><strong>${esc(taskTitle(item))}</strong></div>${concise&&!transfer?`<div class="activity-detail">${esc(concise)}</div>`:''}${current&&!recent?`<div class="activity-current" title="${esc(current)}">${esc(current)}</div>`:''}${transfer}${bar}</div><div class="activity-side">${sidePercent}${sideTime}${cancel}</div></div>`;
+    return `<div class="activity-row ${statusClass}" data-activity-id="${esc(item.id)}"><div class="activity-task-icon" aria-hidden="true">${taskIcon(kind)}</div><div class="activity-row-main"><div class="activity-row-head"><strong>${esc(taskTitle(item))}</strong></div>${concise&&!transfer?`<div class="activity-detail">${esc(concise)}</div>`:''}${current?`<div class="activity-current" title="${esc(current)}">${esc(current)}</div>`:''}${transfer}${bar}</div><div class="activity-side">${sidePercent}${sideTime}${cancel}</div></div>`;
   }
 
   function overview(model){

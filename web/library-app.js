@@ -999,7 +999,7 @@ function loadHostedView(preserve, restore, reorder, resume) {
         if (restore && library) {
           saved = (await readHostedOutline(library, query).catch(() => null))?.files || null;
         }
-        if (library && !saved && !controller.signal.aborted && await restoreHostedMirror(library).catch(() => false)) {
+        if (library && !preserve && !saved && !controller.signal.aborted && await restoreHostedMirror(library).catch(() => false)) {
           imports = hostedMirrorSources() || imports;
           renderImports();
         }
@@ -1026,7 +1026,8 @@ function loadHostedView(preserve, restore, reorder, resume) {
       }
       const anchor = preserve && view === 'list' ? currentAnchor() : null;
       const offset = index.get(anchor?.hash || filtered[renderOffset]?.hash);
-      renderOffset = preserve && offset != null ? Math.max(0, offset - Math.floor(PAGE / 4)) : 0;
+      const keepPosition = preserve && scrollY > 4;
+      renderOffset = keepPosition && offset != null ? Math.max(0, offset - Math.floor(PAGE / 4)) : 0;
       renderEnd = Math.min(files.length, renderOffset + PAGE);
       catalog = filtered = browseFiles = files;
       catalogIndex = filteredIndex = index;
@@ -1038,7 +1039,7 @@ function loadHostedView(preserve, restore, reorder, resume) {
       if (local && selected && !hostedMirrorFile(selected.hash)) closeViewer({ reveal:false });
       openHostedApp();
       if (view === 'list') renderFileCount();
-      renderFiles(preserve);
+      renderFiles(keepPosition);
       dispatchEvent(new CustomEvent('mochimono:browse-results'));
       startHostedMirror();
       if (selected) refreshHostedViewer(catalogFile(selected.hash) || hostedMirrorFile(selected.hash));
@@ -2019,6 +2020,28 @@ if (!CLIENT) {
     if (selected?.hash === event.detail.hash && !canOpenOriginal(selected)) {
       refreshHostedViewer({ ...selected, ...event.detail, previewReady:true });
     }
+  });
+  // A cold mirror may take minutes to build. Refresh its visible outline
+  // directly, but don't repeatedly download it during a large backup.
+  let changeTimer, nextRefresh = 0;
+  function refreshUploadedFiles() {
+    changeTimer = null;
+    if (document.hidden || app.hidden) return;
+    if (!hostedStarted || browseTask) {
+      changeTimer = setTimeout(refreshUploadedFiles, 250);
+      return;
+    }
+    if (canBrowseLocally(new URLSearchParams(hostedQuery()))) {
+      nextRefresh = Date.now() + 1000;
+      nudgeHostedMirror();
+    } else {
+      nextRefresh = Date.now() + 10_000;
+      hostedSources = null;
+      void startBrowse(true, true);
+    }
+  }
+  addEventListener('mochimono:hosted-change', () => {
+    if (!changeTimer) changeTimer = setTimeout(refreshUploadedFiles, Math.max(0, nextRefresh - Date.now()));
   });
   addEventListener('mochimono:hosted-mirror', () => {
     const local = hostedMirrorSources();

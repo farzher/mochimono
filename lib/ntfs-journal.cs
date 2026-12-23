@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Collections.Generic;
 using System.Runtime.InteropServices;
 using Microsoft.Win32.SafeHandles;
 
@@ -14,13 +15,20 @@ public static class NtfsJournal {
         [Out] byte[] output, int capacity, out int count, IntPtr overlapped);
 
     public static void Read(string drive, string journal, long start) {
+        var parents = new HashSet<ulong>();
+        using (var input = new BinaryReader(Console.OpenStandardInput())) {
+            int count = input.ReadInt32();
+            for (int i = 0; i < count; i++) parents.Add(input.ReadUInt64());
+        }
         using (var handle = CreateFile(@"\\.\" + drive, 0x20, 7, IntPtr.Zero, 3, 0, IntPtr.Zero))
         using (var output = new BinaryWriter(Console.OpenStandardOutput())) {
             var buffer = new byte[65536];
             int count;
             // FSCTL_QUERY_USN_JOURNAL
-            if (handle.IsInvalid || !DeviceIoControl(handle, 0x900f4, null, 0, buffer, buffer.Length, out count, IntPtr.Zero) || count < 32)
-                throw new IOException();
+            if (handle.IsInvalid) throw new IOException("Volume open error " + Marshal.GetLastWin32Error());
+            if (!DeviceIoControl(handle, 0x900f4, null, 0, buffer, buffer.Length, out count, IntPtr.Zero))
+                throw new IOException("Journal query error " + Marshal.GetLastWin32Error());
+            if (count < 32) throw new IOException("Short journal header");
             ulong id = BitConverter.ToUInt64(buffer, 0);
             long end = BitConverter.ToInt64(buffer, 16);
             output.Write(id);
@@ -37,11 +45,22 @@ public static class NtfsJournal {
             while (start < end) {
                 BitConverter.GetBytes(start).CopyTo(request, 0);
                 // FSCTL_READ_UNPRIVILEGED_USN_JOURNAL
-                if (!DeviceIoControl(handle, 0x903ab, request, request.Length, buffer, buffer.Length, out count, IntPtr.Zero) || count < 8)
-                    throw new IOException();
+                if (!DeviceIoControl(handle, 0x903ab, request, request.Length, buffer, buffer.Length, out count, IntPtr.Zero))
+                    throw new IOException("Journal read error " + Marshal.GetLastWin32Error());
+                if (count < 8) throw new IOException("Short journal read");
                 long next = BitConverter.ToInt64(buffer, 0);
                 if (next <= start) throw new IOException();
-                output.Write(buffer, 8, count - 8);
+                // A new or moved subtree is discovered through its known parent.
+                for (int offset = 8; offset < count; ) {
+                    if (count - offset < 60 || BitConverter.ToUInt16(buffer, offset + 4) != 2)
+                        throw new IOException();
+                    int length = BitConverter.ToInt32(buffer, offset);
+                    if (length < 60 || length > count - offset) throw new IOException();
+                    if (BitConverter.ToInt64(buffer, offset + 24) >= end) break;
+                    if (parents.Contains(BitConverter.ToUInt64(buffer, offset + 16)))
+                        output.Write(buffer, offset, length);
+                    offset += length;
+                }
                 start = next;
             }
         }

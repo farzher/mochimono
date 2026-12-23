@@ -294,6 +294,18 @@ async function checkThumbnails(req, res) {
   json(res, 200, { version:THUMB_VERSION, thumbnails, failures, ...(statusOnly ? {} : { missing }) });
 }
 
+// Share the browser event stream, not the agent's thumbnail demand feed.
+// One invalidation per burst; the browser reads authoritative catalog rows.
+let catalogTimer;
+export function notifyCatalogChange() {
+  if (!previewListeners.size || catalogTimer) return;
+  catalogTimer = setTimeout(() => {
+    catalogTimer = null;
+    for (const send of previewListeners) send('event: catalog\ndata: {}\n\n');
+  }, 250);
+  catalogTimer.unref();
+}
+
 function streamPreviewEvents(res, demandOnly) {
   const listeners = demandOnly ? demandListeners : previewListeners;
   res.writeHead(200, {

@@ -3,7 +3,7 @@ import { objectPath, originalInfo, removeObject } from './lib/store.js';
 import { backing } from './lib/storage-tier.js';
 import { packs } from './lib/pack-library.js';
 import { catalogRows, duringPublication, publishCatalog } from './lib/server-io.js';
-import { cleanupThumbnail, THUMB_VERSION } from './thumbnail-server.js';
+import { cleanupThumbnail, notifyCatalogChange, THUMB_VERSION } from './thumbnail-server.js';
 import { hasBackup, isBackup } from './lib/backup-health.js';
 import { catalogVisible, originalStored, sourceUpsert } from './lib/db.js';
 
@@ -822,6 +822,7 @@ async function checkCloudObjects(body, res, publish, verifyStorage) {
     commitMs = Date.now() - writing;
     await checkpoint;
     checkpointMs = Date.now() - writing - commitMs;
+    if (savedPaths) notifyCatalogChange();
   }
   const checked = rows.filter(row => hashes.has(row.hash) && !row.suppressed);
   if (verifyStorage) {

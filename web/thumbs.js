@@ -723,9 +723,16 @@ function scheduleOutstanding() {
 
 function connectPreviewEvents() {
   if (CLIENT || previewEvents || document.hidden || document.documentElement.classList.contains('mochimono-library-booting') ||
-      (!window.mochimonoLibrary?.state?.().filtered && viewer?.hidden !== false)) return;
+      document.querySelector('#app')?.hidden) return;
   const events = new EventSource('/api/thumbs/events');
   previewEvents = events;
+  const changed = () => dispatchEvent(new Event('mochimono:hosted-change'));
+  events.addEventListener('catalog', changed);
+  let connected = false;
+  events.onopen = () => {
+    if (connected) changed();
+    connected = true;
+  };
   events.addEventListener('preview', event => {
     const item = JSON.parse(event.data);
     const hash = item.hash;
@@ -1097,6 +1104,7 @@ if (files) {
   connectPreviewEvents();
   addEventListener('pageshow', connectPreviewEvents);
   addEventListener('mochimono:library-opened', connectPreviewEvents);
+  addEventListener('mochimono:hosted-open', connectPreviewEvents);
   addEventListener('pagehide', closePreviewEvents);
   prepare(files);
   new MutationObserver(records => {

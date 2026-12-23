@@ -4,7 +4,7 @@ import { compareText, packOutline, sortHostedFiles, sqliteLower, unpackOutline }
 
 const idle = () => new Promise(resolve => setTimeout(resolve, 0));
 let records, imports, stamp, byName, byId, sourceNames, sourceOptions, search;
-let started, timer, task, foreground = 0, lastConfirmed = 0, restoreBlocked = false;
+let started, timer, task, refreshPending = false, foreground = 0, lastConfirmed = 0, restoreBlocked = false;
 const outlineKey = 'outline';
 const stateKey = item => `${item?.epoch}/${item?.seq}/${item?.after}/${item?.ready}`;
 
@@ -230,14 +230,17 @@ async function syncPage(library) {
 function schedule(delay, latest = Date.now() + delay + 4000) {
   clearTimeout(timer);
   if (!started || document.hidden) return;
+  if (task) {
+    refreshPending = true;
+    return;
+  }
   timer = setTimeout(async () => {
-    if (task) return;
     const library = hostedLibrary();
     if (!library) { schedule(5000); return; }
     const now = Date.now();
     const quiet = Math.min(latest, foreground + 1000) - now;
     if (quiet > 0) { schedule(quiet, latest); return; }
-    if (!records && window.mochimonoThumbnails?.busy()) { schedule(1500); return; }
+    if (!records && now < latest && window.mochimonoThumbnails?.busy()) { schedule(1500, latest); return; }
     let next = 30_000;
     try {
       task = navigator.locks.request(`mochimono-mirror-${library}`, { ifAvailable:true }, lock => lock ? syncPage(library) : 3000);
@@ -248,7 +251,11 @@ function schedule(delay, latest = Date.now() + delay + 4000) {
         publish(null, null, null);
       }
       if (error?.name === 'QuotaExceededError') next = 120_000;
-    } finally { task = null; schedule(next); }
+    } finally {
+      task = null;
+      schedule(refreshPending ? 0 : next);
+      refreshPending = false;
+    }
   }, delay);
 }
 
@@ -258,11 +265,15 @@ export function startHostedMirror() {
   for (const event of ['scroll', 'pointerdown', 'keydown', 'input']) {
     addEventListener(event, () => { foreground = Date.now(); }, { passive:true });
   }
-  document.addEventListener('visibilitychange', () => schedule(1500));
+  document.addEventListener('visibilitychange', () => schedule(0));
+  addEventListener('focus', () => {
+    if (!document.hidden && !task && Date.now() - lastConfirmed > 2000) schedule(0);
+  });
+  addEventListener('online', () => schedule(0));
   schedule(1500);
 }
 
 export function nudgeHostedMirror(hashes = []) {
   for (const hash of hashes) records?.delete(hash);
-  schedule(0);
+  schedule(0, Date.now());
 }
