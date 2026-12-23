@@ -61,8 +61,8 @@ function escapeHtml(value) {
 function render() {
   dialog.querySelector('[data-ignore-title]').textContent = browserId ? 'Ignored paths' : activeRoot ? 'Ignored paths & patterns' : 'Ignored folders';
   dialog.querySelector('[data-ignore-copy]').textContent = browserId ? '' : activeRoot
-    ? 'Use a path or pattern such as **/node_modules. Existing Cloud copies are kept.'
-    : 'Skipped across all local sources. Existing Cloud copies are kept.';
+    ? 'Use a path or pattern such as **/node_modules.'
+    : 'Skipped across all local sources.';
   input.placeholder = browserId ? 'Relative path' : activeRoot ? 'Path or pattern' : 'Full folder path';
   dialog.querySelector('[data-ignore-choose]').hidden = Boolean(browserId);
   rootNode.hidden = !activeRoot;
@@ -123,7 +123,7 @@ dialog.querySelector('[data-ignore-choose]').addEventListener('click', async () 
 
 dialog.querySelector('[data-ignore-add]').addEventListener('click', async () => {
   const target = input.value.trim();
-  if (!target) return;
+  if (!target || !confirm(`Ignore “${target}”?\n\nMatching backups go to Trash across the library, including identical files elsewhere. Originals stay on disk.`)) return;
   status.textContent = 'Updating…';
   try {
     const data = await updateExclusions({ exclude:target });

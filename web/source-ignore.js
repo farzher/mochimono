@@ -22,7 +22,7 @@ function sourcesChanged() {
 
 export async function ignoreSource({root, path = '', browserId}, folder) {
   const name = parts(path || root).at(-1) || root;
-  if (!confirm(`Ignore ${folder ? 'folder' : 'file'} “${name}”?\n\nMochimono will skip this ${folder ? 'folder' : 'file'}. Originals and existing backup copies are kept.`)) return false;
+  if (!confirm(`Ignore ${folder ? 'folder' : 'file'} “${name}”?\n\nMochimono will skip this ${folder ? 'folder' : 'file'}. Matching backups go to Trash across the library, including identical files elsewhere. Originals stay on disk.`)) return false;
   if (browserId) await window.mochimonoBrowserFolders.updateIgnored(browserId,path,true);
   else if (!path) await request('/api/ignored-folders',{exclude:root});
   else {
@@ -30,6 +30,7 @@ export async function ignoreSource({root, path = '', browserId}, folder) {
     await request('/api/source-exclusions',{path:root,exclude:path});
   }
   sourcesChanged();
+  void window.mochimonoLibrary?.refresh?.().catch(console.warn);
   return true;
 }
 
@@ -46,12 +47,13 @@ export async function ignoreFromFile(hash, folder, point, onIgnored) {
     for (const [,id,path] of local.files || []) add(roots.get(id),path);
     for (const entry of window.mochimonoBrowserFolders?.sourcesForHash(hash) || []) add(entry.rootPath,entry.path,entry.id);
   }
-  if (!targets.size) {
+  const file = window.mochimonoLibrary?.file(hash);
+  if (!targets.size || (!folder && (file?.cloudBacked || file?.serverStored))) {
     if (folder) throw new Error('No source folder on this device');
     if (!confirm('Ignore this file? The stored copy goes to Mochimono Trash and won’t be imported again.')) return;
-    const result = await request('/api/protection/trash',{hashes:[hash],ignore:true});
+    const result = await request('/api/protection/trash',{hashes:[hash]});
     if (!result.count) throw new Error('No stored copy to ignore');
-    window.mochimonoLibrary?.remove?.([hash]);
+    window.mochimonoLibrary.ignore([hash]);
     window.mochimonoLocations?.refresh?.();
     onIgnored?.();
     return;
@@ -120,7 +122,7 @@ async function browserIgnoreEntries() {
 }
 
 async function trashIgnoreEntries() {
-  const {files} = await request('/api/protection/trash?ignored=1');
+  const {files} = await request('/api/protection/trash');
   return files.map(file => ({ name:file.filename, detail:'Trash', include:async () => {
     await request('/api/protection/restore',{hashes:[file.hash]});
     void window.mochimonoLibrary?.refresh?.().catch(console.warn);

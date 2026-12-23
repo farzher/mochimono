@@ -25,7 +25,6 @@ const selectionCount = document.querySelector('#selectionCount');
 const selectAll = document.querySelector('#selectAll');
 const selectionCollection = document.querySelector('#selectionCollection');
 const selectionDelete = document.querySelector('#selectionDelete');
-const selectionIgnore = document.querySelector('#selectionIgnore');
 const selectionClear = document.querySelector('#selectionClear');
 const selectionSpacer = selectionBar?.querySelector('.selection-spacer');
 
@@ -174,10 +173,9 @@ function syncSelectionUi() {
   document.documentElement.classList.toggle('selection-active', active);
   selectToggle.classList.toggle('active', selectionMode);
   selectionCount.textContent = count ? `${count.toLocaleString()} selected` : 'Select files';
-  selectionCollection.disabled = selectionDelete.disabled = selectionIgnore.disabled = !mutable;
+  selectionCollection.disabled = selectionDelete.disabled = !mutable;
   selectionCollection.title = actionTitle('Add to group', mutable, count);
   selectionDelete.title = actionTitle('Trash', mutable, count);
-  selectionIgnore.title = actionTitle('Trash + Ignore', mutable, count);
   selectAll.title = 'Select all matching files';
   if (!CLIENT) selectAll.setAttribute('aria-label', selectAll.title);
   selectionClear.title = 'Clear selection';
@@ -287,37 +285,6 @@ function selectionUniverse() {
   return window.mochimonoLibrary?.filteredHashes?.() || renderedHashes();
 }
 
-async function deleteSelected(ignore) {
-  const hashes = [...selected];
-  if (!hashes.length || !allServerStored(hashes)) return;
-  const label = ignore ? 'Delete + Ignore' : 'Delete';
-  if (!confirm(`${label} ${hashes.length.toLocaleString()} file${hashes.length === 1 ? '' : 's'}?`)) return;
-
-  selectionDelete.disabled = selectionIgnore.disabled = selectAll.disabled = true;
-  let next = 0;
-  let done = 0;
-  const failed = [];
-  const succeeded = [];
-  await Promise.all(Array.from({ length: Math.min(8, hashes.length) }, async () => {
-    while (next < hashes.length) {
-      const hash = hashes[next++];
-      try {
-        const response = await fetch(`/api/objects/${hash}/delete`, {
-          method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ ignore })
-        });
-        if (!response.ok) throw new Error(String(response.status));
-        succeeded.push(hash);
-      } catch { failed.push(hash); }
-      selectionCount.textContent = `Deleting ${++done} / ${hashes.length}`;
-    }
-  }));
-
-  window.mochimonoLibrary?.remove?.(succeeded);
-  clearSelection(true);
-  selectAll.disabled = false;
-  if (failed.length) alert(`${failed.length.toLocaleString()} file${failed.length === 1 ? '' : 's'} could not be deleted.`);
-}
-
 selectToggle.addEventListener('click', () => {
   if (selectionMode || selected.size) clearSelection(true);
   else { selectionMode = true; syncSelectionUi(); }
@@ -337,8 +304,6 @@ selectAll.addEventListener('click', () => {
 selectionCollection.addEventListener('click', () => {
   if (selected.size && allServerStored(selected)) window.dispatchEvent(new CustomEvent('mochimono:add-to-collection', { detail: { hashes: [...selected] } }));
 });
-selectionDelete.addEventListener('click', () => deleteSelected(false));
-selectionIgnore.addEventListener('click', () => deleteSelected(true));
 
 files.addEventListener('click', event => {
   const group = event.target.closest('[data-select-period]');

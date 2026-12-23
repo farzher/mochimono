@@ -76,8 +76,7 @@ db.exec(`
 
   CREATE TABLE IF NOT EXISTS protection_trash (
     object_hash TEXT PRIMARY KEY REFERENCES objects(hash) ON DELETE CASCADE,
-    trashed_at TEXT NOT NULL,
-    ignored INTEGER NOT NULL DEFAULT 0 CHECK (ignored IN (0,1))
+    trashed_at TEXT NOT NULL
   ) STRICT;
 
   CREATE TABLE IF NOT EXISTS replica_deletions (
@@ -309,11 +308,9 @@ function protectionState(hash) {
   if (object.state !== 'deleted') copies.push(...backupCopies(hash));
   copies.push(...sourceCopies(hash));
   const intended = Boolean(db.prepare(`SELECT 1 FROM protection_intents intent WHERE object_hash=?
-    AND NOT EXISTS(SELECT 1 FROM ignored_hashes ignored WHERE ignored.hash=intent.object_hash)
-    AND NOT EXISTS(SELECT 1 FROM protection_trash trash WHERE trash.object_hash=intent.object_hash) LIMIT 1`).get(hash));
+    AND NOT EXISTS(SELECT 1 FROM ignored_content ignored WHERE ignored.hash=intent.object_hash) LIMIT 1`).get(hash));
   const remoteOnly = Boolean(db.prepare("SELECT 1 FROM object_lifecycle WHERE object_hash=? AND mode='remote-only'").get(hash));
-  const excluded=Boolean(db.prepare(`SELECT 1 WHERE EXISTS(SELECT 1 FROM ignored_hashes WHERE hash=?)
-    OR EXISTS(SELECT 1 FROM protection_trash WHERE object_hash=?)`).get(hash,hash));
+  const excluded = Boolean(db.prepare('SELECT 1 FROM ignored_content WHERE hash=?').get(hash));
   const meets = !excluded && hasBackup(copies);
   const lifecycle = intended ? 'current' : remoteOnly ? 'remote-only' : 'unlinked';
   const protectionState = excluded ? 'excluded' : meets ? 'protected' : object.state === 'pending' ? 'pending' : 'needs-backup';
@@ -322,8 +319,7 @@ function protectionState(hash) {
 
 const intentFields = `device_name AS deviceName,root_path AS rootPath,relative_path AS relativePath,
     object_hash AS hash,size,import_id AS importId,updated_at AS publishedAt`;
-const includedIntent = `NOT EXISTS(SELECT 1 FROM ignored_hashes WHERE hash=intent.object_hash)
-    AND NOT EXISTS(SELECT 1 FROM protection_trash WHERE object_hash=intent.object_hash)`;
+const includedIntent = `NOT EXISTS(SELECT 1 FROM ignored_content WHERE hash=intent.object_hash)`;
 const intentRows = `SELECT ${intentFields} FROM protection_intents intent WHERE ${includedIntent}`;
 const PAGE = 192;
 const readIntentHashes = db.prepare(`SELECT DISTINCT object_hash AS hash FROM protection_intents intent
@@ -513,8 +509,8 @@ async function buildProtectionSummary() {
     cursor = rows.at(-1);
   }
   const trash = db.prepare('SELECT COUNT(*) AS count FROM protection_trash').get().count;
-  const ignoredSourceFiles = db.prepare(`SELECT COUNT(*) AS files
-    FROM (SELECT hash FROM ignored_hashes UNION SELECT object_hash FROM protection_trash) excluded
+  const ignoredSourceFiles = db.prepare(`SELECT COUNT(DISTINCT excluded.hash) AS files
+    FROM ignored_content excluded
     WHERE EXISTS(SELECT 1 FROM protection_intents intent WHERE intent.object_hash <> '' AND intent.object_hash=excluded.hash)`).get().files;
   const value = {...totals, sources:[...sources.values()], trash, ignoredSourceFiles, generatedAt:now()};
   const finished = Date.now();
@@ -649,13 +645,15 @@ function setRetained(hashes, keep) {
   invalidate();
 }
 
-async function trashObjects(hashes, ignore) {
+let ignoredVersion = crypto.randomUUID();
+
+function trashObjects(hashes) {
   const unique = [...new Set((hashes || []).map(String).filter(validHash))];
   const stamp = now();
   const mark = db.prepare("UPDATE objects SET state='deleted' WHERE hash=?");
   const visible = db.prepare(`SELECT 1 FROM objects WHERE hash=? AND ${catalogVisible()}`);
   const hidePending = db.prepare('UPDATE pending_originals SET trashed=1 WHERE hash=?');
-  const save = db.prepare('INSERT INTO protection_trash(object_hash,trashed_at,ignored) VALUES(?,?,?)');
+  const save = db.prepare('INSERT INTO protection_trash(object_hash,trashed_at) VALUES(?,?)');
   let count = 0;
   try {
     db.exec('BEGIN IMMEDIATE');
@@ -663,9 +661,8 @@ async function trashObjects(hashes, ignore) {
       if (!visible.get(hash)) continue;
       mark.run(hash);
       hidePending.run(hash);
-      save.run(hash, stamp, Number(Boolean(ignore)));
+      save.run(hash, stamp);
       db.prepare('DELETE FROM reviewed_hashes WHERE hash=?').run(hash);
-      if (ignore) db.prepare('INSERT OR REPLACE INTO ignored_hashes(hash,ignored_at) VALUES(?,?)').run(hash, stamp);
       count++;
     }
     db.exec('COMMIT');
@@ -673,6 +670,7 @@ async function trashObjects(hashes, ignore) {
     try { db.exec('ROLLBACK'); } catch {}
     throw error;
   }
+  if (count) ignoredVersion = crypto.randomUUID();
   invalidate();
   return count;
 }
@@ -698,9 +696,8 @@ async function purgeObjects(hashes) {
     try {
       db.exec('BEGIN IMMEDIATE');
       for (const drive of drives) db.prepare('INSERT OR REPLACE INTO replica_deletions(object_hash,drive_id,requested_at) VALUES(?,?,?)').run(hash, drive.drive_id, stamp);
-      // Permanent managed deletion must not be undone by the still-present
-      // working source on the next scan. Never delete that source implicitly.
-      db.prepare('INSERT OR REPLACE INTO ignored_hashes(hash,ignored_at) VALUES(?,?)').run(hash, stamp);
+      // Retain suppression after the recoverable Trash entry is gone.
+      db.prepare('INSERT OR IGNORE INTO ignored_hashes(hash,ignored_at) VALUES(?,?)').run(hash, stamp);
       db.prepare('DELETE FROM protection_trash WHERE object_hash=?').run(hash);
       db.prepare('DELETE FROM pending_originals WHERE hash=?').run(hash);
       db.prepare('DELETE FROM object_integrity WHERE hash=?').run(hash);
@@ -773,8 +770,7 @@ async function checkCloudObjects(body, res, publish, verifyStorage) {
   }
   // Routine sync trusts the catalog. Restore and explicit checks still probe disk.
   const query = db.prepare(`SELECT h.value AS hash${verifyStorage ? ',o.size' : ''},
-    (EXISTS(SELECT 1 FROM ignored_hashes WHERE hash=h.value) OR
-     EXISTS(SELECT 1 FROM protection_trash WHERE object_hash=h.value) OR
+    (EXISTS(SELECT 1 FROM ignored_content WHERE hash=h.value) OR
      EXISTS(SELECT 1 FROM source_deletions WHERE object_hash=h.value)) AS suppressed,
     ${verifyStorage ? `(${originalStored})` : backedUp} AS available, ${catalogVisible('o')} AS published
     ${publish ? ', t.object_hash IS NOT NULL AS previewReady, (' + originalStored + ') AS cloudStored' : ''}
@@ -880,8 +876,7 @@ export async function handleProtectionServer(req, res, url) {
         AND (EXISTS(SELECT 1 FROM sources WHERE import_id=? AND object_hash=o.hash)
           OR EXISTS(SELECT 1 FROM protection_intents WHERE import_id=? AND object_hash=o.hash))
         AND NOT EXISTS(SELECT 1 FROM protection_intents WHERE import_id<>? AND object_hash=o.hash)
-        AND NOT EXISTS(SELECT 1 FROM ignored_hashes WHERE hash=o.hash)
-        AND NOT EXISTS(SELECT 1 FROM protection_trash WHERE object_hash=o.hash)
+        AND NOT EXISTS(SELECT 1 FROM ignored_content WHERE hash=o.hash)
     `).all(importId,importId,importId);
     setRetained(rows.map(row => row.hash),true);
     json(res,200,{ok:true});
@@ -1111,23 +1106,28 @@ export async function handleProtectionServer(req, res, url) {
     return true;
   }
 
+  if (req.method === 'GET' && url.pathname === '/api/protection/ignored') {
+    const hashes = url.searchParams.get('since') === ignoredVersion ? undefined
+      : db.prepare('SELECT DISTINCT hash FROM ignored_content').all().map(row => row.hash);
+    json(res, 200, { version:ignoredVersion, hashes });
+    return true;
+  }
+
   if (req.method === 'POST' && url.pathname === '/api/protection/trash') {
     const body = await readJson(req, 2 * 1024 * 1024);
     if (!Array.isArray(body.hashes) || body.hashes.length > 5000) return void json(res, 400, { error: 'hashes must be an array of at most 5000 hashes' });
-    json(res, 200, { ok: true, count: await trashObjects(body.hashes, body.ignore === true) });
+    json(res, 200, { ok: true, count: trashObjects(body.hashes) });
     return true;
   }
 
   if (req.method === 'GET' && url.pathname === '/api/protection/trash') {
-    const ignoredOnly = url.searchParams.get('ignored') === '1';
     const rows = db.prepare(`
-      SELECT t.object_hash AS hash,t.trashed_at AS trashedAt,t.ignored,o.size,o.mime,
+      SELECT t.object_hash AS hash,t.trashed_at AS trashedAt,o.size,o.mime,
              (SELECT created_at FROM thumbnails WHERE object_hash=o.hash AND version=${THUMB_VERSION}) AS previewRevision,
              COALESCE((SELECT MIN(filename) FROM sources s WHERE s.object_hash=o.hash),o.hash) AS filename
       FROM protection_trash t JOIN objects o ON o.hash=t.object_hash
-      ${ignoredOnly ? 'WHERE t.ignored = 1' : ''}
       ORDER BY t.trashed_at DESC, t.object_hash
-    `).all().map(row => ({ ...row, ignored: Boolean(row.ignored) }));
+    `).all();
     json(res, 200, { files: rows });
     return true;
   }
@@ -1151,6 +1151,7 @@ export async function handleProtectionServer(req, res, url) {
       try { db.exec('ROLLBACK'); } catch {}
       throw error;
     }
+    ignoredVersion = crypto.randomUUID();
     invalidate();
     json(res, 200, { ok: true, count: hashes.length });
     return true;

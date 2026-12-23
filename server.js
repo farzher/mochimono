@@ -63,6 +63,7 @@ const upsertObject = db.prepare(`
 `);
 const publishedObject = db.prepare(`SELECT 1 FROM objects WHERE hash=? AND ${catalogVisible()}`);
 const forgetPending = db.prepare('DELETE FROM pending_originals WHERE hash=?');
+const ignoredHash = db.prepare('SELECT 1 FROM ignored_content WHERE hash=?');
 const inTrash = db.prepare('SELECT 1 FROM protection_trash WHERE object_hash=?');
 const markVerified = db.prepare(`
   INSERT INTO object_integrity(hash, status, checked_at, verified_at, error) VALUES(?, 'healthy', ?, ?, NULL)
@@ -269,7 +270,7 @@ async function handleCoreApi(req, res, url) {
     const hash = objectMatch[1];
     const catalogBackup = req.headers['x-mochimono-catalog-backup'] === '1';
     const removed = () => json(res, 409, { error:'Catalog record was removed' });
-    if (catalogBackup && !publishedObject.get(hash)) return removed();
+    if (ignoredHash.get(hash) || (catalogBackup && !publishedObject.get(hash))) return removed();
     const started = Date.now();
     const timing = {};
     const uploadId = req.headers['x-mochimono-upload-id'];
@@ -279,7 +280,7 @@ async function handleCoreApi(req, res, url) {
       const stored = await writeVerifiedObject({ root:DATA_DIR, hash, input:req, timing });
       const mime = String(req.headers['x-mochimono-mime'] || 'application/octet-stream').slice(0, 200);
       const timestamp = now();
-      const stillPublished = !catalogBackup || publishedObject.get(hash);
+      const stillPublished = !ignoredHash.get(hash) && (!catalogBackup || publishedObject.get(hash));
       let checkpoint;
       db.exec('BEGIN IMMEDIATE');
       try {
@@ -344,7 +345,7 @@ async function handleCoreApi(req, res, url) {
   const deleteMatch = /^\/api\/objects\/([a-f0-9]{64})\/delete$/.exec(url.pathname);
   if (deleteMatch && req.method === 'POST') {
     const hash = deleteMatch[1];
-    const body = await readJson(req);
+    if (ignoredHash.get(hash)) return json(res, 409, { error:'Object is ignored' });
     if (!db.prepare('SELECT 1 FROM objects WHERE hash = ?').get(hash)) return json(res, 404, { error: 'Object not found' });
     db.exec('BEGIN IMMEDIATE');
     try {
@@ -352,11 +353,10 @@ async function handleCoreApi(req, res, url) {
       forgetPending.run(hash);
       db.prepare('DELETE FROM reviewed_hashes WHERE hash = ?').run(hash);
       db.prepare('DELETE FROM object_integrity WHERE hash = ?').run(hash);
-      if (body.ignore === true) db.prepare('INSERT OR IGNORE INTO ignored_hashes(hash, ignored_at) VALUES(?, ?)').run(hash, now());
       db.exec('COMMIT');
     } catch (error) { db.exec('ROLLBACK'); throw error; }
     await Promise.all([removeObject(DATA_DIR, hash), cleanupThumbnail(hash)]);
-    return json(res, 200, { ok: true, ignored: body.ignore === true });
+    return json(res, 200, { ok: true });
   }
 
   if (req.method === 'POST' && url.pathname === '/api/sources') {

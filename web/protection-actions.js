@@ -156,14 +156,17 @@ function selectedHashes() {
   return [...new Set([...document.querySelectorAll('#files .selected[data-hash]')].map(item => item.dataset.hash))];
 }
 
-async function trash(hashes, ignore, source) {
+async function trash(hashes, source) {
   hashes = [...new Set((hashes || []).filter(hash => /^[a-f0-9]{64}$/.test(hash)))];
   if (!hashes.length) return;
   const noun = hashes.length === 1 ? 'file' : 'files';
-  if (!confirm(`Move ${hashes.length.toLocaleString()} ${noun} to Mochimono Trash?\n\nYour source files are unchanged. Managed copies are kept until permanent deletion.`)) return;
+  if (!confirm(`Move ${hashes.length.toLocaleString()} ${noun} to Mochimono Trash?\n\nIdentical files won’t be imported again. Originals stay on disk.`)) return;
   try {
-    await jsonRequest('/api/protection/trash', { method:'POST', body:JSON.stringify({ hashes,ignore }) });
-    window.mochimonoLibrary?.remove?.(hashes);
+    for (let i = 0; i < hashes.length; i += 5000) {
+      const batch = hashes.slice(i, i + 5000);
+      await jsonRequest('/api/protection/trash', { method:'POST', body:JSON.stringify({ hashes:batch }) });
+      window.mochimonoLibrary.ignore(batch);
+    }
     window.mochimonoLocations?.refresh?.();
     if (source === 'viewer') viewerClose?.click();
     else window.mochimonoSelection?.clear?.();
@@ -228,7 +231,7 @@ function renderTrash() {
     return `<label><input type="checkbox" value="${file.hash}">
       <span class="trash-preview">${esc(type)}${preview}</span>
       <span class="trash-name"><strong title="${esc(file.filename)}">${esc(file.filename)}</strong>
-        <small>${bytes(file.size)} · ${new Date(file.trashedAt).toLocaleDateString()}${file.ignored ? ' · Ignored' : ''}</small>
+        <small>${bytes(file.size)} · ${new Date(file.trashedAt).toLocaleDateString()}</small>
       </span></label>`;
   }).join('');
   list.scrollTop = 0;
@@ -296,13 +299,13 @@ remove.onclick = () => changeTrash('purge');
 empty.onclick = () => changeTrash('purge', true);
 
 function interceptDelete(event) {
-  const target = event.target.closest?.('#delete,#delete-ignore,#selectionDelete,#selectionIgnore');
+  const target = event.target.closest?.('#delete,#selectionDelete');
   if (!target) return;
   event.preventDefault();
   event.stopImmediatePropagation();
-  const viewerDelete = target.id === 'delete' || target.id === 'delete-ignore';
+  const viewerDelete = target.id === 'delete';
   const hashes = viewerDelete ? [currentHash()] : selectedHashes();
-  trash(hashes, target.id === 'delete-ignore' || target.id === 'selectionIgnore', viewerDelete ? 'viewer' : 'selection');
+  trash(hashes, viewerDelete ? 'viewer' : 'selection');
 }
 
 async function keepRemote(button) {

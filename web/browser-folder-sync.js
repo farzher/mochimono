@@ -743,8 +743,22 @@ async function updateIgnored(id, path, exclude) {
   if (activeSync === id) throw new Error('Wait for this folder to finish indexing.');
   path = cleanRelative(path);
   const rules = new Set(source.ignored || []);
-  if (exclude) rules.add(path);
-  else rules.delete(path);
+  if (exclude && !rules.has(path)) {
+    if (source.importId) {
+      let after = 0;
+      do {
+        const page = await request(`/api/imports/${source.importId}/sources?paths=1&after=${after}`);
+        const hashes = page.sources.filter(row => isIgnoredPath(row.path, [path])).map(row => row.hash);
+        if (hashes.length) {
+          await request('/api/protection/trash', { method:'POST', headers:{'content-type':'application/json'},
+            body:JSON.stringify({ hashes }) });
+          window.mochimonoLibrary?.ignore(hashes);
+        }
+        after = page.nextAfter;
+      } while (after);
+    }
+    rules.add(path);
+  } else if (!exclude) rules.delete(path);
   source.ignored = [...rules];
   await saveSource(source);
   queueSourceSync(id, source.name, { userGesture:true });

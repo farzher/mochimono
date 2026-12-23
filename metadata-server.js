@@ -75,6 +75,13 @@ function importSources(url, importId) {
   if (!db.prepare('SELECT 1 FROM imports WHERE id = ?').get(importId)) return null;
   const after = Math.max(0, Number(url.searchParams.get('after') || 0) || 0);
   const limit = Math.max(1, Math.min(5000, Number(url.searchParams.get('limit') || 5000)));
+  if (url.searchParams.get('paths') === '1') {
+    const sources = db.prepare(`SELECT s.id, s.object_hash AS hash, s.original_path AS path
+      FROM sources s JOIN objects o ON o.hash=s.object_hash
+      WHERE s.import_id=? AND s.id>? AND ${catalogVisible('o')}
+      ORDER BY s.id LIMIT ?`).all(importId, after, limit);
+    return { sources, nextAfter:sources.length === limit ? sources.at(-1).id : null };
+  }
   const rows = db.prepare(`
     SELECT s.id, s.object_hash AS hash, s.original_path AS path,
            s.original_path AS originalPath, s.filename, ir.root_path AS rootPath,

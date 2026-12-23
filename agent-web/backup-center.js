@@ -210,7 +210,7 @@ function render(localState, stats) {
   if (keys.length) rows.push(`<a href="#backupLocationsTitle">Save recovery ${keys.length === 1 ? 'key' : 'keys'}: ${keys.map(location => esc(location.name)).join(', ')} <span aria-hidden="true">↓</span></a>`);
   if (summary.unlinkedFiles) rows.push(`<button type="button" class="action-link" data-view="unlinked">Review ${number(summary.unlinkedFiles)} unlinked ${Number(summary.unlinkedFiles) === 1 ? 'file' : 'files'} <span aria-hidden="true">↗</span></button>`);
   if (summary.remoteOnlyFiles) rows.push(`<button type="button" class="action-link" data-view="remote-only">${number(summary.remoteOnlyFiles)} stored without an active source${summary.remoteOnlyNeedsProtection ? ` · ${number(summary.remoteOnlyNeedsProtection)} need backup` : ''} <span aria-hidden="true">↗</span></button>`);
-  if (hasBackupFolders && summary.ignoredSourceFiles) rows.push(`<p>${number(summary.ignoredSourceFiles)} source files excluded (trashed or ignored)</p>`);
+  if (hasBackupFolders && summary.ignoredSourceFiles) rows.push(`<p>${number(summary.ignoredSourceFiles)} source files ignored</p>`);
   if (paused && hasWork && title !== 'Automatic backup paused') rows.push('<p>Automatic backup paused</p>');
   if (model.coverageError) rows.push(failureDetails('Protection check did not finish',model.coverageError));
   update(attention, rows.join(''));

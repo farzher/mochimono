@@ -2,17 +2,14 @@ import { normalizeText } from './search-query.js';
 
 const CLIENT = document.documentElement.classList.contains('client-library');
 const locationFilter = document.querySelector('#locationFilter');
-const typeFilter = document.querySelector('#typeFilter');
 const search = document.querySelector('#search');
 const DUPLICATE_CACHE_MS = 30_000;
-const CLIENT_WHERE_FILTERS = new Set(['duplicates', 'ignored-leftovers']);
+const CLIENT_WHERE_FILTERS = new Set(['duplicates']);
 let locationData = null;
 let loading = null;
 let duplicateHashes = null;
 let duplicateLoadedAt = 0;
 let duplicateLoading = null;
-let ignoredLeftoverHashes = null;
-let ignoredLeftoverLoading = null;
 
 const library = () => window.mochimonoLibrary;
 
@@ -27,12 +24,6 @@ if (CLIENT && locationFilter) {
     const option = document.createElement('option');
     option.value = 'duplicates';
     option.textContent = 'Duplicates';
-    locationFilter.append(option);
-  }
-  if (!locationFilter.querySelector('option[value="ignored-leftovers"]')) {
-    const option = document.createElement('option');
-    option.value = 'ignored-leftovers';
-    option.textContent = 'Ignored leftovers';
     locationFilter.append(option);
   }
 }
@@ -93,24 +84,6 @@ async function loadDuplicateHashes(force = false) {
   return duplicateLoading;
 }
 
-async function loadIgnoredLeftoverHashes(force = false) {
-  if (!force && ignoredLeftoverHashes) return ignoredLeftoverHashes;
-  if (ignoredLeftoverLoading) return ignoredLeftoverLoading;
-  ignoredLeftoverLoading = fetch('/api/source-exclusions?leftovers=1', { cache:'no-store' })
-    .then(response => {
-      if (!response.ok) throw new Error(`Ignored leftovers scan failed (${response.status})`);
-      return response.json();
-    })
-    .then(data => {
-      const files = Array.isArray(data?.files) ? data.files : [];
-      if (files.length) library()?.upsertMany?.(files);
-      ignoredLeftoverHashes = new Set((data?.hashes || []).map(String).filter(hash => /^[a-f0-9]{64}$/.test(hash)));
-      return ignoredLeftoverHashes;
-    })
-    .finally(() => { ignoredLeftoverLoading = null; });
-  return ignoredLeftoverLoading;
-}
-
 async function applyFilter() {
   if (!locationFilter) return;
   const mode = String(locationFilter.value || '');
@@ -121,23 +94,6 @@ async function applyFilter() {
 
   if (mode === 'duplicates') {
     const hashes = await loadDuplicateHashes().catch(error => {
-      console.warn(error);
-      return null;
-    });
-    if (!hashes || String(locationFilter.value || '') !== mode) return;
-    library()?.setLocationFilter?.(mode, hashes);
-    return;
-  }
-
-  if (mode === 'ignored-leftovers') {
-    // This is a cleanup view, not a media-browsing view. Grid normally defaults
-    // to Media, which can make valid ignored documents look like there are no
-    // leftovers at all. Always show every file type here.
-    if (typeFilter?.value) {
-      typeFilter.value = '';
-      typeFilter.dispatchEvent(new Event('change', { bubbles:true }));
-    }
-    const hashes = await loadIgnoredLeftoverHashes(true).catch(error => {
       console.warn(error);
       return null;
     });
@@ -186,8 +142,7 @@ if (CLIENT) {
   window.addEventListener('mochimono:catalog-updated', () => {
     duplicateHashes = null;
     duplicateLoadedAt = 0;
-    ignoredLeftoverHashes = null;
-    if (locationFilter?.value === 'duplicates' || locationFilter?.value === 'ignored-leftovers') applyFilter().catch(console.warn);
+    if (locationFilter?.value === 'duplicates') applyFilter().catch(console.warn);
   });
   queueMicrotask(restoreClientWhereFromUrl);
 }

@@ -82,6 +82,23 @@ function kind(file) {
 let searchTimer = 0;
 let resettingHome = false;
 let catalog = [];
+let ignoredHashes = new Set();
+let ignoredVersion = '';
+let ignoredRequest = 0;
+
+async function refreshIgnored() {
+  const requestId = ++ignoredRequest;
+  const data = await catalogRequest('/api/protection/ignored?since=' + ignoredVersion, 10_000);
+  if (requestId !== ignoredRequest || !data.hashes) return;
+  const next = new Set(data.hashes);
+  const restored = [...ignoredHashes].some(hash => !next.has(hash));
+  ignoredVersion = data.version;
+  ignoredHashes = next;
+  const removed = data.hashes.filter(hash => catalogIndex.has(hash) || exactFolderFiles?.has(hash));
+  if (removed.length) window.mochimonoLibrary.remove(removed);
+  if (selected && next.has(selected.hash)) closeViewer();
+  return restored;
+}
 let catalogIndex = new Map();
 let catalogPaintTimer = 0;
 let catalogUpdateDepth = 0;
@@ -340,6 +357,7 @@ function rebuildIndexes() {
 function catalogFile(hash) {
   const index = catalogIndex.get(String(hash || ''));
   if (Number.isInteger(index)) return catalog[index];
+  if (ignoredHashes.has(hash)) return null;
   const entry = exactFolderFiles?.get(hash);
   if (!entry) return null;
   let file = normalizedFolderEntries.get(entry);
@@ -662,7 +680,7 @@ function applyFilters(reset = true, preserve = false, keepHash = '') {
   if (!CLIENT) return scheduleBrowse();
   const terms = queryTerms($('#search').value, $('#source').options);
   if (terms.length && !exactFolderFiles) ensureSearchIndex();
-  const matchesFilters = file => matchesType(file) && matchesLocation(file) && matchesProtection(file) &&
+  const matchesFilters = file => file && !ignoredHashes.has(file.hash) && matchesType(file) && matchesLocation(file) && matchesProtection(file) &&
     (!collectionHashes || collectionHashes.has(file.hash));
   const sourceId = Number(importId) || 0;
   const recordedSource = !folderHashes && currentFolderSource();
@@ -1153,9 +1171,11 @@ function syncCatalog(force = false) {
 }
 
 async function refreshCatalog(force) {
-  const remote = await catalogRequest('/api/catalog/version', 10_000);
+  const [remote, restored] = await Promise.all([
+    catalogRequest('/api/catalog/version', 10_000), refreshIgnored()
+  ]);
   await window.mochimonoCatalogRestored;
-  if (!force && catalogVersion && catalogVersion === String(remote.version || '')) {
+  if (!force && !restored && catalogVersion && catalogVersion === String(remote.version || '')) {
     if (selected) updateViewerNav();
     return false;
   }
@@ -1707,28 +1727,6 @@ async function refreshImports() {
   renderImports();
 }
 
-async function removeSelected(ignore) {
-  if (!selected || !confirm(ignore ? 'Delete + ignore on future imports?' : 'Delete this file?')) return;
-  const hash = selected.hash;
-  await request(`/api/objects/${hash}/delete`, { method: 'POST', body: { ignore } });
-  if (!CLIENT) {
-    closeViewer();
-    nudgeHostedMirror([hash]);
-    await startBrowse(true);
-    return;
-  }
-  catalog = catalog.filter(file => file.hash !== hash);
-  searchIndex.delete(hash);
-  locationSearch.delete(hash);
-  fileDates.delete(hash);
-  rebuildIndexes();
-  viewerDirty = false;
-  closeViewer();
-  await Promise.allSettled([loadStats(), refreshImports()]);
-  applyFilters(true);
-  window.mochimonoCatalogCache?.save?.(catalog, { version: catalogVersion, imports }).catch(() => {});
-}
-
 function paintCatalogUpdates() {
   catalogPaintTimer = 0;
   if (catalogUpdateDepth || !catalogNeedsPaint) return;
@@ -1823,6 +1821,14 @@ window.mochimonoLibrary = {
     let changed = false;
     for (const raw of items) {
       if (excludedLibraryPath(raw)) continue;
+      if (ignoredHashes.has(raw.hash)) {
+        const previous = raw.replacesHash || raw.localId;
+        if (previous && catalogIndex.has(previous)) {
+          pendingCatalogRemovals.add(previous);
+          changed = true;
+        }
+        continue;
+      }
       const hash = String(raw?.hash || '');
       if (!hash) continue;
       const replacedHash = String(raw.replacesHash || raw.localId || '');
@@ -1909,6 +1915,14 @@ window.mochimonoLibrary = {
   folderState,
   folderContents: () => folderData,
   openFolder,
+  ignore(hashes) {
+    if (CLIENT) {
+      ignoredRequest++;
+      ignoredVersion = '';
+      for (const hash of hashes) ignoredHashes.add(hash);
+    }
+    window.mochimonoLibrary.remove(hashes);
+  },
   remove(hashes) {
     const removed = new Set(hashes || []);
     if (!removed.size) return;
@@ -1997,6 +2011,13 @@ async function boot() {
       dispatchEvent(new CustomEvent('mochimono:catalog-cache-restored', { detail:{ count:catalog.length, version:snapshot.version } }));
       return snapshot.files.length;
     })().catch(error => console.warn('Catalog cache unavailable.', error));
+    const checkIgnored = async () => {
+      try {
+        if (!document.hidden && await refreshIgnored()) await syncCatalog(true);
+      } catch (error) { console.warn('Ignored items unavailable.', error); }
+      setTimeout(checkIgnored, 15000);
+    };
+    void checkIgnored();
     // Give the local first page a head start without making Cloud-only libraries wait.
     const loadRemote = () => {
       clearTimeout(timer);
@@ -2146,8 +2167,6 @@ document.addEventListener('keydown', event => {
 $('#viewer-close').onclick = closeViewer;
 $('#viewer-prev').onclick = () => navigateViewer(-1);
 $('#viewer-next').onclick = () => navigateViewer(1);
-$('#delete').onclick = () => removeSelected(false).catch(console.error);
-$('#delete-ignore').onclick = () => removeSelected(true).catch(console.error);
 $('#viewer').addEventListener('wheel', event => event.preventDefault(), { passive: false });
 
 boot().catch(error => {
