@@ -1,5 +1,5 @@
 import './navigation-ux.js';
-import { browserFolderProgress, cloudBatchDetail, cloudFolderActivity, folderScanDetail, folderThumbnailProgress } from './folder-status.js';
+import { browserFolderProgress, renderUpload, cloudBatchDetail, cloudFolderActivity, folderScanDetail, folderThumbnailProgress } from './folder-status.js';
 import { showThumbnailFailures } from './thumbnail-failures.js';
 
 const host = document.querySelector('.client-head-actions');
@@ -31,16 +31,9 @@ if (host) {
 
   const style = document.createElement('style');
   style.textContent = `
-    .activity-button{--activity-progress:0%;height:32px;display:flex;align-items:center;gap:7px;padding:0 10px;border:1px solid transparent;border-radius:9px;background:transparent;color:#958c89;font-size:12px;font-weight:760;white-space:nowrap}
-    .activity-button:hover,.activity-button.active{border-color:#322d31;background:#211e22;color:#f0e9e5}
-    .activity-gauge{display:block;position:relative;width:17px;height:17px;flex:0 0 17px;border-radius:50%;background:#3a3538}
-    .activity-gauge:after{content:'';position:absolute;inset:3px;border-radius:50%;background:#111012}
-    .activity-button.working .activity-gauge{background:conic-gradient(#e99b95 var(--activity-progress),#3a3538 0)}
-    .activity-button.working .activity-gauge.indeterminate{background:conic-gradient(#e99b95 0 24%,#3a3538 24% 100%);animation:activity-spin .9s linear infinite}
-    .activity-button:not(.working) .activity-gauge{background:transparent}
-    .activity-button:not(.working) .activity-gauge:after{inset:5px;background:#6d6668}
-    .activity-count{color:#cfc3bf;font-size:11px;font-variant-numeric:tabular-nums}
-    @media(min-width:701px){.activity-button.uploading .activity-count{min-width:14ch;text-align:right}}
+    .activity-button{display:grid;place-items:center;width:32px;height:32px;padding:0;border:0;border-radius:9px;background:transparent;color:var(--muted)}
+    .activity-button:hover,.activity-button.active{background:var(--surface2);color:var(--text)}
+    .activity-button svg{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linejoin:round;stroke-linecap:round}
     .activity-missing-previews{display:flex;align-items:center;justify-content:space-between;width:100%;margin-top:16px;padding:0 12px;text-align:left;font-size:13px}
     .activity-dialog{width:min(560px,calc(100vw - 24px));max-height:min(720px,calc(100dvh - 24px));padding:0;overflow:hidden}.activity-body{max-height:calc(min(720px,100dvh - 24px) - 54px);overflow:auto;overscroll-behavior:contain;padding:10px 16px 16px;scrollbar-width:thin}
     .activity-overview{display:grid;grid-template-columns:36px minmax(0,1fr);gap:10px;align-items:center;padding:10px;border-radius:10px;background:var(--bg);box-shadow:inset 0 0 0 1px var(--line)}.activity-orb{width:36px;height:36px;display:grid;place-items:center;border-radius:8px;background:var(--surface2)}.activity-orb i{width:15px;height:15px;border:3px solid #777073;border-radius:50%}.activity-overview.working .activity-orb{background:#281d20}.activity-overview.working .activity-orb i{border-color:#e99b95;border-right-color:transparent;animation:activity-spin 1s linear infinite}.activity-overview.waiting .activity-orb i{border:0;width:12px;height:12px;background:#b08c68;box-shadow:0 0 0 7px rgba(176,140,104,.1)}.activity-overview strong{display:block;color:#f1e9e5;font-size:22px;font-weight:820;letter-spacing:-.03em}.activity-overview span{display:block;margin-top:3px;color:#988f8b;font-size:13px;font-weight:620}
@@ -48,14 +41,12 @@ if (host) {
     .activity-row{display:grid;grid-template-columns:42px minmax(0,1fr) auto;gap:12px;align-items:center;min-width:0;padding:12px 13px;border:0;border-radius:14px;background:#141214;box-shadow:inset 0 0 0 1px #272327}.activity-row.running{background:#181315;box-shadow:inset 3px 0 0 #d98f89,inset 0 0 0 1px #30272a}.activity-row.error{box-shadow:inset 3px 0 0 #bc6e76,inset 0 0 0 1px #38272b}.activity-task-icon{width:40px;height:40px;display:grid;place-items:center;border-radius:11px;background:#211e22;color:#b8afab}.activity-row.running .activity-task-icon{background:#2a2023;color:#e3aaa5}.activity-task-icon svg{width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}.activity-row-main{min-width:0}.activity-row-head{min-width:0}.activity-row-head strong{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#e9e0dc;font-size:14.5px;font-weight:790;letter-spacing:-.012em}.activity-detail{margin-top:3px;white-space:normal;line-height:1.5;color:#958c88;font-size:11.5px;font-weight:560;font-variant-numeric:tabular-nums}.activity-progress{height:7px;margin-top:10px;overflow:hidden;border-radius:99px;background:#2a262a}.activity-progress i{display:block;height:100%;min-width:3px;border-radius:inherit;background:#df938d;transition:width .3s ease}.activity-progress.indeterminate i{width:34%;animation:activity-slide 1.25s ease-in-out infinite}.activity-side{display:flex;align-items:center;gap:7px;color:#8a817e;font-size:11px;font-weight:700;white-space:nowrap}.activity-percent{color:#cfc4c0;font-variant-numeric:tabular-nums}.activity-cancel{width:30px;height:30px;border:0;border-radius:8px;background:#211e22;color:#9c918d;padding:0;font-size:0}.activity-cancel:hover{background:#302b30;color:#f0e7e3}.activity-cancel:after{content:'';display:inline-block;width:10px;height:10px;border-radius:2px;background:currentColor}.activity-cancel:disabled{opacity:.45}.activity-empty{padding:14px 2px;color:#827a77;font-size:12px}
     .activity-recent{margin-top:20px;padding-top:4px;border-top:1px solid #292529}.activity-recent .activity-list,.activity-recent .activity-empty{display:none}.activity-recent.open .activity-list,.activity-recent.open .activity-empty{display:grid}.activity-recent .activity-section-head{width:100%;margin:0;padding:8px 2px 2px;border:0;background:none;color:var(--muted);text-align:left;cursor:pointer}.activity-recent .activity-section-head:hover{color:#eee5e1}.activity-recent .activity-section-head:after{content:'›';margin-left:auto;font-size:19px;color:#8f8582;transform:rotate(90deg);transition:transform .15s}.activity-recent.open .activity-section-head:after{transform:rotate(-90deg)}.activity-recent.open .activity-list,.activity-recent.open .activity-empty{margin-top:8px}.activity-recent .activity-row{grid-template-columns:34px minmax(0,1fr) auto;padding:9px 11px;border-radius:11px;background:#111012}.activity-recent .activity-task-icon{width:32px;height:32px;border-radius:9px}.activity-recent .activity-task-icon svg{width:18px;height:18px}.activity-recent .activity-row-head strong{font-size:13px}.activity-recent .activity-detail,.activity-recent .activity-progress{display:none}
     .activity-current{margin-top:6px;color:#736a69;font-size:10px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.activity-detail{font-variant-numeric:tabular-nums}.activity-row.running .activity-row-main{min-height:54px}.activity-overview.working strong{font-size:20px}
-    .activity-transfer{display:flex;justify-content:space-between;align-items:baseline;gap:4px 12px;flex-wrap:wrap;margin-top:6px;font-size:12px;font-variant-numeric:tabular-nums;color:var(--muted)}
-    .activity-transfer strong{font-weight:650;color:var(--text)}.activity-transfer span{color:var(--lilac)}
     .activity-percent{min-width:4ch;text-align:right}.activity-recent .activity-row.error .activity-detail{display:block}
     .activity-progress:not(.indeterminate) i{min-width:0;transition:width .55s linear}
     .activity-body{scrollbar-gutter:stable}.activity-overview strong{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
     @keyframes activity-pulse{0%,100%{transform:scale(.72);opacity:.55}50%{transform:scale(1.2);opacity:1}}@keyframes activity-spin{to{transform:rotate(360deg)}}@keyframes activity-slide{0%{transform:translateX(-115%)}50%{transform:translateX(105%)}100%{transform:translateX(315%)}}
-    @media(max-width:700px){.activity-button{padding:0 7px}.activity-button .activity-label{display:none}.activity-count{font-size:0}.activity-count:after{content:attr(data-compact);font-size:11px}.activity-body{padding:14px}.activity-setting{align-items:stretch;flex-direction:column}.activity-mode-buttons{display:grid;grid-template-columns:repeat(3,1fr)}.activity-mode-buttons button{min-width:0}.activity-row{grid-template-columns:38px minmax(0,1fr) auto;padding:11px}.activity-task-icon{width:36px;height:36px}}
-    @media(prefers-reduced-motion:reduce){.activity-gauge,.activity-progress i,.activity-orb i{animation:none!important;transition:none!important}}
+    @media(max-width:700px){.activity-body{padding:14px}.activity-setting{align-items:stretch;flex-direction:column}.activity-mode-buttons{display:grid;grid-template-columns:repeat(3,1fr)}.activity-mode-buttons button{min-width:0}.activity-row{grid-template-columns:38px minmax(0,1fr) auto;padding:11px}.activity-task-icon{width:36px;height:36px}}
+    @media(prefers-reduced-motion:reduce){.activity-progress i,.activity-orb i{animation:none!important;transition:none!important}}
   `;
   document.head.append(style);
   document.querySelector('.preview-mode-row')?.remove();
@@ -63,7 +54,9 @@ if (host) {
   button = document.createElement('button');
   button.type = 'button';
   button.className = 'activity-button';
-  button.innerHTML = '<i class="activity-gauge" aria-hidden="true"></i><span class="activity-label">Activity</span><span class="activity-count"></span>';
+  button.title = 'Activity';
+  button.setAttribute('aria-label', 'Activity');
+  button.innerHTML = '<svg viewBox="0 0 20 20" aria-hidden="true"><path d="M2 10h4l3-7 3 14 2-7h4"/></svg>';
   button.setAttribute('aria-haspopup','dialog');
   button.setAttribute('aria-expanded','false');
   host.prepend(button);
@@ -346,17 +339,18 @@ if (host) {
     const when=item.status==='running'?item.startedAt:item.status==='queued'?item.queuedAt:item.finishedAt;
     const statusClass=item.status==='error'?'error':item.status==='running'?'running':'';
     const cancel=item.cancelable&&!recent?`<button class="activity-cancel" data-cancel="${esc(item.id)}" title="Stop" aria-label="Stop ${esc(taskTitle(item))}" ${item.cancelRequested?'disabled':''}></button>`:'';
-    const bar=!recent&&(item.status==='running'||!indeterminate)?`<div class="activity-progress ${indeterminate?'indeterminate':''}"><i style="width:${indeterminate?'34%':`${pct(percent)}%`}"></i></div>`:'';
+    const transfer=!recent&&!item.cancelRequested && upload;
+    const bar=!transfer&&!recent&&(item.status==='running'||!indeterminate)?`<div class="activity-progress ${indeterminate?'indeterminate':''}"><i style="width:${indeterminate?'34%':`${pct(percent)}%`}"></i></div>`:'';
     const concise=item.cancelRequested?'Stopping…':item.error||(item.progress||item.source==='folder'||item.type==='sync'?detail:compactDetail(item,detail));
-    const transfer=!recent&&upload&&!item.cancelRequested?`<div class="activity-transfer"><strong>${esc(upload.amount)}</strong><span>${esc(upload.timing)}</span></div>`:'';
+
     const largest = item.result?.largestUpload;
     const current = recent && largest
       ? item.result.new > 1 ? `Largest: ${largest.path} · ${bytes(largest.size)}` : largest.path
-      : recent ? '' : item.progress?.upload?.current || (!upload && !['sync','thumbnail','hash'].includes(item.type) ? item.progress?.current : '');
-    const sidePercent=!recent&&!indeterminate?`<span class="activity-percent">${Math.floor(pct(percent))}%</span>`:'';
+      : recent ? '' : (!upload && !['sync','thumbnail','hash'].includes(item.type) ? item.progress?.current : '');
+    const sidePercent=!transfer&&!recent&&!indeterminate?`<span class="activity-percent">${Math.floor(pct(percent))}%</span>`:'';
     const sideTime=recent&&when?`<time>${esc(age(when))}</time>`:'';
     const kind=item.kind||'Work';
-    return `<div class="activity-row ${statusClass}" data-activity-id="${esc(item.id)}"><div class="activity-task-icon" aria-hidden="true">${taskIcon(kind)}</div><div class="activity-row-main"><div class="activity-row-head"><strong>${esc(taskTitle(item))}</strong></div>${concise&&!transfer?`<div class="activity-detail">${esc(concise)}</div>`:''}${current?`<div class="activity-current" title="${esc(current)}">${esc(current)}</div>`:''}${transfer}${bar}</div><div class="activity-side">${sidePercent}${sideTime}${cancel}</div></div>`;
+    return {transfer, html:`<div class="activity-row ${statusClass}" data-activity-id="${esc(item.id)}"><div class="activity-task-icon" aria-hidden="true">${taskIcon(kind)}</div><div class="activity-row-main"><div class="activity-row-head"><strong>${esc(taskTitle(item))}</strong></div>${concise&&!transfer?`<div class="activity-detail">${esc(concise)}</div>`:''}${current?`<div class="activity-current" title="${esc(current)}">${esc(current)}</div>`:''}${bar}</div><div class="activity-side">${sidePercent}${sideTime}${cancel}</div></div>`};
   }
 
   function overview(model){
@@ -373,21 +367,6 @@ if (host) {
     return {className:'',title:'Nothing running',detail:''};
   }
 
-  function buttonProgress(model){
-    const item=model.active[0];
-    if(!item)return null;
-    const backup=item.transfer || cloudFolderActivity(item.progress);
-    if(model.active.length!==1&&!backup?.amount)return null;
-    if(backup)return {percent:(backup.fraction ?? 0)*100,indeterminate:backup.fraction==null};
-    if(item.progress?.indeterminate)return {percent:0,indeterminate:true};
-    if(item.percent!=null)return {percent:pct(item.percent),indeterminate:false};
-    if(item.progress){
-      const value=progress(item);
-      if(value.percent!=null&&!value.indeterminate)return {percent:pct(value.percent),indeterminate:false};
-    }
-    return {percent:0,indeterminate:true};
-  }
-
   function syncRows(section, items, recent=false){
     section.hidden=!recent&&!items.length;
     section.querySelector('.activity-section-head b').textContent=items.length;
@@ -396,7 +375,7 @@ if (host) {
     const existing=new Map([...list.children].map(node=>[node.dataset.activityId,node]));
     let previous=null;
     for(const item of items){
-      const html=row(item,recent);
+      const {html,transfer}=row(item,recent);
       let node=existing.get(item.id);
       existing.delete(item.id);
       if(node?.rendered!==html){
@@ -412,7 +391,7 @@ if (host) {
           if(title.textContent!==label)title.textContent=label;
           const main=node.querySelector('.activity-row-main');
           let previousChild=main.firstElementChild;
-          for(const selector of ['.activity-detail','.activity-current','.activity-transfer']){
+          for(const selector of ['.activity-detail','.activity-current']){
             const before=node.querySelector(selector),after=next.querySelector(selector);
             if(before&&after){if(before.innerHTML!==after.innerHTML)before.innerHTML=after.innerHTML;before.title=after.title;}
             else if(after)previousChild.after(after);
@@ -431,6 +410,15 @@ if (host) {
           }
         node.rendered=html;
       }
+      let meter=node.querySelector('.upload-meter');
+      if(transfer){
+        if(!meter){
+          meter=document.createElement('div');
+          meter.className='upload-meter';
+          node.querySelector('.activity-row-main').append(meter);
+        }
+        renderUpload(meter,transfer);
+      }else meter?.remove();
       const at=previous?previous.nextElementSibling:list.firstElementChild;
       if(node!==at)list.insertBefore(node,at);
       previous=node;
@@ -442,25 +430,6 @@ if (host) {
 
   function render(model){
     lastModel=model;
-    const active=model.active.length, queued=model.queued.length, blocked=model.blocked?.length||0;
-    const compact=buttonProgress(model);
-    const gauge=button.querySelector('.activity-gauge');
-    button.classList.toggle('working',active>0);
-    gauge?.classList.toggle('indeterminate',Boolean(active&&(!compact||compact.indeterminate)));
-    button.style.setProperty('--activity-progress',`${compact?.percent||0}%`);
-    const summary=active?`${active} active${queued?` · ${queued} waiting`:''}${blocked?` · ${blocked} paused`:''}`
-      : queued?`${queued} waiting${blocked?` · ${blocked} paused`:''}`
-      : blocked?`${blocked} paused`:'';
-    const count=button.querySelector('.activity-count');
-    const transfer=model.active[0]?.transfer || cloudFolderActivity(model.active[0]?.progress);
-    button.classList.toggle('uploading',Boolean(transfer?.amount));
-    const caption=transfer?.amount ? [transfer.fraction!=null ? `${Math.floor(transfer.fraction*100)}%` : '', transfer.timing].filter(Boolean).join(' · ') : summary;
-    if(count.textContent!==caption)count.textContent=caption;
-    count.dataset.compact=transfer?.amount && transfer.fraction!=null ? `${Math.floor(transfer.fraction*100)}%` : String(active||queued||blocked||'');
-    button.dataset.activityState=active?'running':queued?'waiting':blocked?'paused':'idle';
-    const details=model.active.map(item=>`${taskTitle(item)}: ${item.detail||progress(item).detail||item.phase||'Working'}`);
-    button.title=[summary||'Nothing running',...details].join('\n');
-    button.setAttribute('aria-label',`Activity · ${summary||'Nothing running'}`);
     window.dispatchEvent(new CustomEvent('mochimono:activity-model',{detail:model}));
     window.dispatchEvent(new CustomEvent('mochimono:background-state',{detail:{mode:model.state?.background?.mode||'idle',allowed:Boolean(model.state?.background?.allowed)}}));
     if(!dialog?.open)return;

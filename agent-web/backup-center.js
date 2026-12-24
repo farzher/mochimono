@@ -1,5 +1,5 @@
 import { backupRequest, sourcesChanged } from './folder-review.js';
-import { cloudBatchDetail, cloudFolderActivity } from './folder-status.js';
+import { cloudBatchDetail, cloudFolderActivity, renderUpload } from './folder-status.js';
 import { invalidateStorageMap, storageMap, setStorageMapOpen, updateStorageMap } from './storage-map.js';
 
 const pane = document.querySelector('#storagePane');
@@ -145,16 +145,15 @@ function render(localState, stats) {
     : 'Backups up to date';
   const cloudTone = !hasBackupFolders ? '' : cloudTitle === 'Backups up to date' ? 'good' : 'needs';
   function showStatus(title, tone) {
-    update(health, '<div class="backup-status-strip"><strong></strong><p></p><progress max="1" aria-label="Upload progress"></progress></div>');
+    update(health, '<div class="backup-status-strip"><strong></strong><p></p><div class="upload-meter" aria-live="off" hidden></div></div>');
     const strip = health.firstElementChild;
     strip.className = `backup-status-strip ${tone}`;
     const [heading, detail, bar] = strip.children;
     if (heading.textContent !== title) heading.textContent = title;
-    if (detail.textContent !== coverageDetail) detail.textContent = coverageDetail;
-    detail.hidden = !coverageDetail;
-    bar.hidden = !activity?.amount;
-    if (activity?.fraction != null) bar.value = activity.fraction;
-    else bar.removeAttribute('value');
+    const upload = activity?.amount ? activity : null;
+    detail.hidden = Boolean(upload) || !coverageDetail;
+    if (!detail.hidden && detail.textContent !== coverageDetail) detail.textContent = coverageDetail;
+    renderUpload(bar, upload);
   }
   if (!showCoverage) {
     section.hidden = health.hidden = false;

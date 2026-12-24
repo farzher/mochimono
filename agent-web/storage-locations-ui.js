@@ -1,5 +1,5 @@
 import { openConnection } from './client-shell.js';
-import { cloudFolderActivity } from './folder-status.js';
+import { cloudFolderActivity, renderUpload } from './folder-status.js';
 
 const storagePane = document.querySelector('#storagePane');
 const sourceSection = document.querySelector('.storage-folders-section');
@@ -221,30 +221,14 @@ if (storagePane && sourceSection && backupSection) {
       ${cardHeading(location.type, title(location), caption)}
       ${showUsage ? `<span class="managed-storage-usage"><span><strong>${used}</strong>${hasSpace && !cloud ? `<span>${free} free</span>` : ''}</span>
         ${meter ? `<span class="managed-storage-meter" aria-hidden="true"><i style="width:${u.percent}%"></i></span>` : ''}</span>` : location.usagePending ? '<span class="managed-storage-usage" aria-busy="true"><span>Checking usage…</span><span class="managed-storage-meter" aria-hidden="true"></span></span>' : ''}
-      ${location.type === 'cloud' ? `<span class="managed-upload" data-cloud-transfer hidden>
-        <span class="managed-upload-head">
-          <strong><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 13V3m-4 4 4-4 4 4"/></svg><span data-transfer-label>Uploading</span></strong>
-          <span class="managed-upload-detail" data-transfer-detail></span>
-        </span>
-        <span class="managed-upload-track" data-transfer-meter aria-hidden="true"><i></i></span>
-        <span class="managed-upload-note" data-transfer-note></span>
-      </span>` : ''}
+      ${location.type === 'cloud' ? `<span class="upload-meter" data-cloud-transfer hidden></span>` : ''}
       <span class="managed-storage-footer"><span class="managed-storage-status">${!warning || location.online ? `<span class="${location.online ? 'online' : 'offline'}">${status}</span>` : ''}${warnings.map(warning => `<span class="warning">${warning}</span>`).join('')}</span><span class="storage-chevron" aria-hidden="true">›</span></span>
     </button>`;
   }
   function renderCloudTransfer() {
     const node = list.querySelector('[data-cloud-transfer]');
     if (!node) return;
-    node.hidden = !transfer?.amount;
-    if (node.hidden) return;
-    for (const [field, text] of [['label', transfer.label], ['detail', transfer.timing], ['note', transfer.amount]]) {
-      const element = node.querySelector(`[data-transfer-${field}]`);
-      if (element.textContent !== text) element.textContent = text;
-    }
-    node.toggleAttribute('data-indeterminate', transfer.fraction == null);
-    const meter = node.querySelector('[data-transfer-meter]');
-    if (transfer.fraction != null) meter.style.setProperty('--transfer-progress', `${transfer.fraction * 100}%`);
-    else meter.style.removeProperty('--transfer-progress');
+    renderUpload(node, transfer?.amount ? transfer : null);
   }
   function render() {
     const cards = locations.map(card).join('');

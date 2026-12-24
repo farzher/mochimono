@@ -594,7 +594,7 @@ async function syncSource(id, { userGesture = false, forceUpload = false } = {})
       let sentBytes = 0;
       let remainingBytes = pendingUploads.reduce((sum, entry) => sum + entry.row.size, 0);
       const reportUpload = (snapshot, force = false) => {
-        const upload = { displayBytes:sentBytes, ...snapshot, estimatedBytes:sentBytes + remainingBytes, totalBytes:transferred === pendingUploads.length ? sentBytes : null };
+        const upload = { displayBytes:sentBytes, ...snapshot, current:pendingUploads[transferred]?.handle.name || '', names:null, estimatedBytes:sentBytes + remainingBytes, totalBytes:transferred === pendingUploads.length ? sentBytes : null };
         progress({ phase:'uploading', scanned, transferred, total:pendingUploads.length, upload }, force);
       };
       if (pendingUploads.length) reportUpload(null, true);
@@ -639,7 +639,7 @@ async function syncSource(id, { userGesture = false, forceUpload = false } = {})
         await saveManifestBatch(source.id, [row]);
         await publishSource(source, [row]);
         transferred++;
-        reportUpload(data.upload, transferred === pendingUploads.length);
+        reportUpload(data.upload, true);
       }
       if (started) await request(`/api/client/import/finish?session=${encodeURIComponent(started.session)}`, { method:'POST', signal });
       previewFiles = [...pendingUploads, ...newlyLinked];

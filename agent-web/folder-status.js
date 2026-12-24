@@ -34,7 +34,7 @@ export function browserFolderProgress({ state, phase, scanned, transferred, tota
   if (state === 'queued') return { label:'Queued', detail:'' };
   if (phase === 'checking-backup') return { label:'Checking backup', detail:'' };
   if (phase === 'linking-backup') return { label:'Linking existing copies', detail:'' };
-  if (phase === 'uploading' && upload) return folderUploadProgress({ upload });
+  if (phase === 'uploading' && upload) return folderUploadProgress({ upload, backupFiles:{ done:transferred, total, known:true } });
   if (phase === 'uploading' || phase === 'saving-previews') {
     const label = phase === 'uploading' ? 'Uploading originals' : 'Saving previews';
     return {
@@ -95,10 +95,85 @@ export function folderUploadProgress(progress) {
   const seconds = rate && !progress.upload.stalledOn ? Math.ceil((total - sentBytes) / rate) : 0;
   const left = seconds >= 3600 ? `${Math.floor(seconds / 3600)}h ${Math.floor(seconds / 60) % 60}m`
     : seconds >= 60 ? `${Math.ceil(seconds / 60)}m` : `${seconds}s`;
-  const eta = rate && seconds > 0 ? ` · ~${left}` : '';
-  const timing = warning || `${transferSize(rate)}/s${eta}`;
-  return { label:'Uploading originals', detail:`${amount} · ${timing}`, amount, timing,
-    fraction };
+  const speed = warning || (rate ? `${transferSize(rate)}/s` : 'Uploading…');
+  const eta = !warning && seconds > 0 ? `~${left} left` : '';
+  const timing = [speed, eta].filter(Boolean).join(' · ');
+  const files = progress.backupFiles;
+  const count = files?.total ? `${files.done.toLocaleString()}${files.known ? ' / ' + files.total.toLocaleString() : ''} ${(files.known ? files.total : files.done) === 1 ? 'file' : 'files'}` : '';
+  return { label:'Uploading originals', detail:[amount, timing, count].filter(Boolean).join(' · '),
+    amount, timing, speed, eta, count, fraction, current:progress.upload.current || '',
+    trail:warning ? null : progress.upload, moving:!warning && rate > 0 };
+}
+
+function showUploadNames(file, { current, trail }) {
+  const animate = matchMedia('(prefers-reduced-motion: no-preference)').matches;
+  const show = (name, duration) => {
+    if (file.textContent === name) return;
+    file.textContent = file.title = name;
+    if (name && animate) file.animate([
+      { transform:'translateY(4px)', opacity:.7 }, { transform:'none', opacity:1 }
+    ], duration);
+  };
+  if (!animate || !trail?.names?.length) {
+    clearTimeout(file.roll?.timer);
+    file.roll = null;
+    show(current, 60);
+    return;
+  }
+
+  const { transferId, names, nameSeq } = trail;
+  if (file.roll?.id !== transferId) {
+    clearTimeout(file.roll?.timer);
+    file.roll = { id:transferId, seq:Math.max(0, nameSeq - 12), queue:[] };
+  }
+  const roll = file.roll;
+  roll.current = current || names.at(-1);
+  if (nameSeq > roll.seq) {
+    roll.queue.push(...names.slice(roll.seq - nameSeq));
+    roll.seq = nameSeq;
+    roll.step = Math.ceil(roll.queue.length / 30);
+    roll.delay = Math.min(95, Math.floor(500 / Math.ceil(roll.queue.length / roll.step)));
+  }
+  if (roll.timer) return;
+
+  function advance() {
+    roll.timer = null;
+    if (file.closest('[hidden]')) {
+      roll.queue.length = 0;
+      return;
+    }
+    if (!roll.queue.length) {
+      show(roll.current, 60);
+      return;
+    }
+    // Fit a burst into one progress interval, grouping names above display speed.
+    const { step, delay } = roll;
+    show(roll.queue.splice(0, step).join('  ·  '), Math.min(55, delay / 2));
+    roll.timer = setTimeout(advance, delay);
+  }
+  advance();
+}
+
+export function renderUpload(node, transfer) {
+  node.hidden = !transfer;
+  if (!transfer) return;
+  if (!node.firstElementChild) node.innerHTML = `
+    <span class="upload-stats"><b></b><span></span><b></b></span>
+    <span class="upload-track" role="progressbar" aria-label="Upload"><i></i></span>
+    <span class="upload-totals"><span></span><span></span></span>
+    <span class="upload-file" dir="auto"></span>`;
+  const [stats, track, totals, file] = node.children;
+  const { speed, eta, fraction, amount, count, moving } = transfer;
+  const percent = fraction == null ? null : Math.floor(fraction * 100);
+  node.classList.toggle('moving', moving);
+  if (percent == null) track.removeAttribute('aria-valuenow');
+  else track.setAttribute('aria-valuenow', percent);
+  track.firstElementChild.style.width = fraction == null ? '32%' : `${fraction * 100}%`;
+  const values = [speed, eta, percent == null ? '' : `${percent}%`, amount, count];
+  [...stats.children, ...totals.children].forEach((element, index) => {
+    if (element.textContent !== values[index]) element.textContent = values[index];
+  });
+  showUploadNames(file, transfer);
 }
 
 export function cloudFolderActivity(progress) {
