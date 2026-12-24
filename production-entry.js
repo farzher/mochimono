@@ -86,7 +86,7 @@ function hostedStorage(account) {
     sample.usageWork = sampleUsage(account).then(data => {
       sample.usage = { ...sample.usage, ...data };
       if (data.storedMediaBytes != null) sample.usageAt = Date.now();
-      sample.nextUsage = Date.now() + (data.usagePending ? 1500 : 15_000);
+      sample.nextUsage = Date.now() + (data.usagePending ? 1500 : 4000);
     }).catch(error => {
       sample.nextUsage = Date.now() + 5000;
       console.warn('Hosted storage sample:', error.message);
@@ -107,7 +107,7 @@ function hostedStorage(account) {
   const sampledHeadroom = sample.usage?.quotaBytes === quotaBytes ? sample.usage?.quotaFreeBytes : undefined;
   const quotaFreeBytes = quotaBytes && storedMediaBytes != null ? Math.max(0, Math.min(quotaBytes - storedMediaBytes, sampledHeadroom ?? Infinity)) : undefined;
   return { ...disk, quotaBytes, storedMediaBytes, originalBytes, previewBytes, renditionBytes, damagedOriginals, s3:sample.usage?.s3,
-    usagePending:storedMediaBytes == null && (Boolean(sample.usageWork) || Boolean(sample.usage?.usagePending)),
+    usagePending:Boolean(sample.usageWork) || Boolean(sample.usage?.usagePending),
     diskPending:disk.diskFreeBytes == null && Boolean(sample.diskWork), usageStale, diskStale, quotaFreeBytes,
     capacityBytes:quotaBytes ?? disk.diskCapacityBytes,
     freeBytes:disk.diskFreeBytes == null || (quotaBytes && quotaFreeBytes == null) ? null : Math.min(disk.diskFreeBytes, quotaFreeBytes ?? Infinity) };

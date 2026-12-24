@@ -246,7 +246,7 @@ function nativeFolderActivity(stats) {
     const phase = p.phase || 'Starting…';
     const label = phase === 'Finding files' || phase === 'Scanning' ? 'Indexing' : phase;
     const batch = cloudBatchDetail(p);
-    if (phase === 'Scanning') return { label, detail:folderScanDetail(p, duration) };
+    if (phase === 'Scanning') return { label, summary:p.scanned > 0 ? `${p.scanned.toLocaleString()} files` : '', detail:folderScanDetail(p, duration) };
     if (!p.indeterminate && p.totalBytes > 0 && phase === 'Hashing') {
       const done = p.doneBytes || 0;
       return { label, detail:[`${bytes(done)} / ${bytes(p.totalBytes)}`, stats.backupBlock].filter(Boolean).join(' · '), fraction:done / p.totalBytes };

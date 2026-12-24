@@ -79,21 +79,24 @@ function transferSize(bytes) {
   const units = ['B', 'KB', 'MB', 'GB', 'TB', 'PB'];
   let unit = 0;
   while (bytes >= 1000 && unit < units.length - 1) { bytes /= 1000; unit++; }
-  return `${bytes.toFixed(unit >= 3 ? 2 : unit ? 1 : 0)} ${units[unit]}`;
+  return `${Number(bytes.toFixed(unit >= 3 ? 2 : unit ? 1 : 0))} ${units[unit]}`;
 }
 
 export function folderUploadProgress(progress) {
   if (!progress?.upload) return null;
-  const { displayBytes:sentBytes, totalBytes:total, speedBps, lastByteAt } = progress.upload;
+  const { displayBytes:sentBytes, totalBytes, estimatedBytes, speedBps, lastByteAt } = progress.upload;
+  const total = totalBytes ?? estimatedBytes;
   const warning = progress.upload.stalledOn === 'idle' ? 'Waiting for idle'
     : progress.phase?.startsWith('Retrying') ? 'Retrying…' : cloudBatchDetail(progress);
-  const amount = total > 0
-    ? `${transferSize(sentBytes)} / ${transferSize(total)}`
-    : `${transferSize(sentBytes)} sent`;
+
   const rate = Date.now() - lastByteAt < 8000 ? speedBps : 0;
-  const files = progress.backupFiles;
-  const fraction = total > 0 ? Math.min(1, sentBytes / total) : files?.known && files.total ? files.done / files.total : null;
-  const timing = warning || `${transferSize(rate)}/s`;
+  const fraction = total > 0 ? Math.min(1, sentBytes / total) : null;
+  const amount = `${transferSize(sentBytes)} / ${totalBytes == null ? '~' : ''}${transferSize(total)}`;
+  const seconds = rate && !progress.upload.stalledOn ? Math.ceil((total - sentBytes) / rate) : 0;
+  const left = seconds >= 3600 ? `${Math.floor(seconds / 3600)}h ${Math.floor(seconds / 60) % 60}m`
+    : seconds >= 60 ? `${Math.ceil(seconds / 60)}m` : `${seconds}s`;
+  const eta = rate && seconds > 0 ? ` · ~${left}` : '';
+  const timing = warning || `${transferSize(rate)}/s${eta}`;
   return { label:'Uploading originals', detail:`${amount} · ${timing}`, amount, timing,
     fraction };
 }
@@ -105,7 +108,7 @@ export function cloudFolderActivity(progress) {
   if (progress.upload) return folderUploadProgress(progress);
   if (progress.phase === 'Hashing') return null;
   return { label:'Checking backups', fraction:files.known ? files.done / files.total : null,
-    detail:warning || (files.known ? `${files.done.toLocaleString()} / ${files.total.toLocaleString()} files` : '') };
+    detail:warning || (files.known ? `${files.done.toLocaleString()} / ${files.total.toLocaleString()}` : '') };
 }
 
 export function folderThumbnailProgress(folder) {
@@ -140,7 +143,7 @@ export function setFolderActivity(row, activity) {
   line.title = detail ? `${label} · ${detail}` : label;
   setFolderStatus(row, activity.amount ? 'Uploading' : label, 'working');
   const coverage = row.querySelector('[data-folder-coverage]');
-  const summary = activity.timing || detail;
+  const summary = activity.summary ?? activity.timing ?? detail;
   if (coverage.textContent !== summary) coverage.textContent = summary;
   coverage.hidden = !summary;
   if (!bar.hidden) {

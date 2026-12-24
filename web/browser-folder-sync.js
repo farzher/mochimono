@@ -592,8 +592,9 @@ async function syncSource(id, { userGesture = false, forceUpload = false } = {})
       if (pendingUploads.length) started ??= await start();
       let nextModeCheck = Date.now() + 5000;
       let sentBytes = 0;
+      let remainingBytes = pendingUploads.reduce((sum, entry) => sum + entry.row.size, 0);
       const reportUpload = (snapshot, force = false) => {
-        const upload = { displayBytes:sentBytes, ...snapshot, totalBytes:transferred === pendingUploads.length ? sentBytes : null };
+        const upload = { displayBytes:sentBytes, ...snapshot, estimatedBytes:sentBytes + remainingBytes, totalBytes:transferred === pendingUploads.length ? sentBytes : null };
         progress({ phase:'uploading', scanned, transferred, total:pendingUploads.length, upload }, force);
       };
       if (pendingUploads.length) reportUpload(null, true);
@@ -628,6 +629,7 @@ async function syncSource(id, { userGesture = false, forceUpload = false } = {})
           clearTimeout(timer);
           poll.abort();
         }
+        remainingBytes -= file.size;
         sentBytes = data.upload?.sentBytes || 0;
         if (row.hash !== data.hash) row.replacesHash = row.hash;
         row.hash = data.hash;

@@ -219,8 +219,8 @@ if (storagePane && sourceSection && backupSection) {
     const meter = hasSpace && (!cloud || location.quotaBytes);
     return `<button class="managed-storage-card" type="button" data-location-id="${esc(location.id)}" data-location-type="${location.type}" aria-haspopup="dialog">
       ${cardHeading(location.type, title(location), caption)}
-      ${showUsage ? `<span class="managed-storage-usage"><span><strong>${used}</strong>${hasSpace ? `<span>${free} ${cloud ? cloudLimit ? 'available' : 'free on server disk' : 'free'}</span>` : ''}</span>
-        ${location.statsStale ? '<small>Last known usage</small>' : ''}${meter ? `<span class="managed-storage-meter" aria-hidden="true"><i style="width:${u.percent}%"></i></span>` : ''}</span>` : location.usagePending ? '<span class="managed-storage-usage" aria-busy="true"><span>Checking usage…</span><span class="managed-storage-meter" aria-hidden="true"></span></span>' : ''}
+      ${showUsage ? `<span class="managed-storage-usage"><span><strong>${used}</strong>${hasSpace && !cloud ? `<span>${free} free</span>` : ''}</span>
+        ${meter ? `<span class="managed-storage-meter" aria-hidden="true"><i style="width:${u.percent}%"></i></span>` : ''}</span>` : location.usagePending ? '<span class="managed-storage-usage" aria-busy="true"><span>Checking usage…</span><span class="managed-storage-meter" aria-hidden="true"></span></span>' : ''}
       ${location.type === 'cloud' ? `<span class="managed-upload" data-cloud-transfer hidden>
         <span class="managed-upload-head">
           <strong><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 13V3m-4 4 4-4 4 4"/></svg><span data-transfer-label>Uploading</span></strong>
@@ -570,7 +570,7 @@ if (storagePane && sourceSection && backupSection) {
     try {
       await Promise.allSettled([
         (async () => {
-          const usage = Date.now() >= nextUsageAt || !cloudState?.server?.online;
+          const usage = Boolean(transfer) || Date.now() >= nextUsageAt || !cloudState?.server?.online;
           const health = await main(`/api/state?${usage ? 'usage' : 'health'}=1`, options).catch(() => null);
           cloudStatusFailed = !health;
           if (health) {
@@ -628,7 +628,7 @@ if (storagePane && sourceSection && backupSection) {
       busy = false;
       const active = shares.some(share => share.paused && share.transferring);
       const stats = cloudState?.server?.stats;
-      schedule(revision !== shareRevision ? 0 : active ? 2000 : stats?.usagePending || stats?.diskPending ? 2500 : 10000);
+      schedule(revision !== shareRevision ? 0 : active ? 2000 : transfer || stats?.usagePending || stats?.diskPending ? 2500 : 10000);
     }
   }
   function schedule(delay = 0) {
@@ -677,6 +677,7 @@ if (storagePane && sourceSection && backupSection) {
     if (settings) localSettings = settings;
     const job = event.detail?.state?.job;
     const cloud = job?.status === 'running' && cloudFolderActivity(job.progress);
+    const wasUploading = Boolean(transfer);
     transfer = cloud?.amount ? cloud : event.detail.active.find(item => item.transfer)?.transfer;
     if (storagePane.hidden) return;
     if (connectionChanged && (settings.server !== cloudState?.settings?.server || settings.hasToken !== cloudState?.settings?.hasToken)) {
@@ -690,7 +691,13 @@ if (storagePane && sourceSection && backupSection) {
       nextUsageAt = 0;
       renderLocations();
       schedule(0);
-    } else renderCloudTransfer();
+    } else {
+      renderCloudTransfer();
+      if (wasUploading !== Boolean(transfer)) {
+        nextUsageAt = 0;
+        schedule(0);
+      }
+    }
   });
   window.addEventListener('mochimono:cloud-detail-status', ({detail:{source,status}}) => {
     if (status) cloudDetails.set(source,{status,at:Date.now()});
