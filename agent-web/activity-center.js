@@ -1,4 +1,5 @@
 import './navigation-ux.js';
+import { destinationName } from './folder-review.js';
 import { browserFolderProgress, renderUpload, cloudBatchDetail, cloudFolderActivity, folderScanDetail, folderThumbnailProgress } from './folder-status.js';
 import { showThumbnailFailures } from './thumbnail-failures.js';
 
@@ -160,6 +161,14 @@ if (host) {
 
   function progress(job){
     const p=job?.progress||{};
+    const lane = p.destinationStatus?.[p.destination];
+    if (lane && !p.upload) {
+      const percent = lane.total ? Math.min(100,100 * lane.done / lane.total) : null;
+      const count = lane.total ? `${lane.done.toLocaleString()} / ${lane.total.toLocaleString()}`
+        : lane.done ? lane.done.toLocaleString() + ' checked' : '';
+      const detail = [destinationName(p.destination),lane.phase,count,lane.bytes ? bytes(lane.bytes) : ''].filter(Boolean).join(' · ');
+      return {percent,detail,indeterminate:percent == null};
+    }
     const backup=job.transfer || cloudFolderActivity(p);
     if(backup)return {percent:backup.fraction==null?null:backup.fraction*100,detail:backup.detail||backup.label,indeterminate:backup.fraction==null,upload:backup.amount?backup:null};
     const batch=cloudBatchDetail(p);

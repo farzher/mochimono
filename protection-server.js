@@ -778,16 +778,23 @@ async function checkCloudObjects(body, res, publish, verifyStorage) {
     records = new Map(sources.map(source => [source.hash, source]));
     if (new Set([...hashes, ...records.keys()]).size > 1000) return bad('At most 1000 distinct hashes per batch');
   }
+  // Folder policies require presence at a specific location, not just any copy.
+  const drive = !verifyStorage && typeof body.destination === 'string' && body.destination !== 'primary';
+  const previews = publish || body.previews === true;
+  const available = drive ? replicaExists('AND r.drive_id=?')
+    : verifyStorage || body.destination === 'primary' ? `(${originalStored})` : backedUp;
   // Routine sync trusts the catalog. Restore and explicit checks still probe disk.
   const query = db.prepare(`SELECT h.value AS hash${verifyStorage ? ',o.size' : ''},
     (EXISTS(SELECT 1 FROM ignored_content WHERE digest=unhex(h.value)) OR
      EXISTS(SELECT 1 FROM source_deletions WHERE object_id=o.id)) AS suppressed,
-    ${verifyStorage ? `(${originalStored})` : backedUp} AS available, ${catalogVisible('o')} AS published
-    ${publish ? ', o.id AS objectId, t.object_id IS NOT NULL AS previewReady, (' + originalStored + ') AS cloudStored' : ''}
+    ${available} AS available, ${catalogVisible('o')} AS published
+    ${previews ? ', t.object_id IS NOT NULL AS previewReady' : ''}
+    ${publish ? ', o.id AS objectId, (' + originalStored + ') AS cloudStored' : ''}
     FROM json_each(?) h LEFT JOIN objects o ON o.digest=unhex(h.value)
-    ${publish ? `LEFT JOIN thumbnails t ON t.object_id=o.id AND t.version=${THUMB_VERSION} AND ${catalogVisible('o')}` : ''}
+    ${previews ? `LEFT JOIN thumbnails t ON t.object_id=o.id AND t.version=${THUMB_VERSION} AND ${catalogVisible('o')}` : ''}
   `);
   const args = [JSON.stringify([...new Set([...hashes, ...(records?.keys() || [])])])];
+  if (drive) args.unshift(body.destination);
   // Never publish using stale suppression or presence decisions. The library
   // owns the sole catalog writer; if it wrote while the reader was working,
   // recheck on that connection immediately before the existing transaction.
@@ -860,8 +867,8 @@ async function checkCloudObjects(body, res, publish, verifyStorage) {
     known:checked.filter(row => row.available).map(row => row.hash),
     missing:checked.filter(row => !row.available).map(row => row.hash), ignored:[...ignored],
     unpublished:checked.filter(row => !row.published && !records?.has(row.hash)).map(row => row.hash),
-    ...(publish ? { savedPaths, cloudStored:checked.filter(row => row.cloudStored).map(row => row.hash),
-      previewReady:rows.filter(row => !row.suppressed && row.previewReady).map(row => row.hash) } : {}) });
+    ...(publish ? { savedPaths, cloudStored:checked.filter(row => row.cloudStored).map(row => row.hash) } : {}),
+    ...(previews ? {previewReady:rows.filter(row => !row.suppressed && row.previewReady).map(row => row.hash)} : {}) });
 }
 
 export async function handleProtectionServer(req, res, url) {

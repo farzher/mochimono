@@ -1,4 +1,4 @@
-import { backupRequest, notify, reviewFolders, setFolderGoal, sourcesChanged } from './folder-review.js';
+import { backupRequest, destinationChoices, chosenDestinations, changedDestinations, confirmDestinations, notify, reviewFolders, setFolderGoal, sourcesChanged } from './folder-review.js';
 import { removeNativeFolder } from './protection-guards.js';
 import { openExclusions } from './source-exclusions.js';
 import { setBackedUpStatus, setFolderStatus } from './folder-status.js';
@@ -27,7 +27,7 @@ dialog.innerHTML = `<div class="dialog-head">
     </div>
     <div class="source-setting" data-destination-setting hidden>
       <span class="source-setting-label">Back up to</span>
-      <div>Cloud · <bdi data-cloud-server></bdi><p>Files already backed up on a drive skip Cloud upload.</p></div>
+      <fieldset class="destination-choices" aria-label="Back up to" data-destination-list></fieldset>
     </div>
     <div class="source-setting" data-schedule-setting hidden>
       <span id="sourceScheduleLabel" class="source-setting-label">Automatic backup</span>
@@ -93,16 +93,24 @@ function updateEditor() {
   save.textContent = starting ? (current.browserId ? 'Start backup' : 'Review backup') : 'Save changes';
   scheduleSetting.hidden = Boolean(current.browserId) || goal === 'browse';
   find('[data-destination-setting]').hidden = scheduleSetting.hidden;
-  find('[data-cloud-server]').textContent = folders.dataset.cloudServer?.replace(/^https?:\/\//, '') || '';
+  const destinations = chosenDestinations(dialog);
+  const destinationsChanged = !scheduleSetting.hidden && changedDestinations(current.destinations,destinations);
   const daily = choice(schedule) === 'daily';
   find('[data-source-schedule-detail]').textContent = scheduleSetting.hidden ? ''
     : daily ? 'Backs up once a day while the Agent is running.'
     : choice(scope) === 'all' ? 'Other files back up daily.' : '';
   const scheduleChanged = !scheduleSetting.hidden && choice(schedule) !== current.backupSchedule;
-  saveActions.hidden = !scheduleChanged && goal === current.goal && choice(scope) === current.scope;
-  save.disabled = saving;
+  saveActions.hidden = !destinationsChanged && !scheduleChanged && goal === current.goal && choice(scope) === current.scope;
+  save.disabled = saving || (!scheduleSetting.hidden && !destinations.length);
   updateRefresh();
 }
+
+window.addEventListener('mochimono:destination-options', () => {
+  if (!dialog.open || saving || current?.browserId || document.activeElement?.matches('[data-destination]')) return;
+  const options = find('[data-destination-list]');
+  options.innerHTML = destinationChoices(chosenDestinations(dialog),JSON.parse(current.row.dataset.destinationStatus || '{}'),current.parents);
+  updateEditor();
+});
 
 function updateRefresh() {
   const {browserId,path,needsAccess,enabled} = current;
@@ -116,7 +124,14 @@ function openSettings(row) {
   const enabled = browserId ? sourceCloud === '1' : folderProtected === '1';
   const goal = enabled ? 'normal' : 'browse';
   current = {row,path,browserId,enabled,goal,scope:sourceScope === 'all' ? 'all' : 'media',needsAccess:sourceHealth === 'warn',
+    destinations:JSON.parse(row.dataset.destinations || '["primary"]'),
     backupSchedule:row.dataset.backupSchedule === 'daily' ? 'daily' : 'on-change'};
+  const parents = new Map();
+  for (const parent of JSON.parse(row.dataset.parents || '[]')) {
+    for (const id of parent.destinations) parents.set(id,parent.path + (parent.scope === 'media' ? ' (media)' : ''));
+  }
+  current.parents = parents;
+  find('[data-destination-list]').innerHTML = destinationChoices(current.destinations,JSON.parse(row.dataset.destinationStatus || '{}'),parents);
   const title = document.createElement(browserId ? 'span' : 'button');
   title.className = 'source-path';
   title.append(...row.querySelector('.source-path').cloneNode(true).children);
@@ -183,10 +198,10 @@ dialog.addEventListener('cancel',event => { if (saving) event.preventDefault(); 
 dialog.addEventListener('change',updateEditor);
 save.onclick = () => {
   const {row,path,browserId,enabled,scope:oldScope} = current;
-  const goal = choice(plan), selection = choice(scope), backupSchedule = choice(schedule);
+  const goal = choice(plan), selection = choice(scope), backupSchedule = choice(schedule), destinations = chosenDestinations(dialog);
   if (!browserId && !enabled && goal !== 'browse') {
     dialog.close();
-    void reviewFolders([path],{goal,scope:selection,backupSchedule});
+    void reviewFolders([path],{goal,scope:selection,backupSchedule,destinations});
     return;
   }
   if (goal === 'browse' && enabled) {
@@ -210,14 +225,15 @@ save.onclick = () => {
     }
   }
   void perform(async () => {
+    if (!browserId && goal !== 'browse' && !await confirmDestinations(path,selection,current.destinations,destinations)) return false;
     if (goal !== 'browse' && selection === 'media' && oldScope !== 'media' && enabled && !confirm('Exclude documents and other files from backup? Existing copies are kept.')) return false;
     if (browserId) {
       const shell = window.mochimonoBrowserFolderShell;
       if (selection !== oldScope) await shell.setScope(browserId,selection);
       if (goal !== current.goal) await shell.setCloud(browserId,goal !== 'browse');
     } else if (goal === current.goal && selection === oldScope) {
-      await backupRequest('/api/folders',{method:'POST',body:{path,backupSchedule}});
-    } else await setFolderGoal(path,selection,goal,backupSchedule);
+      await backupRequest('/api/folders',{method:'POST',body:{path,backupSchedule,destinations}});
+    } else await setFolderGoal(path,selection,goal,backupSchedule,destinations);
     row.dataset.sourceScope = selection;
   });
 };

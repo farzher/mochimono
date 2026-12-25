@@ -1,3 +1,4 @@
+import { destinationName } from './folder-review.js';
 import { ageLabel, cloudBatchDetail, cloudFolderActivity, exactDate, folderScanDetail, folderThumbnailProgress, setBackedUpStatus, setFolderActivity, setFolderStatus, setRelativeTime } from './folder-status.js';
 
 const $ = selector => document.querySelector(selector);
@@ -97,6 +98,7 @@ function folderRow(folder) {
     <div class="storage-copy">
       <button type="button" class="source-path" data-open-source-folder title="${esc(folder.path)}" aria-label="Open ${esc(name)} in file manager">${parent ? `<span class="source-path-parent"><bdi dir="ltr">${esc(parent)}</bdi></span>` : ''}<span class="source-path-name" dir="auto">${esc(parent ? name : folder.path)}</span></button>
       <div class="source-meta"><span class="source-stats" data-folder-stats></span><span class="source-scope">Media</span><button type="button" class="source-ignored" data-edit-ignored aria-haspopup="dialog" title="Edit ignored paths" hidden></button></div>
+      <div class="source-destinations" data-folder-destinations hidden></div>
       <dl class="source-backup-times" data-backup-times hidden>
         <div><dt>Next backup</dt><dd data-next-backup></dd></div>
       </dl>
@@ -231,6 +233,21 @@ function renderStorageFilesTotal() {
 
 new MutationObserver(renderStorageFilesTotal).observe(foldersList, { childList:true });
 
+function destinationDetail(state,coverage) {
+  if (state?.retryAt) {
+    const seconds = Math.ceil((state.retryAt - Date.now()) / 1000);
+    return [state.phase,seconds > 0 ? 'Retry in ' + duration(seconds) : 'Retry queued'].join(' · ');
+  }
+  if (state) {
+    const count = state.total ? `${state.done.toLocaleString()} / ${state.total.toLocaleString()}`
+      : state.done ? state.done.toLocaleString() + ' checked' : '';
+    return [state.phase,count,state.bytes ? bytes(state.bytes) : ''].filter(Boolean).join(' · ');
+  }
+  if (coverage?.total) return coverage.done === coverage.total ? 'Backed up' :
+    `${coverage.done.toLocaleString()} / ${coverage.total.toLocaleString()}`;
+  return '';
+}
+
 function nativeFolderActivity(stats) {
   if (!stats || stats.available === false) return null;
   if (stats.cancelRequested) return { label:'Stopping…', waiting:true };
@@ -240,6 +257,11 @@ function nativeFolderActivity(stats) {
   const thumbnails = folderThumbnailProgress(stats);
   const p = stats.progress;
   const smallUpdate = thumbnails && p?.phase === 'Updating' && p.scanned < 50;
+  if (p?.destination && p.destinationStatus?.[p.destination]) {
+    const state = p.destinationStatus[p.destination];
+    return {label:destinationName(p.destination),detail:destinationDetail(state),
+      fraction:state.total ? Math.min(1,state.done / state.total) : null};
+  }
   if (p && !smallUpdate) {
     const backup = cloudFolderActivity(p);
     if (backup) return backup;
@@ -286,6 +308,8 @@ function renderFolders(folders) {
     row.dataset.folderImportId = Number(folder.importId) || 0;
     row.dataset.sourceScope = folder.scope === 'media' ? 'media' : 'all';
     row.dataset.backupSchedule = folder.backupSchedule || '';
+    row.dataset.destinations = JSON.stringify(folder.destinations ?? ['primary']);
+    row.dataset.parents = JSON.stringify(folder.parents || []);
     row.dataset.nextBackupAt = folder.nextBackupAt || '';
     const ignored = row.querySelector('[data-edit-ignored]');
     const count = folder.ignoredPathCount;
@@ -335,6 +359,21 @@ function renderFolderStatuses() {
     }
     if (row.dataset.stoppingBackup) continue;
     if (stats?.files != null) renderSourceStats(row, stats);
+    const destinations = row.querySelector('[data-folder-destinations]');
+    if (destinations && row.dataset.folderProtected === '1') {
+      const states = stats?.progress?.destinationStatus || stats?.destinationStatus;
+      const details = Object.create(null);
+      const labels = JSON.parse(row.dataset.destinations).map(id => {
+        const coverage = stats?.destinationCoverage?.[id];
+        const state = states?.[id];
+        details[id] = destinationDetail(state,coverage);
+        if (state?.retryAt && coverage?.pending) details[id] += ' · ' + coverage.pending.toLocaleString() + ' pending';
+        return destinationName(id) + (details[id] ? ' · ' + details[id] : '');
+      }).join('\n');
+      row.dataset.destinationStatus = JSON.stringify(details);
+      destinations.hidden = false;
+      if (destinations.textContent !== labels) destinations.textContent = labels;
+    }
     renderBackupTimes(row, stats);
     const stop = row.querySelector('[data-folder-stop]');
     if (stop) {
@@ -366,10 +405,24 @@ function renderFolderStatuses() {
       detail.hidden = false;
       continue;
     }
+    const ids = JSON.parse(row.dataset.destinations);
+    if (ids.some(id => stats?.destinationStatus?.[id]?.retryAt)) {
+      setFolderStatus(row,'Backup incomplete','warning');
+      continue;
+    }
+    if (ids.some(id => {
+      const coverage = stats?.destinationCoverage?.[id];
+      return !coverage || coverage.done < coverage.total;
+    })) {
+      setFolderStatus(row, stats?.backupBlock || 'Backup pending');
+      continue;
+    }
     if (stats?.lastSynced && stats.files > 0) setBackedUpStatus(row, stats.lastSynced);
     else setFolderStatus(row, !stats ? 'Checking…' : stats.lastSynced ? 'No selected files' : 'Backup pending');
   }
 }
+
+window.addEventListener('mochimono:destination-options',renderFolderStatuses);
 
 async function refreshFolderStats() {
   if ($('#storagePane')?.hidden) return;

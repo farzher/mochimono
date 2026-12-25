@@ -9,7 +9,7 @@ import { api, cancelJob, currentJob, DEFAULT_SERVER_URL, DEVICE, json, pathKey, 
 import { backgroundWorkStatus, noteBackgroundActivity } from './lib/background-work.js';
 import { holdWorkFocus, noteWorkRequested } from './lib/work-demand.js';
 import { subscribeLocalCatalogStream } from './lib/local-catalog-events.js';
-import { addFolder, folderFor, folderStats, folderSyncActivityStamp, queueFolderSync, removeFolder, resetCloudSync, startSyncService, stopFolderSync } from './lib/agent-sync.js';
+import { addFolder, destinationEstimate, folderFor, folderStats, folderSyncActivityStamp, queueFolderSync, removeFolder, resetCloudSync, startSyncService, stopFolderSync } from './lib/agent-sync.js';
 import { backupContents, backupDisconnect, backupInit, backupLocations, backupRestore, backupStatus, backupVerify } from './lib/agent-backups.js';
 import { invalidateClientProviders } from './lib/client-provider-cache.js';
 import { pickFolder } from './lib/folder-picker.js';
@@ -165,7 +165,14 @@ function visibleFolders() {
   return [
     ...settings.folders.map(folder => ({ ...folder, protected:true })),
     ...settings.browseFolders.map(path => ({ path, importId:null, lastSynced:null, protected:false, scope:browseScope(path) }))
-  ].map(folder => ({ ...folder, ignoredPathCount:sourceExclusions(folder.path).length + ignoredFoldersForSource(folder.path).length }));
+  ].map(folder => {
+    const path = pathKey(folder.path);
+    const parents = settings.folders.filter(parent => {
+      const root = pathKey(parent.path);
+      return root !== path && path.startsWith(root.endsWith(sep) ? root : root + sep) && !isSourceExcluded(parent.path,folder.path);
+    }).map(({path,scope,destinations}) => ({path,scope,destinations}));
+    return {...folder,parents,ignoredPathCount:sourceExclusions(folder.path).length + ignoredFoldersForSource(folder.path).length};
+  });
 }
 
 function sameLocalPath(a, b) {
@@ -486,11 +493,23 @@ async function handleLocalApi(req, res, url) {
     return true;
   }
 
+  if (req.method === 'POST' && url.pathname === '/api/folders/destination-estimate') {
+    const body = await readJson(req);
+    const folder = body.path && folderFor(body.path);
+    if (!folder || !Array.isArray(body.destinations) || !body.destinations.length ||
+        body.destinations.some(id => typeof id !== 'string' || !id || id.length > 128)) {
+      json(res,400,{error:'Choose a folder and destination'});
+      return true;
+    }
+    json(res,200,await destinationEstimate(folder,body.destinations,body.scope));
+    return true;
+  }
+
   if (req.method === 'POST' && url.pathname === '/api/folders') {
     const body = await readJson(req);
     if (!body.path) json(res, 400, { error:'Choose a folder' });
     else {
-      const folder = await addFolder(body.path, body.scope, body.backupSchedule);
+      const folder = await addFolder(body.path, body.scope, body.backupSchedule, body.destinations);
       ensureSyncService();
       invalidateClientProviders();
       json(res, 200, { folder });
@@ -607,7 +626,7 @@ async function handleLocalApi(req, res, url) {
     const body = await readJson(req);
     if (!body.path) json(res, 400, { error:'Folder required' });
     else {
-      const folder = await (await browseFolders(true)).protectBrowseFolder(body.path, (path,scope) => addFolder(path,scope,body.backupSchedule));
+      const folder = await (await browseFolders(true)).protectBrowseFolder(body.path, (path,scope) => addFolder(path,scope,body.backupSchedule,body.destinations));
       ensureSyncService();
       invalidateClientProviders();
       json(res, 200, { folder });

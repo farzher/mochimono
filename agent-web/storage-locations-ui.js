@@ -230,7 +230,14 @@ if (storagePane && sourceSection && backupSection) {
     if (!node) return;
     renderUpload(node, transfer?.amount ? transfer : null);
   }
+  let destinationKey;
   function render() {
+    const key = JSON.stringify(locations.map(item => [item.id,item.protectionId,item.backup?.meta?.id,
+      item.targetId,item.name,item.online,item.freeBytes,item.target?.keySaved]));
+    if (key !== destinationKey) {
+      destinationKey = key;
+      window.dispatchEvent(new CustomEvent('mochimono:destination-options',{detail:locations}));
+    }
     const cards = locations.map(card).join('');
     if (cards !== list.dataset.rendered) {
       const focusedId = list.contains(document.activeElement) && document.activeElement.dataset.locationId;
@@ -465,6 +472,8 @@ if (storagePane && sourceSection && backupSection) {
       } finally { button.disabled = false; }
       return;
     }
+    if ((action === 'backup-update' || action === 'friend-update') &&
+        !confirm('Copy all missing Cloud originals to this drive, including folders not assigned to it?')) return;
     if (action === 'backup-update' && current?.backup?.meta?.id) {
       await request('', '/api/client/protection/run', { method:'POST', body:{ locationId:current.backup.meta.id } });
       inspectDialog.close();
